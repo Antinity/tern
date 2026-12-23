@@ -56,6 +56,9 @@ CREATE INDEX IF NOT EXISTS receipts_hidden ON receipts(who) WHERE who LIKE '%@li
 CREATE TABLE IF NOT EXISTS edits(
   chat TEXT NOT NULL, id TEXT NOT NULL, ts INTEGER NOT NULL, text TEXT NOT NULL,
   PRIMARY KEY(chat, id, ts)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS late(
+  chat TEXT NOT NULL, id TEXT NOT NULL, sender TEXT NOT NULL, ts INTEGER NOT NULL, text TEXT,
+  keep INTEGER NOT NULL, PRIMARY KEY(chat, id, sender)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS contacts(
   jid TEXT PRIMARY KEY, saved_name TEXT NOT NULL DEFAULT '', push_name TEXT NOT NULL DEFAULT '',
   about TEXT NOT NULL DEFAULT '', avatar TEXT, avatar_id TEXT, avatar_at INTEGER NOT NULL DEFAULT 0,
@@ -533,13 +536,37 @@ impl Store {
     pub fn insert(&self, m: &NewMessage, count_unread: bool, mentions_me: bool) -> Result<bool> {
         self.write(|tx| {
             let fresh = tx.insert(m)?;
-            if fresh && count_unread && !m.from_me && m.kind != Kind::Notice {
+            if fresh && !m.from_me && m.kind != Kind::Notice {
                 tx.exec(
-                    "UPDATE chats SET unread = unread + 1, mentions = mentions + ?2 WHERE jid = ?1",
-                    params![m.chat, mentions_me],
+                    "UPDATE chats SET unread = unread + ?2, mentions = mentions + ?3 WHERE jid = ?1",
+                    params![m.chat, count_unread, mentions_me],
                 )?;
             }
             Ok(fresh)
+        })
+    }
+
+    /// Remembers an edit (`text`) or a deletion (no text) whose message has not arrived yet;
+    /// [`Tx::insert`] applies it. `keep` as in [`Self::revoke`].
+    pub fn hold(&self, chat: &str, id: &str, sender: &str, text: Option<&str>, keep: bool, ts: i64) -> Result<()> {
+        self.exec(
+            "INSERT OR REPLACE INTO late(chat, id, sender, ts, text, keep) VALUES (?1,?2,?3,?4,?5,?6)",
+            params![chat, id, sender, ts, text, keep],
+        )
+    }
+
+    /// Takes away the stand-in for a message that turned out to be something without a row of its
+    /// own, and its share in the unread count.
+    pub fn drop_waiting(&self, chat: &str, id: &str) -> Result<()> {
+        self.write(|tx| {
+            // The newest `unread` incoming messages are the unread ones.
+            tx.exec(
+                "UPDATE chats SET unread = unread - 1 WHERE jid = ?1 AND unread > (SELECT COUNT(*) FROM messages m, messages w \
+                   WHERE w.chat = ?1 AND w.id = ?2 AND m.chat = ?1 AND m.from_me = 0 AND m.kind <> 'notice' \
+                   AND (m.ts, m.rowid) > (w.ts, w.rowid))",
+                [chat, id],
+            )?;
+            tx.exec("DELETE FROM messages WHERE chat = ?1 AND id = ?2", [chat, id])
         })
     }
 
@@ -602,14 +629,7 @@ impl Store {
 
     /// Marks a message deleted for everyone. `keep` leaves its content readable on this computer.
     pub fn revoke(&self, chat: &str, id: &str, keep: bool) -> Result<()> {
-        if keep {
-            self.exec("UPDATE messages SET deleted = 1 WHERE chat = ?1 AND id = ?2", params![chat, id])
-        } else {
-            self.exec(
-                "UPDATE messages SET deleted = 1, text = '', detail = '{}', thumb = NULL, raw = NULL WHERE chat = ?1 AND id = ?2",
-                params![chat, id],
-            )
-        }
+        self.write(|tx| tx.revoke(chat, id, keep))
     }
 
     pub fn delete_message(&self, chat: &str, id: &str) -> Result<()> {
@@ -993,7 +1013,7 @@ impl Store {
     pub fn wipe(&self) -> Result<()> {
         self.write(|tx| {
             for t in [
-                "messages", "chats", "reactions", "votes", "receipts", "edits", "contacts", "aliases",
+                "messages", "chats", "reactions", "votes", "receipts", "edits", "late", "contacts", "aliases",
                 "folder_chats", "scheduled", "reminders", "calls", "kv",
             ] {
                 tx.exec(&format!("DELETE FROM {t}"), [])?;
@@ -1041,24 +1061,64 @@ impl Tx<'_> {
         let n = self
             .0
             .prepare_cached(
+                // Only a row that could not be read, and so has no `raw`, is ever filled in later.
                 "INSERT INTO messages(chat, id, sender, from_me, ts, kind, text, status, starred, detail, thumb, raw) \
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) ON CONFLICT(chat, id) DO NOTHING",
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) ON CONFLICT(chat, id) DO UPDATE SET \
+                 kind = excluded.kind, text = excluded.text, status = MAX(status, excluded.status), \
+                 detail = excluded.detail, thumb = excluded.thumb, raw = excluded.raw \
+                 WHERE kind = 'unsupported' AND raw IS NULL AND deleted = 0 AND excluded.raw IS NOT NULL",
             )?
             .execute(params![
                 m.chat, m.id, m.sender, m.from_me, m.ts, m.kind.as_str(), m.text, m.status as i64, m.starred,
                 serde_json::to_string(&m.detail)?, m.thumb, m.raw
             ])?;
         self.ensure_chat(&m.chat, m.ts)?;
+        if n > 0 {
+            self.catch_up(m)?;
+        }
         Ok(n > 0)
+    }
+
+    /// Applies what arrived before the message it is about. The writer may edit and delete; in a
+    /// group admins delete too, which the server has checked.
+    fn catch_up(&self, m: &NewMessage) -> Result<()> {
+        let held: Vec<(String, i64, Option<String>, bool)> = self
+            .0
+            .prepare_cached("SELECT sender, ts, text, keep FROM late WHERE chat = ?1 AND id = ?2 ORDER BY ts")?
+            .query_map([&m.chat, &m.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        if held.is_empty() {
+            return Ok(());
+        }
+        for (sender, ts, text, keep) in held {
+            match text {
+                Some(text) if sender == m.sender => self.edit(&m.chat, &m.id, &text, ts)?,
+                None if sender == m.sender || ChatKind::of(&m.chat) == ChatKind::Group => self.revoke(&m.chat, &m.id, keep)?,
+                _ => {}
+            }
+        }
+        self.exec("DELETE FROM late WHERE chat = ?1 AND id = ?2", [&m.chat, &m.id])
     }
 
     pub fn edit(&self, chat: &str, id: &str, text: &str, ts: i64) -> Result<()> {
         self.exec(
             "INSERT OR IGNORE INTO edits(chat, id, ts, text) SELECT chat, id, ?3, text FROM messages \
-             WHERE chat = ?1 AND id = ?2 AND text <> ?4",
+             WHERE chat = ?1 AND id = ?2 AND text <> ?4 AND deleted = 0",
             params![chat, id, ts, text],
         )?;
-        self.exec("UPDATE messages SET text = ?3, edited = 1 WHERE chat = ?1 AND id = ?2", params![chat, id, text])
+        self.exec("UPDATE messages SET text = ?3, edited = 1 WHERE chat = ?1 AND id = ?2 AND deleted = 0", params![chat, id, text])
+    }
+
+    pub fn revoke(&self, chat: &str, id: &str, keep: bool) -> Result<()> {
+        if keep {
+            return self.exec("UPDATE messages SET deleted = 1 WHERE chat = ?1 AND id = ?2", params![chat, id]);
+        }
+        // What it said before it was edited goes too.
+        self.exec("DELETE FROM edits WHERE chat = ?1 AND id = ?2", params![chat, id])?;
+        self.exec(
+            "UPDATE messages SET deleted = 1, text = '', detail = '{}', thumb = NULL, raw = NULL WHERE chat = ?1 AND id = ?2",
+            params![chat, id],
+        )
     }
 
     pub fn react(&self, chat: &str, id: &str, sender: &str, emoji: &str, ts: i64) -> Result<()> {
@@ -1105,7 +1165,7 @@ impl Tx<'_> {
                    alert = CASE WHEN alert = 'Default' THEN excluded.alert ELSE alert END",
                 params![lid, pn],
             )?;
-            for t in ["messages", "reactions", "votes", "receipts", "edits", "folder_chats"] {
+            for t in ["messages", "reactions", "votes", "receipts", "edits", "late", "folder_chats"] {
                 self.exec(&format!("UPDATE OR IGNORE {t} SET chat = ?2 WHERE chat = ?1"), params![lid, pn])?;
                 self.exec(&format!("DELETE FROM {t} WHERE chat = ?1"), [lid])?;
             }
@@ -1117,7 +1177,9 @@ impl Tx<'_> {
         self.exec("UPDATE calls SET chat = ?2 WHERE chat = ?1", params![lid, pn])?;
         // A big group teaches hundreds of these at once. The second condition is the one of the
         // indexes that hold only the hidden ids, so none of them reads the whole archive.
-        for (table, person) in [("messages", "sender"), ("reactions", "sender"), ("votes", "voter"), ("receipts", "who")] {
+        for (table, person) in
+            [("messages", "sender"), ("reactions", "sender"), ("votes", "voter"), ("receipts", "who"), ("late", "sender")]
+        {
             self.exec(
                 &format!("UPDATE OR REPLACE {table} SET {person} = ?2 WHERE {person} = ?1 AND {person} LIKE '%@lid'"),
                 params![lid, pn],
@@ -1323,6 +1385,35 @@ mod tests {
         s.revoke(A, "2", false).unwrap();
         assert_eq!(s.message(A, "1").unwrap().unwrap().text, "secret");
         assert_eq!(s.message(A, "2").unwrap().unwrap().text, "");
+    }
+
+    #[test]
+    fn nothing_brings_the_text_of_a_deleted_message_back() {
+        let s = store();
+        s.insert(&msg(A, "1", 1, "secret"), false, false).unwrap();
+        s.edit(A, "1", "secrets", 2).unwrap();
+        s.revoke(A, "1", false).unwrap();
+        s.edit(A, "1", "secret again", 3).unwrap();
+        assert_eq!(s.message(A, "1").unwrap().unwrap().text, "");
+        assert!(s.edits(A, "1").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_stand_in_takes_its_unread_mark_along() {
+        let s = store();
+        let stand_in = |id: &str, ts| NewMessage { kind: Kind::Unsupported, ..msg(A, id, ts, "wait") };
+        let unread = || s.chat("", A).unwrap().unwrap().unread;
+        s.insert(&stand_in("1", 1), true, false).unwrap();
+        s.insert(&msg(A, "2", 2, "hi"), true, false).unwrap();
+        s.drop_waiting(A, "1").unwrap();
+        assert_eq!(unread(), 1);
+        // One that has been read counts for nothing any more.
+        s.mark_read(A).unwrap();
+        s.insert(&stand_in("3", 3), true, false).unwrap();
+        s.mark_read(A).unwrap();
+        s.insert(&msg(A, "4", 4, "new"), true, false).unwrap();
+        s.drop_waiting(A, "3").unwrap();
+        assert_eq!(unread(), 1);
     }
 
     /// How long the screens' queries take on a large archive. Run it with

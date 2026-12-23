@@ -253,23 +253,34 @@ impl Live {
             self.keep(self.store.set_push_name(&from.sender, &info.push_name));
         }
         let chat = from.chat.clone();
-        match convert::parse(&inbound.message) {
+        let parsed = convert::parse(&inbound.message);
+        // What could not be read at first may turn out to be an edit or a reaction.
+        if !matches!(parsed, Parsed::Message(_)) && self.is_waiting(&chat, &id) {
+            self.keep(self.store.drop_waiting(&chat, &id));
+            self.changed(&chat);
+        }
+        match parsed {
             Parsed::Ignore => {}
             Parsed::Message(body) => self.on_body(id, from, body, inbound),
-            Parsed::Edit { id, text } => {
+            Parsed::Edit { id, text } => match self.keep(self.store.message(&chat, &id)).flatten().filter(|m| !waiting(m)) {
                 // Only the author may change a message, whatever the server let through.
-                if self.keep(self.store.message(&chat, &id)).flatten().is_some_and(|m| m.sender == from.sender) {
+                Some(message) if message.sender == from.sender => {
                     self.keep(self.store.edit(&chat, &id, &text, from.ts));
                     self.changed(&chat);
                 }
-            }
+                Some(_) => {}
+                None => _ = self.keep(self.store.hold(&chat, &id, &from.sender, Some(&text), false, from.ts)),
+            },
             Parsed::Revoke { id } => {
-                let Some(message) = self.keep(self.store.message(&chat, &id)).flatten() else { return };
-                // In groups admins may delete too; the server checks that they are.
-                if message.sender == from.sender || ChatKind::of(&chat) == ChatKind::Group {
-                    let keep = self.policy.read().keep_deleted && !from.mine;
-                    self.keep(self.store.revoke(&chat, &id, keep));
-                    self.changed(&chat);
+                let keep = self.policy.read().keep_deleted && !from.mine;
+                match self.keep(self.store.message(&chat, &id)).flatten().filter(|m| !(keep && waiting(m))) {
+                    // In groups admins may delete too; the server checks that they are.
+                    Some(message) if message.sender == from.sender || ChatKind::of(&chat) == ChatKind::Group => {
+                        self.keep(self.store.revoke(&chat, &id, keep));
+                        self.changed(&chat);
+                    }
+                    Some(_) => {}
+                    None => _ = self.keep(self.store.hold(&chat, &id, &from.sender, None, keep, from.ts)),
                 }
             }
             Parsed::React { id, emoji } => {
@@ -329,12 +340,9 @@ impl Live {
             raw: Some(convert::encode(&inbound.message)),
         };
         let new_chat = !status && self.keep(self.store.chat(&self.me(), &from.chat)).flatten().is_none();
-        // A placeholder was already counted as unread when it came in.
-        let placeholder = self.is_waiting(&from.chat, &id);
-        if placeholder {
-            self.keep(self.store.delete_message(&from.chat, &id));
-        }
-        if self.keep(self.store.insert(&row, !from.mine && !status && !placeholder, mentions_me)) != Some(true) {
+        // A placeholder was already counted as unread when it came in; the message takes its place.
+        let count = !from.mine && !status && !self.is_waiting(&from.chat, &id);
+        if self.keep(self.store.insert(&row, count, mentions_me)) != Some(true) {
             return;
         }
         self.changed(&from.chat);
@@ -362,7 +370,7 @@ impl Live {
     }
 
     fn is_waiting(&self, chat: &str, id: &str) -> bool {
-        self.keep(self.store.message(chat, id)).flatten().is_some_and(|m| m.kind == Kind::Unsupported && m.text == WAITING)
+        self.keep(self.store.message(chat, id)).flatten().is_some_and(|m| waiting(&m))
     }
 
     /// Puts names on a quote and on mentions. True when the message is meant for me: it names me
@@ -616,6 +624,11 @@ impl Live {
         let entry = CallEntry { id: id.to_owned(), chat: self.canonical(from), ts, video: false, from_me: false, missed: true };
         self.keep(self.store.log_call(&entry));
     }
+}
+
+/// A stand-in for a message whose keys have not arrived.
+fn waiting(m: &Message) -> bool {
+    m.kind == Kind::Unsupported && m.text == WAITING
 }
 
 /// Whether `others` different people have at least reached `want`. Someone who reads a message

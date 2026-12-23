@@ -180,19 +180,56 @@ async fn mentions_and_replies_in_groups_are_for_me() {
     assert_eq!(f.app.store.chat(ME, GROUP).unwrap().unwrap().mentions, 1);
 }
 
-#[tokio::test]
-async fn a_late_key_replaces_the_placeholder() {
-    let f = fixture("late").await;
+/// The stand-in for a message from Maya that could not be read yet.
+fn unread(f: &Fixture, id: &str, ts: i64) {
     let row = crate::store::NewMessage {
-        id: "A".into(),
+        id: id.into(),
         chat: MAYA.into(),
         sender: MAYA.into(),
-        ts: 100,
+        ts,
         kind: Kind::Unsupported,
         text: WAITING.into(),
         ..Default::default()
     };
     f.app.store.insert(&row, true, false).unwrap();
+}
+
+#[tokio::test]
+async fn edits_and_deletions_may_come_before_their_message() {
+    use wa::message::protocol_message::Type;
+    let f = fixture("early").await;
+    f.receive(MAYA, MAYA, None, "E", 101, protocol(Type::MESSAGE_EDIT, "A", Some("hello!")));
+    f.receive(MAYA, MAYA, None, "R", 102, protocol(Type::REVOKE, "B", None));
+    f.receive(MAYA, MAYA, None, "F", 103, protocol(Type::MESSAGE_EDIT, "MINE", Some("forged")));
+    f.receive(MAYA, MAYA, None, "G", 104, protocol(Type::REVOKE, "MINE", None));
+    f.receive(MAYA, MAYA, None, "A", 100, wa::Message::text("hello"));
+    f.receive(MAYA, MAYA, None, "B", 100, wa::Message::text("a mistake"));
+    f.receive(MAYA, ME, None, "MINE", 100, wa::Message::text("mine"));
+    assert_eq!((f.message(MAYA, "A").text.as_str(), f.message(MAYA, "A").edited), ("hello!", true));
+    assert_eq!((f.message(MAYA, "B").text.as_str(), f.message(MAYA, "B").deleted), ("", true));
+    assert_eq!((f.message(MAYA, "MINE").text.as_str(), f.message(MAYA, "MINE").deleted), ("mine", false));
+    // The same when only a stand-in is there.
+    unread(&f, "C", 105);
+    f.receive(MAYA, MAYA, None, "H", 106, protocol(Type::MESSAGE_EDIT, "C", Some("fixed")));
+    f.receive(MAYA, MAYA, None, "C", 105, wa::Message::text("typo"));
+    assert_eq!((f.message(MAYA, "C").text.as_str(), f.message(MAYA, "C").kind), ("fixed", Kind::Text));
+}
+
+#[tokio::test]
+async fn a_stand_in_goes_when_it_was_no_message() {
+    let f = fixture("standin").await;
+    f.receive(MAYA, ME, None, "MINE", 100, wa::Message::text("mine"));
+    unread(&f, "A", 101);
+    f.receive(MAYA, MAYA, None, "A", 101, reaction("MINE", "👍"));
+    assert!(f.app.store.message(MAYA, "A").unwrap().is_none());
+    assert_eq!(f.app.store.chat(ME, MAYA).unwrap().unwrap().unread, 0);
+    assert_eq!(f.message(MAYA, "MINE").reactions.len(), 1);
+}
+
+#[tokio::test]
+async fn a_late_key_replaces_the_placeholder() {
+    let f = fixture("late").await;
+    unread(&f, "A", 100);
     f.receive(MAYA, MAYA, None, "A", 100, wa::Message::text("here at last"));
     let m = f.message(MAYA, "A");
     assert_eq!((m.kind, m.text.as_str()), (Kind::Text, "here at last"));
