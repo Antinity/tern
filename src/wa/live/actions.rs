@@ -37,9 +37,12 @@ fn synced<E: std::fmt::Display>(result: std::result::Result<(), E>) {
 
 impl Live {
     pub async fn act(self: &Arc<Self>, command: Command) -> Result<()> {
+        let Some(command) = self.act_on_channel(command).await? else { return Ok(()) };
         match command {
             // The loop handles these, because they replace the connection.
             Command::PairWithPhone(_) | Command::Reconnect | Command::Logout | Command::Shutdown => {}
+            // Done already, by the way of channels.
+            Command::FindChannel(_) | Command::FollowChannel(_) | Command::UnfollowChannel(_) => {}
             Command::Policy(policy) => {
                 crate::call::prefer(policy.calls.clone());
                 let before = std::mem::replace(&mut *self.policy.write(), policy.clone());
@@ -535,6 +538,17 @@ impl Live {
             let Some(message) = message else {
                 skipped += 1;
                 continue;
+            };
+            let (source, message) = if source.is_post() {
+                match self.take_along(source, message).await {
+                    Ok(ready) => ready,
+                    Err(error) => {
+                        self.emit(Out::Error(error.to_string()));
+                        continue;
+                    }
+                }
+            } else {
+                (source, message)
             };
             for chat in &to {
                 let (app, chat, message, source) = (self.clone(), chat.clone(), message.prepare_for_forward(), source.clone());

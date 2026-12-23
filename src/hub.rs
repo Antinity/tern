@@ -34,6 +34,7 @@ pub enum HubEvent {
     Older { chat: String, found: bool },
     InviteLink { group: String, link: String },
     Number { query: String, jid: Option<String> },
+    ChannelFound { query: String, found: Result<Option<FoundChannel>, String> },
     Privacy,
     /// A call started, changed or ended.
     Call,
@@ -84,6 +85,8 @@ pub struct Hub {
     pub syncing: Option<u32>,
     pub chats: Vec<Arc<Chat>>,
     by_jid: HashMap<String, usize>,
+    /// The channels I follow. They are in none of the lists and counts of chats.
+    pub channels: Vec<Arc<Channel>>,
     pub folders: Vec<Folder>,
     pub blocked: HashSet<String>,
     pub presence: HashMap<String, Presence>,
@@ -169,6 +172,7 @@ impl Hub {
                 syncing: None,
                 chats: vec![],
                 by_jid: HashMap::new(),
+                channels: vec![],
                 folders: vec![],
                 blocked: HashSet::new(),
                 presence: HashMap::new(),
@@ -209,8 +213,14 @@ impl Hub {
 
     // ---- reading ----------------------------------------------------------------------------
 
+    /// A chat, or what a channel has in common with one.
     pub fn chat(&self, jid: &str) -> Option<Arc<Chat>> {
-        self.by_jid.get(jid).and_then(|&i| self.chats.get(i)).cloned()
+        let chat = self.by_jid.get(jid).and_then(|&i| self.chats.get(i)).cloned();
+        chat.or_else(|| self.channel(jid).map(|c| c.chat.clone()))
+    }
+
+    pub fn channel(&self, jid: &str) -> Option<&Arc<Channel>> {
+        self.channels.iter().find(|c| c.chat.jid == jid)
     }
 
     /// A chat's or person's name, however little is known about them.
@@ -569,6 +579,10 @@ impl Hub {
             }
             Err(error) => log::error!("reading chats: {error:#}"),
         }
+        match self.store.channels(&self.me.jid) {
+            Ok(channels) => self.channels = channels.into_iter().map(Arc::new).collect(),
+            Err(error) => log::error!("reading channels: {error:#}"),
+        }
         self.face = self.store.contact(&self.me.jid).ok().flatten().and_then(|me| me.avatar);
         self.folders = self.store.folders().unwrap_or_default();
         self.blocked = self.store.blocked().unwrap_or_default().into_iter().collect();
@@ -651,6 +665,7 @@ impl Hub {
                 }
                 Event::InviteLink { group, link } => later.push(HubEvent::InviteLink { group, link }),
                 Event::Number { query, jid } => later.push(HubEvent::Number { query, jid }),
+                Event::ChannelFound { query, found } => later.push(HubEvent::ChannelFound { query, found }),
                 Event::Privacy(list) => {
                     self.privacy = list;
                     later.push(HubEvent::Privacy);

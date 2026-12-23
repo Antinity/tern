@@ -1,5 +1,7 @@
 //! Domain types shared by the backends, the store and the interface.
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 pub const STATUS_CHAT: &str = "status@broadcast";
@@ -59,6 +61,48 @@ impl Chat {
     pub fn is_group(&self) -> bool {
         self.kind == ChatKind::Group
     }
+    pub fn is_channel(&self) -> bool {
+        self.kind == ChatKind::Channel
+    }
+}
+
+/// A channel that I follow. What it shares with a chat, such as its name, its last post, how many are new
+/// and whether it is muted, is kept like one, but it is no chat: it is in no list or count of those.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Channel {
+    pub chat: Arc<Chat>,
+    pub facts: ChannelFacts,
+}
+
+/// What a channel says about itself.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChannelFacts {
+    pub jid: String,
+    pub name: String,
+    pub about: String,
+    pub followers: u64,
+    pub verified: bool,
+    /// The end of the link that leads to it.
+    pub invite: String,
+    pub created: i64,
+    /// I may post in it, which Tern cannot do.
+    pub admin: bool,
+}
+
+impl ChannelFacts {
+    /// The link to pass on, once it is known.
+    pub fn link(&self) -> Option<String> {
+        (!self.invite.is_empty()).then(|| format!("https://whatsapp.com/channel/{}", self.invite))
+    }
+}
+
+/// The channel behind a link that somebody looked up.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FoundChannel {
+    pub facts: ChannelFacts,
+    /// Its picture, as a file that is read into memory: nothing is kept of a channel that is not followed.
+    pub picture: Option<Arc<Vec<u8>>>,
+    pub followed: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -217,6 +261,13 @@ pub struct Message {
     pub has_thumb: bool,
 }
 
+impl Message {
+    /// A post in a channel. It can be read, liked and passed on, but there is nobody to answer.
+    pub fn is_post(&self) -> bool {
+        ChatKind::of(&self.chat) == ChatKind::Channel
+    }
+}
+
 /// Everything about a message that is only read with the message itself.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -247,6 +298,59 @@ pub struct Detail {
     pub event_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub card: Option<Card>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub post: Option<Post>,
+}
+
+/// What is known about a post besides what it says. A channel tells how many people did something, never who.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Post {
+    /// The number WhatsApp counts the posts of a channel by, for reactions, votes and to ask for older ones.
+    /// 0 while it is not known.
+    pub number: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub views: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forwards: Option<u64>,
+    /// How often each emoji was chosen, mine included.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reactions: Vec<(String, u64)>,
+    /// The votes for each option of a poll, mine included, in the order of the options.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub votes: Vec<u64>,
+    /// The result of a poll that is over.
+    #[serde(skip_serializing_if = "is_false")]
+    pub closed: bool,
+}
+
+impl Post {
+    /// Moves my reaction from one emoji to another, where nothing stands for none. WhatsApp says the new numbers
+    /// only a moment later.
+    pub fn react(&mut self, from: &str, to: &str) {
+        if from == to {
+            return;
+        }
+        if let Some(at) = self.reactions.iter().position(|r| r.0 == from) {
+            self.reactions[at].1 = self.reactions[at].1.saturating_sub(1);
+            self.reactions.retain(|r| r.1 > 0);
+        }
+        if to.is_empty() {
+            return;
+        }
+        match self.reactions.iter_mut().find(|r| r.0 == to) {
+            Some(r) => r.1 += 1,
+            None => self.reactions.push((to.to_owned(), 1)),
+        }
+    }
+
+    /// The same for what I voted.
+    pub fn vote(&mut self, options: &[String], from: &[String], to: &[String]) {
+        self.votes.resize(options.len(), 0);
+        for (n, option) in self.votes.iter_mut().zip(options) {
+            *n = (*n + to.contains(option) as u64).saturating_sub(from.contains(option) as u64);
+        }
+    }
 }
 
 /// What a business puts around the text of its message.
@@ -632,6 +736,34 @@ mod tests {
         assert_eq!(bare("123:4@s.whatsapp.net"), "123@s.whatsapp.net");
         assert_eq!(user_of("123:4@lid"), "123");
         assert_eq!(ChatKind::of("1-2@g.us"), ChatKind::Group);
+        assert_eq!(ChatKind::of("120363000000000001@newsletter"), ChatKind::Channel);
+    }
+
+    #[test]
+    fn my_reaction_and_my_vote_are_counted_at_once() {
+        let mut p = Post { reactions: vec![("👍".into(), 12), ("❤️".into(), 1)], ..Default::default() };
+        p.react("", "👍");
+        p.react("👍", "🎉");
+        assert_eq!(p.reactions, [("👍".to_owned(), 12), ("❤️".to_owned(), 1), ("🎉".to_owned(), 1)]);
+        p.react("❤️", "❤️");
+        p.react("❤️", "");
+        // What WhatsApp has not counted yet cannot be taken away.
+        p.react("😮", "");
+        assert_eq!(p.reactions, [("👍".to_owned(), 12), ("🎉".to_owned(), 1)]);
+        let v = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let options = v(&["Oost", "Noord"]);
+        p.vote(&options, &[], &v(&["Noord"]));
+        assert_eq!(p.votes, [0, 1]);
+        p.vote(&options, &v(&["Noord"]), &v(&["Oost"]));
+        p.vote(&options, &v(&["Noord"]), &v(&["Oost"]));
+        assert_eq!(p.votes, [2, 0]);
+    }
+
+    #[test]
+    fn what_a_message_has_not_takes_no_room() {
+        let json = serde_json::to_string(&Detail { post: Some(Post { number: 7, ..Default::default() }), ..Default::default() }).unwrap();
+        assert_eq!(json, r#"{"post":{"number":7}}"#);
+        assert_eq!(serde_json::from_str::<Detail>("{}").unwrap(), Detail::default());
     }
 
     #[test]

@@ -13,6 +13,8 @@ use crate::store::{Flag, NewMessage, Store};
 pub const ME: &str = "15550100@s.whatsapp.net";
 pub const MY_NAME: &str = "Mila Janssen";
 const DONE: &str = "demo_seeded";
+/// What the key of a channel begins with.
+const CHANNEL: &str = "channel ";
 
 #[derive(Default)]
 pub struct Person {
@@ -57,6 +59,24 @@ impl Item {
     fn is(&self, flag: &str) -> bool {
         self.flags.iter().any(|f| f == flag)
     }
+
+    /// The message as it is filed at first, with its file in place.
+    fn ready(&self, dir: &Path) -> Result<NewMessage> {
+        let mut m = self.m.clone();
+        if let Some(file) = &self.file {
+            m.raw = Some(if self.is("broken") { media::MISSING } else { file }.as_bytes().to_vec());
+            if !self.is("broken") && !self.is("away") {
+                let path = media::place_for(dir, file, &m.id)?;
+                if let Some(media) = &mut m.detail.media {
+                    media.path = Some(path.to_string_lossy().into_owned());
+                }
+            }
+        }
+        if let Some(before) = &self.before {
+            m.text = before.clone();
+        }
+        Ok(m)
+    }
 }
 
 fn hash(s: &str) -> u64 {
@@ -79,6 +99,31 @@ impl ChatScript {
     }
     pub fn replies(&self) -> Vec<String> {
         self.option("replies").map(|r| r.split(" / ").map(|s| s.trim().to_owned()).collect()).unwrap_or_default()
+    }
+
+    pub fn is_channel(&self) -> bool {
+        self.key.starts_with(CHANNEL)
+    }
+    /// A channel that I do not follow, which any link leads to.
+    pub fn is_found(&self) -> bool {
+        self.option("found").is_some()
+    }
+    pub fn facts(&self) -> ChannelFacts {
+        ChannelFacts {
+            jid: self.jid.clone(),
+            name: self.name.clone(),
+            about: self.option("about").unwrap_or_default().to_owned(),
+            followers: self.number("followers") as u64,
+            verified: self.option("verified").is_some(),
+            invite: self.option("link").unwrap_or_default().to_owned(),
+            created: at_local(-self.number("created"), "12:00").unwrap_or(0),
+            admin: false,
+        }
+    }
+    /// The posts of a channel that are kept back with this flag, or with nothing the ones that are not.
+    pub fn posts(&self, flag: &str, dir: &Path) -> Result<Vec<NewMessage>> {
+        let wanted = |i: &&Item| if flag.is_empty() { !i.is("old") && !i.is("next") } else { i.is(flag) };
+        self.items.iter().filter(wanted).map(|i| i.ready(dir)).collect()
     }
 
     /// Who is in the group, when this is one.
@@ -110,10 +155,18 @@ impl ChatScript {
 }
 
 impl Script {
+    pub fn channels(&self) -> impl Iterator<Item = &ChatScript> {
+        self.chats.iter().filter(|c| c.is_channel())
+    }
+
     /// (JID, name) for a key used in the script.
     fn who(&self, key: &str) -> Option<(String, String)> {
         if key == "me" {
             return Some((ME.into(), MY_NAME.into()));
+        }
+        // A channel, whose own address takes the place of this.
+        if key == "post" {
+            return Some(Default::default());
         }
         self.people.get(key).map(|p| (p.jid.clone(), p.name.clone()))
     }
@@ -148,6 +201,7 @@ impl Script {
                     let jid = match key {
                         "status" => STATUS_CHAT.to_owned(),
                         "self" => ME.to_owned(),
+                        _ if key.starts_with(CHANNEL) => format!("12036317{:010}@newsletter", hash(key) % 10_000_000_000),
                         _ if name.is_empty() => s.people.get(key)?.jid.clone(),
                         _ => format!("12036304{:010}@g.us", hash(key) % 10_000_000_000),
                     };
@@ -168,6 +222,21 @@ impl Script {
                     };
                     clock = clock.max(t);
                     fresh_time = true;
+                } else if let Some(rest) = line.strip_prefix("+ ").filter(|_| section.starts_with(CHANNEL)) {
+                    let (emoji, counted) = rest.split_once(' ')?;
+                    let (n, mine) = counted_by(counted)?;
+                    let item = s.chats.last_mut()?.items.last_mut()?;
+                    item.m.detail.post.as_mut()?.reactions.push((emoji.to_owned(), n));
+                    item.reactions.extend(mine.then(|| (ME.to_owned(), emoji.to_owned())));
+                } else if let Some(rest) = line.strip_prefix("? ").filter(|_| section.starts_with(CHANNEL)) {
+                    let (option, counted) = rest.split_once(" = ")?;
+                    let (n, mine) = counted_by(counted)?;
+                    let item = s.chats.last_mut()?.items.last_mut()?;
+                    let at = item.m.detail.poll.as_ref()?.options.iter().position(|o| o == option)?;
+                    let votes = &mut item.m.detail.post.as_mut()?.votes;
+                    votes.resize(votes.len().max(at + 1), 0);
+                    votes[at] = n;
+                    item.votes.extend(mine.then(|| (ME.to_owned(), option.to_owned())));
                 } else if let Some(rest) = line.strip_prefix("+ ") {
                     let mut words = rest.split_whitespace();
                     let emoji = words.next()?.to_owned();
@@ -189,6 +258,12 @@ impl Script {
                     clock += if fresh_time { 1 } else { 9 + (hash(&id) % 95) as i64 };
                     fresh_time = false;
                     let mut item = s.message(head, body)?;
+                    if section.starts_with(CHANNEL) {
+                        item.m.sender = chat_jid.clone();
+                        let post = item.m.detail.post.get_or_insert_default();
+                        post.number = 100 + index as u64;
+                        post.views = item.flags.iter().find_map(|f| f.strip_prefix("views=")?.parse().ok());
+                    }
                     item.m.id = id.clone();
                     item.m.chat = chat_jid;
                     item.m.ts = clock.min(now - 4);
@@ -244,8 +319,8 @@ impl Script {
                 }
                 "star" => m.starred = true,
                 "fwd" => m.detail.forwarded = true,
-                "pin" | "del" | "kept" | "tagme" | "away" | "broken" => {}
-                other if other.starts_with("id=") || other.starts_with("re=") => {}
+                "pin" | "del" | "kept" | "tagme" | "away" | "broken" | "old" | "next" => {}
+                other if ["id=", "re=", "views="].iter().any(|f| other.starts_with(f)) => {}
                 _ => return None,
             }
         }
@@ -339,6 +414,12 @@ impl Script {
                 m.text = part(0);
                 m.detail.contacts = vec![ContactCard { name: part(0), phone: part(1) }];
             }
+            "result" => {
+                m.kind = Kind::Poll;
+                m.text = part(0);
+                m.detail.poll = Some(Poll { options: parts[1..].iter().map(|o| o.to_string()).collect(), selectable: 1 });
+                m.detail.post = Some(Post { closed: true, ..Default::default() });
+            }
             "poll" => {
                 let first = part(0);
                 let (selectable, question) = first.split_once(' ')?;
@@ -396,6 +477,12 @@ impl Script {
     }
 }
 
+/// How many, and whether I am one of them: `1204` or `1204 me`.
+fn counted_by(text: &str) -> Option<(u64, bool)> {
+    let (n, mine) = text.strip_suffix(" me").map_or((text, false), |n| (n, true));
+    Some((n.parse().ok()?, mine))
+}
+
 /// `copy 4821 Label`, `open https://… Label`, `call +31… Label`, `phone Label`, `answer 0 Label` or
 /// `choose Label: 1 A thing / about it, 2 Another`, where answers have numbers.
 fn button(text: &str) -> Option<CardButton> {
@@ -445,33 +532,24 @@ pub fn seed(store: &Store, script: &Script, dir: &Path) -> Result<()> {
         }
     }
 
+    for channel in script.channels().filter(|c| !c.is_found()) {
+        store.follow(&channel.facts(), None)?;
+    }
     let mut messages = Vec::new();
-    for chat in &script.chats {
-        for item in &chat.items {
-            let mut m = item.m.clone();
-            if let Some(file) = &item.file {
-                m.raw = Some(if item.is("broken") { media::MISSING } else { file }.as_bytes().to_vec());
-                if !item.is("broken") && !item.is("away") {
-                    let path = media::place_for(dir, file, &m.id)?;
-                    if let Some(media) = &mut m.detail.media {
-                        media.path = Some(path.to_string_lossy().into_owned());
-                    }
-                }
-            }
-            if let Some(before) = &item.before {
-                m.text = before.clone();
-            }
-            messages.push((item, m));
+    for chat in script.chats.iter().filter(|c| !c.is_found()) {
+        for item in chat.items.iter().filter(|i| !i.is("old") && !i.is("next")) {
+            messages.push((item, item.ready(dir)?));
         }
     }
     store.batch(|tx| {
-        for chat in script.chats.iter().filter(|c| c.jid != STATUS_CHAT) {
-            let last = chat.items.last().map_or(0, |i| i.m.ts);
+        for chat in script.chats.iter().filter(|c| c.jid != STATUS_CHAT && !c.is_found()) {
+            let last = chat.items.iter().rfind(|i| !i.is("next")).map_or(0, |i| i.m.ts);
             let pinned = match chat.number("pin") {
                 0 => 0,
                 rank => now + rank,
             };
-            let muted = if chat.option("mute").is_some() { i64::MAX } else { 0 };
+            let quiet = if chat.is_channel() { chat.option("notify").is_none() } else { chat.option("mute").is_some() };
+            let muted = if quiet { i64::MAX } else { 0 };
             tx.sync_chat(
                 &chat.jid,
                 &chat.name,
@@ -521,7 +599,7 @@ pub fn seed(store: &Store, script: &Script, dir: &Path) -> Result<()> {
             store.log_call(&CallEntry { id: m.id.clone(), chat: m.chat.clone(), ts: m.ts, video: false, from_me: m.from_me, missed })?;
         }
     }
-    for chat in &script.chats {
+    for chat in script.chats.iter().filter(|c| !c.is_found()) {
         settings(store, script, chat, &picture)?;
     }
 

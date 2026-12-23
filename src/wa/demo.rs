@@ -4,6 +4,7 @@
 //! video call) and `TERN_DEMO_PAIRING=1` stops at the pairing screen with an empty archive.
 
 mod calls;
+mod channels;
 mod media;
 mod seed;
 
@@ -342,10 +343,13 @@ impl Demo {
     }
 
     fn handle(self: &Arc<Self>, command: Command) -> Result<()> {
+        let Some(command) = self.handle_channel(command)? else { return Ok(()) };
         let store = &self.store;
         match command {
             Command::Policy(policy) => crate::call::prefer(policy.calls),
             Command::Front(_) | Command::Typing { .. } | Command::Played { .. } | Command::Shutdown => {}
+            // Done already, by the way of channels.
+            Command::FindChannel(_) | Command::FollowChannel(_) | Command::UnfollowChannel(_) => {}
             Command::PairWithPhone(_) => self.pairing(Some("TERN2468".into())),
             Command::Reconnect if self.mode.pairing => self.pairing(None),
             Command::Reconnect => {
@@ -451,7 +455,7 @@ impl Demo {
                         let Some(old) = store.message(&from, id)? else { continue };
                         let mut m = self.draft(chat, old.kind, &old.text)?;
                         let ephemeral = m.detail.ephemeral;
-                        m.detail = Detail { quote: None, error: None, forwarded: true, ephemeral, ..old.detail };
+                        m.detail = Detail { quote: None, error: None, forwarded: true, ephemeral, post: None, ..old.detail };
                         m.thumb = store.thumb(&from, id)?;
                         m.raw = store.raw(&from, id)?;
                         // A file of its own, so freeing the space of one chat leaves the other alone.
@@ -898,6 +902,10 @@ mod tests {
         assert!(has(&|m| m.votes.len() >= 3) && has(&|m| m.reactions.len() >= 3) && has(&|m| m.detail.forwarded));
         assert!(has(&|m| m.detail.quote.is_some()) && has(&|m| m.detail.ephemeral > 0) && has(&|m| m.detail.link.is_some() && m.has_thumb));
         assert!(!store.search("boiler", &SearchFilter::default(), 50).unwrap().is_empty());
+        let channels = store.channels(ME).unwrap();
+        assert_eq!(channels.iter().map(|c| c.chat.name.as_str()).collect::<Vec<_>>(), ["Museum of Slow Machines", "Noorderveer Ferries", "Hall Oost Climbing"]);
+        assert!(channels.iter().all(|c| c.chat.last_ts <= now() && c.chat.preview.is_some() && c.chat.avatar.is_some() && c.facts.link().is_some()));
+        assert_eq!(channels.iter().map(|c| (c.chat.unread, c.chat.is_muted(now()))).collect::<Vec<_>>(), [(2, true), (1, false), (0, true)]);
         assert!(store.statuses().unwrap().len() >= 6);
         assert!(store.calls().unwrap().len() >= 6);
         assert_eq!((store.scheduled().unwrap().len(), store.reminders().unwrap().len()), (1, 1));

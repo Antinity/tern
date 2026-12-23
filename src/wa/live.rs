@@ -6,6 +6,7 @@
 
 mod actions;
 mod calls;
+mod channels;
 mod history;
 mod incoming;
 mod media;
@@ -14,6 +15,8 @@ mod preview;
 mod send;
 #[cfg(test)]
 mod tests;
+
+pub use channels::channel_code;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -85,6 +88,7 @@ struct State {
     reads: Vec<(String, String, String)>,
     /// The chat the person looked at last.
     open: Option<String>,
+    channels: channels::Channels,
     /// A problem that retrying will not solve; keeps its text on screen.
     fatal: bool,
     /// There is a session that WhatsApp knows, rather than one that waits for its code to be scanned.
@@ -506,6 +510,7 @@ impl Live {
         let reads = std::mem::take(&mut self.state.lock().reads);
         self.send_reads(&client, reads).await;
         self.deliver_waiting();
+        tokio::spawn(self.clone().on_connected_channels());
         match client.groups().list_participating().await {
             Ok(groups) => {
                 for group in groups {
@@ -679,6 +684,9 @@ impl Live {
             }
             self.emit(Out::Chats);
             self.discard(Ok(files));
+        }
+        if each_minute {
+            self.trim_channels();
         }
     }
 
