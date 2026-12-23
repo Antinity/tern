@@ -17,7 +17,7 @@ use crate::theme::*;
 use crate::ui::chat::{self, wallpaper};
 use crate::ui::kit::*;
 use crate::ui::nav::{self, Menu, Toast};
-use crate::ui::zoom;
+use crate::ui::{ZoomIn, ZoomOut, ZoomReset, keys, zoom};
 
 /// Changes the appearance. Every control of the studio ends here.
 pub(super) fn edit(cx: &mut App, f: impl FnOnce(&mut Appearance)) {
@@ -936,10 +936,12 @@ fn layout(cells: Cells, cx: &App) -> AnyElement {
     let look = cx.look().clone();
     let a = look.a.clone();
     let size = cx.settings().zoom;
+    let zooming = [(keys::of::<ZoomIn>(cx), "larger"), (keys::of::<ZoomOut>(cx), "smaller"), (keys::of::<ZoomReset>(cx), "the normal size")];
+    let zooming: Vec<_> = zooming.iter().filter(|(keys, _)| !keys.is_empty()).map(|(keys, what)| format!("{keys} for {what}")).collect();
     section("Layout", cx)
         .row(setting(
             "Interface size",
-            "Ctrl with + or - anywhere, Ctrl+0 for the normal size",
+            zooming.join(", "),
             stepper("zoom", "Interface size", ["smaller", "larger"], format!("{:.0} %", size * 100.), zoom::by, cx),
             cx,
         ))

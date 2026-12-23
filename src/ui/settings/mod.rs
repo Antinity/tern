@@ -149,6 +149,7 @@ pub struct SettingsPane {
     /// The licence unfolded on the About page.
     licence: Option<usize>,
     calls: calls::Calls,
+    keys: shortcuts::Keys,
     _subs: Vec<Subscription>,
 }
 
@@ -242,6 +243,7 @@ impl SettingsPane {
             renaming: None,
             licence: None,
             calls: calls::Calls::default(),
+            keys: shortcuts::Keys::new(cx),
             _subs: subs,
         };
         this.show_curve(window, cx);
@@ -273,6 +275,7 @@ impl SettingsPane {
         if section != Section::Calls {
             self.calls.hush();
         }
+        self.keys.stop();
         cx.notify();
     }
 

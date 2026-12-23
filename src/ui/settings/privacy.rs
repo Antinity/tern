@@ -3,13 +3,14 @@
 use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Styled, Window, div, prelude::FluentBuilder, px};
 
 use super::passcode::{self, Task};
-use super::{SettingsPane, chooser, policy_toggle, toggle};
+use super::{SettingsPane, chooser, policy_toggle};
 use crate::hub::ActiveHub;
 use crate::model::*;
 use crate::settings::{ActiveSettings, change};
 use crate::theme::ActiveLook;
 use crate::ui::kit::*;
 use crate::ui::nav::Menu;
+use crate::ui::{LockNow, ToggleDiscreet, keys};
 use crate::wa::Command;
 
 /// WhatsApp's name of each account-wide rule, ours, and the values it takes.
@@ -98,7 +99,12 @@ impl SettingsPane {
 
         let here = section("On this computer", cx)
             .row(policy_toggle("deleted", "Keep deleted messages", "Messages others delete stay readable here, marked as deleted", s.keep_deleted, |s, on| s.keep_deleted = on, cx))
-            .row(toggle("discreet", "Discreet mode", "Hides names, messages and pictures from people beside you. Ctrl+Shift+H", s.discreet, |s, on| s.discreet = on, cx))
+            .row(setting(
+                "Discreet mode",
+                format!("Hides names, messages and pictures from people beside you. {}", keys::of::<ToggleDiscreet>(cx)).trim_end().to_owned(),
+                switch("discreet", "Discreet mode", s.discreet, |on, _, cx| change(cx, |s| s.discreet = on)),
+                cx,
+            ))
             .row(setting(
                 "Hide from screenshots",
                 "Tern is left out of screenshots, recordings and shared screens",
@@ -110,11 +116,16 @@ impl SettingsPane {
             ));
 
         let has_code = s.lock_code.is_some();
+        let lock_now = keys::of::<LockNow>(cx);
         let lock = section("Passcode", cx)
             .note("Keeps people at this computer out of Tern. It does not encrypt the archive on disk.")
             .row(setting(
                 if has_code { "Passcode is on" } else { "Passcode" },
-                if has_code { "Ctrl+Shift+L locks Tern at once" } else { "Ask for a code before showing anything" },
+                match has_code {
+                    true if lock_now.is_empty() => String::new(),
+                    true => format!("{lock_now} locks Tern at once"),
+                    false => "Ask for a code before showing anything".into(),
+                },
                 row()
                     .flex_none()
                     .gap(px(8.))

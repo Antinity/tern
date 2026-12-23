@@ -579,12 +579,12 @@ impl Menu {
         }
         self
     }
-    /// The shortcut of the item just added.
+    /// The shortcut of the item just added. Nothing stands for none.
     pub fn keys(self, k: &str) -> Self {
-        let k = SharedString::from(k.to_owned());
+        let k = (!k.is_empty()).then(|| SharedString::from(k.to_owned()));
         self.last(|e| {
             if let Entry::Item { keys, .. } = e {
-                *keys = Some(k)
+                *keys = k
             }
         })
     }

@@ -1,11 +1,18 @@
-//! Every key that does something, on one page.
+//! Every key that does something, on one page, and other keys for those who want them.
 
-use gpui::{AnyElement, App, Context, Div, IntoElement, ParentElement, Styled, px};
+use std::time::Duration;
+
+use gpui::{
+    AnyElement, App, Context, Div, FocusHandle, FontWeight, InteractiveElement, IntoElement, Keystroke, Modifiers, ModifiersChangedEvent, ParentElement,
+    Role, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
+};
 
 use super::SettingsPane;
-use crate::settings::ActiveSettings;
+use crate::settings::{ActiveSettings, change};
+use crate::theme::ActiveLook;
+use crate::ui::keys::{self, KEYS};
 use crate::ui::kit::*;
-use crate::ui::{KEYS, key_label};
+use crate::ui::nav::{self, Toast};
 
 /// The groups from top to bottom.
 const GROUPS: [&str; 10] = ["Find", "Chats", "Writing", "Lists and menus", "Pictures and videos", "Status", "Calls", "View", "Privacy", "App"];
@@ -13,7 +20,7 @@ const GROUPS: [&str; 10] = ["Find", "Chats", "Writing", "Lists and menus", "Pict
 /// Keys that mean something only in one place, which reads them itself. A comma stands between keys that
 /// belong together, such as one for each direction.
 const HERE: &[(&str, &str, &str)] = &[
-    ("Find", ">", "Commands only, typed first after Ctrl+K"),
+    ("Find", ">", "Commands only, typed first where you go to a chat"),
     ("Writing", "Tab", "Take the name, emoji or snippet that is offered"),
     ("Writing", "Up", "Edit your last message, when the box is empty"),
     ("Writing", "Tab, Shift+Tab", "Next or previous file, before you send several"),
@@ -56,60 +63,248 @@ fn split(keys: &str) -> Vec<String> {
     rest.split('+').filter(|k| !k.is_empty()).chain([last]).map(str::to_owned).collect()
 }
 
+/// A key that cannot be changed.
+fn fixed(keys: &str, label: &'static str, cx: &App) -> AnyElement {
+    row().min_h(px(38.)).px(px(14.)).py(px(8.)).gap(px(12.)).child(grow().child(label)).child(caps(keys, cx)).into_any_element()
+}
+
+/// Giving shortcuts other keys.
+pub struct Keys {
+    /// One for each shortcut, so that the keyboard stays with it while its keys change.
+    focus: Vec<FocusHandle>,
+    waiting: Option<Waiting>,
+}
+impl Keys {
+    pub fn new(cx: &App) -> Self {
+        Self { focus: KEYS.iter().map(|_| cx.focus_handle().tab_index(0).tab_stop(true)).collect(), waiting: None }
+    }
+    /// Keys do again what they always do.
+    pub fn stop(&mut self) {
+        self.waiting = None;
+    }
+}
+
+/// The shortcut that takes what is pressed next.
+struct Waiting {
+    at: usize,
+    /// Ctrl, Alt and Shift, which are down before the key that counts.
+    held: Modifiers,
+    came: Came,
+    _subs: [Subscription; 2],
+}
+
+/// What has been pressed.
+enum Came {
+    Nothing,
+    /// Keys that cannot be used, and why.
+    Refused(String),
+    /// Keys of another shortcut.
+    Taken(String, usize),
+}
+
 impl SettingsPane {
+    /// Takes every key from now on, until one is an answer or the keyboard goes elsewhere.
+    fn wait_for_keys(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let here = self.keys.focus[at].clone();
+        here.focus(window, cx);
+        let left = cx.on_blur(&here, window, |this, _, cx| {
+            this.keys.stop();
+            cx.notify()
+        });
+        let this = cx.weak_entity();
+        // Before anything else gets to see them, so that nothing else happens.
+        let every = cx.intercept_keystrokes(move |e, window, cx| {
+            // The window of a call keeps its keys, and so does a lock that has come down meanwhile.
+            if here.is_focused(window) {
+                cx.stop_propagation();
+                this.update(cx, |this, cx| this.pressed(&e.keystroke, cx)).ok();
+            }
+        });
+        self.keys.waiting = Some(Waiting { at, held: Modifiers::default(), came: Came::Nothing, _subs: [left, every] });
+        cx.notify();
+    }
+
+    fn pressed(&mut self, k: &Keystroke, cx: &mut Context<Self>) {
+        let Some(waiting) = &mut self.keys.waiting else { return };
+        let (at, alone) = (waiting.at, !k.modifiers.modified());
+        match (k.key.as_str(), &waiting.came) {
+            // Only Ctrl, Alt or Shift, let go of again.
+            _ if k.is_modifier_key() => {}
+            ("escape", _) if alone => self.keys.stop(),
+            ("backspace", _) if alone => self.use_keys(at, "", cx),
+            ("enter", Came::Taken(keys, _)) if alone => {
+                let keys = keys.clone();
+                self.use_keys(at, &keys, cx)
+            }
+            _ => match keys::refusal(k) {
+                Some(why) => waiting.came = Came::Refused(why),
+                None => self.offer_keys(at, keys::written(k), cx),
+            },
+        }
+        cx.notify();
+    }
+
+    /// Uses keys that are free, and asks before it takes them from another shortcut.
+    fn offer_keys(&mut self, at: usize, keys: String, cx: &mut Context<Self>) {
+        match (keys::owner(&keys, at, cx), &mut self.keys.waiting) {
+            (Some(by), Some(waiting)) => waiting.came = Came::Taken(keys, by),
+            _ => self.use_keys(at, &keys, cx),
+        }
+    }
+    fn use_keys(&mut self, at: usize, keys: &str, cx: &mut Context<Self>) {
+        self.keys.stop();
+        change(cx, |s| keys::give(&mut s.keys, at, keys));
+        cx.notify();
+    }
+    fn reset_keys(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let keys = KEYS[at].keys[0];
+        self.keys.stop();
+        // The button that was pressed is about to go; the keyboard goes on from the keys beside it.
+        self.keys.focus[at].focus(window, cx);
+        if keys::owner(keys, at, cx).is_some() {
+            self.wait_for_keys(at, window, cx);
+        }
+        self.offer_keys(at, keys.to_owned(), cx);
+    }
+
+    /// A shortcut and its keys, which can be changed.
+    fn shortcut(&self, at: usize, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.look().t.clone();
+        let (k, now) = (&KEYS[at], keys::shown(at, cx));
+        let waiting = self.keys.waiting.as_ref().filter(|w| w.at == at);
+        let note = |text: String, bad: bool| {
+            let line = hint(text.clone(), cx).when(bad, |el| el.text_color(t.danger));
+            div().id(("said", at)).role(Role::Status).aria_label(text).child(line)
+        };
+        // What stands before the keys, and what the keys are called for those who do not see them.
+        let (said, name) = match waiting.map(|w| &w.came) {
+            None if now.is_empty() => (None, format!("{}: no keys", k.label)),
+            None => (None, format!("{}: {}", k.label, keys::label(now))),
+            Some(Came::Nothing) => {
+                let one = |key: &'static str, what: &'static str| row().gap(px(6.)).child(keycap(key, cx)).child(hint(what, cx));
+                let said = row().gap(px(12.)).child(one("Esc", "keep")).child(one("Backspace", "none"));
+                (Some(said.into_any_element()), format!("{}: press the new keys. Escape keeps the old ones, Backspace leaves it without any.", k.label))
+            }
+            Some(Came::Refused(why)) => {
+                (Some(note(why.clone(), true).into_any_element()), format!("{why} Press other keys for {}, or Escape to keep the old ones.", k.label))
+            }
+            Some(Came::Taken(keys, by)) => {
+                let text = format!("{} belongs to “{}”.", keys::label(keys), KEYS[*by].label);
+                let name = format!("{text} Enter uses the keys here instead, Escape leaves them there.");
+                let chosen = keys.clone();
+                let take = button("use-here", "Use here").primary().small().on_click(cx.listener(move |this, _, _, cx| this.use_keys(at, &chosen, cx)));
+                // A press on the button must not take the keyboard from the keys, which would end the question.
+                let take = div().flex_none().capture_any_mouse_down(|_, window, _| window.prevent_default()).child(take);
+                (Some(row().gap(px(12.)).child(note(text, false)).child(take).into_any_element()), name)
+            }
+        };
+        let inside = match waiting {
+            None if now.is_empty() => div().text_size(px(12.)).text_color(t.text3).child("None").into_any_element(),
+            None => caps(&keys::label(now), cx).into_any_element(),
+            Some(Waiting { came: Came::Taken(keys, _), .. }) => caps(&keys::label(keys), cx).into_any_element(),
+            Some(w) if w.held.modified() => {
+                let held = [(w.held.control, "Ctrl"), (w.held.alt, "Alt"), (w.held.shift, "Shift")];
+                let held = held.into_iter().filter(|(on, _)| *on).map(|(_, key)| keycap(key, cx));
+                row().gap(px(4.)).text_color(t.text2).children(held).child("…").into_any_element()
+            }
+            Some(_) => div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(t.accent_ink).child("Press the new keys").into_any_element(),
+        };
+        let (hover, ring) = (t.hover, t.accent);
+        let field = row()
+            .id(("keys", at))
+            .track_focus(&self.keys.focus[at])
+            .flex_none()
+            .h(px(28.))
+            .px(px(7.))
+            // The caps end where those of the other rows do; what lights up around them reaches further.
+            .mr(px(-8.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(if waiting.is_some() { ring } else { gpui::transparent_black() })
+            .map(|el| if waiting.is_some() { el.bg(ring.opacity(0.12)) } else { el.hover(move |s| s.bg(hover)).tooltip(tip("Change the keys", None)) })
+            .cursor_pointer()
+            .focus_visible(move |s| s.border_color(ring))
+            .role(Role::Button)
+            .aria_label(name)
+            .child(inside)
+            .on_modifiers_changed(cx.listener(|this, e: &ModifiersChangedEvent, _, cx| {
+                if let Some(w) = &mut this.keys.waiting {
+                    w.held = e.modifiers;
+                    cx.notify()
+                }
+            }))
+            .on_click(cx.listener(move |this, _, window, cx| this.wait_for_keys(at, window, cx)));
+        let back = (waiting.is_none() && now != k.keys[0]).then(|| {
+            icon_button(("reset", at), "arrow-counter-clockwise", format!("Back to {}", keys::label(k.keys[0])))
+                .size(28., 16.)
+                .on_click(cx.listener(move |this, _, window, cx| this.reset_keys(at, window, cx)))
+        });
+        row()
+            // Where what is said does not fit beside the name, it goes below.
+            .flex_wrap()
+            .justify_end()
+            .min_h(px(38.))
+            .px(px(14.))
+            .py(px(4.))
+            .gap_x(px(12.))
+            .gap_y(px(4.))
+            .child(grow().min_w(px(LABEL)).child(k.label))
+            .children(said)
+            .child(row().flex_none().gap(px(4.)).children(back).child(field))
+            .into_any_element()
+    }
+
     pub(super) fn shortcuts(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let changed = KEYS.iter().enumerate().any(|(at, k)| keys::shown(at, cx) != k.keys[0]);
+        let reset = changed.then(|| button("reset-keys", "Reset all").on_click(|_, window, cx| reset_all(window, cx)));
+        let about = "Click the keys of a shortcut, then press the ones you want instead";
+        let mut groups = vec![section("", cx).row(setting("Your own keys", about, div().flex_none().children(reset), cx)).into_any_element()];
         // Which key sends is a setting; the other one starts a new line.
         let sending = if cx.settings().enter_sends { [("Enter", "Send"), ("Shift+Enter", "New line")] } else { [("Ctrl+Enter", "Send"), ("Enter", "New line")] };
-        let one = |keys: &str, label: &'static str| {
-            row().min_h(px(38.)).px(px(14.)).py(px(8.)).gap(px(12.)).child(grow().child(label)).child(caps(keys, cx)).into_any_element()
-        };
-        GROUPS
-            .iter()
-            .map(|&group| {
-                let first = sending.iter().filter(|_| group == "Writing").map(|(keys, label)| one(keys, label));
-                let bound = KEYS.iter().filter(|k| k.0 == group).map(|(_, key, label)| one(&key_label(key), label));
-                let here = HERE.iter().filter(|k| k.0 == group).map(|(_, keys, label)| one(keys, label));
-                section(group, cx).rows(first.chain(bound).chain(here)).into_any_element()
-            })
-            .collect()
+        for group in GROUPS {
+            let mut rows: Vec<AnyElement> = sending.iter().filter(|_| group == "Writing").map(|(keys, label)| fixed(keys, label, cx)).collect();
+            for at in (0..KEYS.len()).filter(|at| KEYS[*at].group == group) {
+                rows.push(self.shortcut(at, cx));
+            }
+            rows.extend(HERE.iter().filter(|k| k.0 == group).map(|(_, keys, label)| fixed(keys, label, cx)));
+            groups.push(section(group, cx).rows(rows).into_any_element());
+        }
+        groups
     }
+}
+
+fn reset_all(window: &mut Window, cx: &mut App) {
+    let before = cx.settings().keys.clone();
+    change(cx, |s| s.keys.clear());
+    let said = Toast::new("All shortcuts reset").icon("keyboard").lasts(Duration::from_secs(7));
+    nav::toast(said.action("Undo", move |_, cx| change(cx, |s| s.keys = before.clone())), window, cx);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// What the program binds, as written in its source.
-    fn bound() -> Vec<String> {
-        [include_str!("../mod.rs"), include_str!("../chat/composer.rs")]
-            .iter()
-            .flat_map(|source| source.split("KeyBinding::new(\"").skip(1))
-            .filter_map(|rest| rest.split('"').next().map(|key| key.replace("\\\\", "\\")))
-            .collect()
-    }
-
-    #[test]
-    fn what_is_listed_exists_and_what_exists_is_listed() {
-        let bound = bound();
-        for (_, key, label) in KEYS {
-            assert!(bound.iter().any(|b| b == key), "{label}: {key} does nothing");
-        }
-        // Other ways to type a plus, and Escape, which every place has a line of its own for.
-        let known = ["ctrl-=", "ctrl-shift-=", "ctrl-shift-+", "escape"];
-        for key in bound.iter().filter(|b| !known.contains(&b.as_str())) {
-            assert!(KEYS.iter().any(|k| k.1 == key), "{key} is not on the page");
-        }
-    }
-
     #[test]
     fn every_group_is_on_the_page_once() {
-        for (group, _, label) in KEYS.iter().chain(HERE) {
-            assert!(GROUPS.contains(group), "{label} is in {group}");
+        for (group, label) in KEYS.iter().map(|k| (k.group, k.label)).chain(HERE.iter().map(|k| (k.0, k.2))) {
+            assert!(GROUPS.contains(&group), "{label} is in {group}");
         }
         let mut seen = std::collections::HashSet::new();
         for (group, keys, label) in HERE {
             assert!(seen.insert((group, keys, label)), "{label} twice");
-            assert!(!KEYS.iter().any(|k| k.0 == *group && k.2 == *label), "{label} twice");
+            assert!(!KEYS.iter().any(|k| k.group == *group && k.label == *label), "{label} twice");
+        }
+    }
+
+    /// A place that reads its keys itself would never see them once they were a shortcut.
+    #[test]
+    fn keys_that_mean_something_in_one_place_cannot_be_a_shortcut() {
+        for (_, all, label) in HERE.iter().chain(&[("Writing", "Ctrl+Enter, Shift+Enter", "Send")]) {
+            for keys in all.split(", ") {
+                let written = split(keys).join("-").to_lowercase().replace("esc", "escape");
+                let k = Keystroke::parse_with_os(&written, gpui::OperatingSystem::Windows).unwrap();
+                assert!(keys::refusal(&k).is_some(), "{keys} is {label}");
+            }
         }
     }
 

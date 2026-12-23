@@ -10,9 +10,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, AppContext, Bounds, ClickEvent, Context, Div, Element, ElementId, Entity, EventEmitter, FocusHandle, Focusable, Global,
-    GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, KeyBinding, LayoutId, MouseButton, ObjectFit, ParentElement, PathPromptOptions, Pixels, Point,
-    Render, Role, Stateful, StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, Window, actions, div, img,
+    AnyElement, App, AppContext, Bounds, ClickEvent, Context, Div, Element, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
+    GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton, ObjectFit, ParentElement, PathPromptOptions, Pixels, Point,
+    Render, Role, Stateful, StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, Window, div, img,
     prelude::FluentBuilder, px,
 };
 use gpui_base::input::InputEditorStyle;
@@ -32,10 +32,8 @@ use crate::store::name_mentions;
 use crate::theme::{ActiveLook, ComposerStyle, Effect, Look};
 use crate::ui::kit::*;
 use crate::ui::picker::{Picked, Picker};
-use crate::ui::{dialogs, fmt, glass, nav};
+use crate::ui::{Bold, Code, Italic, Strike, dialogs, fmt, glass, keys, nav};
 use crate::wa::{Command, Upload};
-
-actions!(composer, [Bold, Italic, Strike, Code]);
 
 /// Height of the field with one line, and of the round buttons beside it.
 const TALL: f32 = 40.;
@@ -106,28 +104,9 @@ pub struct Composer {
 }
 impl EventEmitter<ComposerEvent> for Composer {}
 
-struct Bound;
-impl Global for Bound {}
-
-/// The formatting keys only mean something here, so they win from the app's own shortcuts here.
-fn bind(cx: &mut App) {
-    if cx.has_global::<Bound>() {
-        return;
-    }
-    cx.set_global(Bound);
-    let here = Some("Composer");
-    cx.bind_keys([
-        KeyBinding::new("ctrl-b", Bold, here),
-        KeyBinding::new("ctrl-i", Italic, here),
-        KeyBinding::new("ctrl-shift-x", Strike, here),
-        KeyBinding::new("ctrl-shift-c", Code, here),
-    ]);
-}
-
 impl Composer {
     /// Starts with the chat's saved draft and keeps it saved while typing.
     pub fn new(chat: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        bind(cx);
         let hub = cx.hub();
         let (draft, answers) = hub.read(cx).chat(&chat).map(|c| (c.draft.clone(), c.draft_quote.clone())).unwrap_or_default();
         let is_group = ChatKind::of(&chat) == ChatKind::Group;
@@ -932,16 +911,15 @@ impl Composer {
 
     fn toolbar(&self, cx: &mut Context<Self>) -> Div {
         type Run = fn(&mut Composer, &mut Window, &mut Context<Composer>);
-        let tools: [(&str, &str, &str, Run); 5] = [
-            ("text-b", "Bold", "Ctrl+B", |this, w, cx| this.mark("*", w, cx)),
-            ("text-italic", "Italic", "Ctrl+I", |this, w, cx| this.mark("_", w, cx)),
-            ("text-strikethrough", "Strikethrough", "Ctrl+Shift+X", |this, w, cx| this.mark("~", w, cx)),
-            ("code", "Code", "Ctrl+Shift+C", |this, w, cx| this.mark("`", w, cx)),
-            ("list-bullets", "List", "", |this, w, cx| this.change_text(text::toggle_list, w, cx)),
+        let tools: [(&str, &str, gpui::SharedString, Run); 5] = [
+            ("text-b", "Bold", keys::of::<Bold>(cx), |this, w, cx| this.mark("*", w, cx)),
+            ("text-italic", "Italic", keys::of::<Italic>(cx), |this, w, cx| this.mark("_", w, cx)),
+            ("text-strikethrough", "Strikethrough", keys::of::<Strike>(cx), |this, w, cx| this.mark("~", w, cx)),
+            ("code", "Code", keys::of::<Code>(cx), |this, w, cx| this.mark("`", w, cx)),
+            ("list-bullets", "List", "".into(), |this, w, cx| this.change_text(text::toggle_list, w, cx)),
         ];
         row().gap(px(2.)).children(tools.into_iter().map(|(glyph, label, keys, run)| {
-            let tool = icon_button(glyph, glyph, label).size(28., 17.).on_click(cx.listener(move |this, _: &ClickEvent, w, cx| run(this, w, cx)));
-            if keys.is_empty() { tool } else { tool.keys(keys) }
+            icon_button(glyph, glyph, label).keys(&keys).size(28., 17.).on_click(cx.listener(move |this, _: &ClickEvent, w, cx| run(this, w, cx)))
         }))
     }
 }

@@ -10,8 +10,8 @@ use crate::model::now;
 use crate::settings::{ActiveSettings, change, check_code, hash_code};
 use crate::theme::ActiveLook;
 use crate::ui::kit::*;
-use crate::ui::lock;
 use crate::ui::nav::{self, Toast};
+use crate::ui::{LockNow, keys, lock};
 
 pub const SHORTEST: usize = 4;
 
@@ -107,10 +107,12 @@ impl PasscodeDialog {
                 let wait = if task == Task::Set { 0 } else { lock::tried(done.is_some(), cx).1 - now() };
                 match done {
                     Some(code) => {
+                        let lock = keys::of::<LockNow>(cx);
                         let said = match task {
-                            Task::Set => "Passcode set. Ctrl+Shift+L locks Tern.",
-                            Task::Change => "Passcode changed",
-                            Task::Remove => "Passcode removed",
+                            Task::Set if !lock.is_empty() => format!("Passcode set. {lock} locks Tern.").into(),
+                            Task::Set => SharedString::from("Passcode set"),
+                            Task::Change => "Passcode changed".into(),
+                            Task::Remove => "Passcode removed".into(),
                         };
                         cx.defer(move |cx| change(cx, |s| s.lock_code = code));
                         nav::toast(Toast::new(said).icon("lock-key"), window, cx);

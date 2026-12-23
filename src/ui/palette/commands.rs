@@ -27,13 +27,13 @@ pub struct Cmd {
     pub run: Rc<dyn Fn(&mut Window, &mut App)>,
 }
 
-fn act(icon: &'static str, title: &'static str, key: &str, hint: &'static str, words: &'static [&'static str], action: impl Action) -> Cmd {
+fn act<A: Action>(icon: &'static str, title: &'static str, hint: &'static str, words: &'static [&'static str], action: A, cx: &App) -> Cmd {
     Cmd {
         icon,
         title: title.into(),
         hint: hint.into(),
         words,
-        keys: (!key.is_empty()).then(|| key_label(key).into()),
+        keys: Some(keys::of::<A>(cx)).filter(|keys| !keys.is_empty()),
         on: None,
         run: Rc::new(move |window, cx| window.dispatch_action(action.boxed_clone(), cx)),
     }
@@ -71,34 +71,34 @@ pub fn all(cx: &App) -> Vec<Cmd> {
     let s = cx.settings();
     let look = cx.look();
     let mut out = vec![
-        act("note-pencil", "New chat", "ctrl-n", "Write to someone", &["compose", "message", "start"], NewChat),
-        act("users-three", "New group", "ctrl-shift-n", "Bring people together", &["create", "team"], NewGroup),
-        act("magnifying-glass", "Search all messages", "ctrl-shift-f", "In every chat", &["find"], SearchAll),
-        act("magnifying-glass", "Search in this chat", "ctrl-f", "In the open chat", &["find"], SearchChat),
-        act("envelope-simple", "Next unread chat", "alt-shift-down", "", &["new messages"], NextUnread),
-        act("arrow-down", "Next chat", "ctrl-tab", "", &["down"], NextChat),
-        act("arrow-up", "Previous chat", "ctrl-shift-tab", "", &["up"], PreviousChat),
-        act("info", "Chat info", "ctrl-shift-i", "For the open chat", &["details", "contact", "panel"], ToggleInfo),
-        act("archive", "Archive or unarchive chat", "ctrl-e", "For the open chat", &["hide"], ArchiveChat),
-        act("bell-slash", "Mute or unmute chat", "ctrl-shift-m", "For the open chat", &["silence", "quiet", "notifications"], MuteChat),
-        act("push-pin", "Pin or unpin chat", "ctrl-shift-p", "For the open chat", &["top", "keep"], PinChat),
-        act("envelope-simple", "Mark as unread", "ctrl-shift-u", "For the open chat", &["later"], MarkUnread),
-        act("chat-circle", "Chats", "ctrl-1", "Show the list", &["go"], ShowChats),
-        act("circle-dashed", "Status", "ctrl-2", "Updates from contacts", &["stories", "updates"], ShowStatus),
-        act("phone", "Calls", "ctrl-3", "The call log", &["missed", "history"], ShowCalls),
-        act("star", "Starred messages", "ctrl-4", "", &["favourites", "saved", "bookmarks"], ShowStarred),
-        act("gear-six", "Settings", "ctrl-,", "", &["preferences", "options"], OpenSettings),
-        act("palette", "Appearance studio", "ctrl-shift-a", "Colours, bubbles, motion", &["theme", "look", "style", "customise"], OpenStudio),
-        act("keyboard", "Keyboard shortcuts", "ctrl-/", "", &["keys", "help"], OpenShortcuts),
-        act("sidebar-simple", "Show or hide the chat list", "ctrl-\\", "", &["sidebar", "toggle"], ToggleSidebar),
-        act("magnifying-glass-plus", "Zoom in", "ctrl-+", "", &["larger", "bigger", "size"], ZoomIn),
-        act("magnifying-glass-minus", "Zoom out", "ctrl--", "", &["smaller", "size"], ZoomOut),
-        act("magnifying-glass", "Actual size", "ctrl-0", "", &["reset zoom", "normal"], ZoomReset),
-        act("lock-key", "Lock Tern", "ctrl-shift-l", "", &["passcode", "secure"], LockNow),
-        act("sign-out", "Quit", "ctrl-q", "Stop Tern completely", &["exit", "close"], Quit),
+        act("note-pencil", "New chat", "Write to someone", &["compose", "message", "start"], NewChat, cx),
+        act("users-three", "New group", "Bring people together", &["create", "team"], NewGroup, cx),
+        act("magnifying-glass", "Search all messages", "In every chat", &["find"], SearchAll, cx),
+        act("magnifying-glass", "Search in this chat", "In the open chat", &["find"], SearchChat, cx),
+        act("envelope-simple", "Next unread chat", "", &["new messages"], NextUnread, cx),
+        act("arrow-down", "Next chat", "", &["down"], NextChat, cx),
+        act("arrow-up", "Previous chat", "", &["up"], PreviousChat, cx),
+        act("info", "Chat info", "For the open chat", &["details", "contact", "panel"], ToggleInfo, cx),
+        act("archive", "Archive or unarchive chat", "For the open chat", &["hide"], ArchiveChat, cx),
+        act("bell-slash", "Mute or unmute chat", "For the open chat", &["silence", "quiet", "notifications"], MuteChat, cx),
+        act("push-pin", "Pin or unpin chat", "For the open chat", &["top", "keep"], PinChat, cx),
+        act("envelope-simple", "Mark as unread", "For the open chat", &["later"], MarkUnread, cx),
+        act("chat-circle", "Chats", "Show the list", &["go"], ShowChats, cx),
+        act("circle-dashed", "Status", "Updates from contacts", &["stories", "updates"], ShowStatus, cx),
+        act("phone", "Calls", "The call log", &["missed", "history"], ShowCalls, cx),
+        act("star", "Starred messages", "", &["favourites", "saved", "bookmarks"], ShowStarred, cx),
+        act("gear-six", "Settings", "", &["preferences", "options"], OpenSettings, cx),
+        act("palette", "Appearance studio", "Colours, bubbles, motion", &["theme", "look", "style", "customise"], OpenStudio, cx),
+        act("keyboard", "Keyboard shortcuts", "", &["keys", "help"], OpenShortcuts, cx),
+        act("sidebar-simple", "Show or hide the chat list", "", &["sidebar", "toggle"], ToggleSidebar, cx),
+        act("magnifying-glass-plus", "Zoom in", "", &["larger", "bigger", "size"], ZoomIn, cx),
+        act("magnifying-glass-minus", "Zoom out", "", &["smaller", "size"], ZoomOut, cx),
+        act("magnifying-glass", "Actual size", "", &["reset zoom", "normal"], ZoomReset, cx),
+        act("lock-key", "Lock Tern", "", &["passcode", "secure"], LockNow, cx),
+        act("sign-out", "Quit", "Stop Tern completely", &["exit", "close"], Quit, cx),
     ];
     let mut discreet =
-        act("eye-slash", "Discreet mode", "ctrl-shift-h", if s.discreet { "On" } else { "Hide names and text" }, &["privacy", "hide", "blur"], ToggleDiscreet);
+        act("eye-slash", "Discreet mode", if s.discreet { "On" } else { "Hide names and text" }, &["privacy", "hide", "blur"], ToggleDiscreet, cx);
     discreet.on = Some(s.discreet);
     out.push(discreet);
     out.extend([
