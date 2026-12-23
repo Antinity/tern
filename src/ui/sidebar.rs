@@ -603,7 +603,14 @@ impl Sidebar {
             .w_full()
             .h(px(BEAT))
             .px(px(GUTTER))
-            .child(row().id("chips").min_w_0().h_full().gap(px(6.)).overflow_x_scroll().track_scroll(&self.chips).children(chips))
+            .child(
+                div()
+                    .relative()
+                    .min_w_0()
+                    .h_full()
+                    .child(row().id("chips").h_full().gap(px(6.)).overflow_x_scroll().track_scroll(&self.chips).children(chips))
+                    .children(fades(&self.chips, t.sidebar)),
+            )
             .child(
                 div().flex_none().ml(px(2.)).mr(px((15. - 28.) / 2.)).child(
                     icon_button("folders", "plus", "Folders")
@@ -717,6 +724,24 @@ impl Sidebar {
             )
             .into_any_element()
     }
+}
+
+/// Lets a row that can be scrolled sideways run out softly where there is more of it.
+fn fades(scroll: &gpui::ScrollHandle, ground: gpui::Hsla) -> Vec<gpui::Div> {
+    let gone = -scroll.offset().x;
+    let left = scroll.max_offset().x - gone;
+    let fade = |angle: f32| {
+        let (clear, full) = (gpui::linear_color_stop(ground.opacity(0.), 0.), gpui::linear_color_stop(ground, 1.));
+        div().absolute().top_0().h_full().w(px(22.)).bg(gpui::linear_gradient(angle, clear, full))
+    };
+    let mut out = vec![];
+    if left > px(1.) {
+        out.push(fade(90.).right_0());
+    }
+    if gone > px(1.) {
+        out.push(fade(270.).left_0());
+    }
+    out
 }
 
 /// The chat on screen. Only for use while drawing: the shell must not be in the middle of an update.
