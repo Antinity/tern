@@ -230,7 +230,6 @@ pub fn start(paths: Arc<Paths>, store: Arc<Store>, policy: Policy, demo: bool) -
     let (tx, rx) = unbounded_channel();
     let (etx, erx) = async_channel::unbounded();
     let events = Events(etx);
-    let commands = tx.clone();
     std::thread::Builder::new()
         .name("backend".into())
         .spawn(move || {
@@ -245,7 +244,7 @@ pub fn start(paths: Arc<Paths>, store: Arc<Store>, policy: Policy, demo: bool) -
                     demo::run(store, events, rx).await
                 } else {
                     let failed = events.clone();
-                    if let Err(error) = live::run(paths, store, policy, events, commands, rx).await {
+                    if let Err(error) = live::run(paths, store, policy, events, rx).await {
                         log::error!("backend stopped: {error:#}");
                         failed.emit(Event::Connection(Connection::Offline(format!("{error:#}"))));
                     }
