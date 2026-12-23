@@ -360,7 +360,10 @@ impl Render for Quick {
                     cx.emit(DismissEvent);
                     // The subscription lives in this view, so the picker keeps the view alive.
                     let this = cx.entity();
-                    cx.observe_release(&picker, move |_, _, _| drop(&this)).detach();
+                    cx.observe_release(&picker, move |_, _, _| {
+                        let _alive = &this;
+                    })
+                    .detach();
                     nav::popover(picker, at, window, cx);
                 }))),
         )
@@ -440,9 +443,12 @@ impl Conversation {
         let weak = cx.entity().downgrade();
         list.set_scroll_handler({
             let weak = weak.clone();
-            move |e, window, cx| {
-                let top = e.visible_range.start;
-                weak.update(cx, |this, cx| this.scrolled(top, window, cx)).ok();
+            move |e, _, cx| {
+                // The list is still borrowed while it reports a scroll.
+                let (weak, top) = (weak.clone(), e.visible_range.start);
+                cx.defer(move |cx| {
+                    weak.update(cx, |this, cx| this.scrolled(top, cx)).ok();
+                });
             }
         });
         let composer = cx.new(|cx| Composer::new(jid.clone(), window, cx));
@@ -668,9 +674,9 @@ impl Conversation {
         cx.notify();
     }
 
-    fn scrolled(&mut self, top: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn scrolled(&mut self, top: usize, cx: &mut Context<Self>) {
         if top < 14 && self.past == Past::Here {
-            cx.defer_in(window, |this, _, cx| this.older(cx));
+            self.older(cx);
         }
         if self.at_end() {
             self.waiting = 0;

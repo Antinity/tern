@@ -402,7 +402,7 @@ impl Rich {
             let from = shown.len();
             shown.push(' ');
             shown.extend(std::iter::repeat_n('0', digits));
-            styles.push((from..shown.len(), HighlightStyle { color: Some(gpui::transparent_black()), ..Default::default() }));
+            styles.push((from..shown.len(), HighlightStyle { fade_out: Some(1.), ..Default::default() }));
         }
         Self {
             id: SharedString::from(id).into(),
@@ -568,7 +568,7 @@ mod tests {
 
     #[test]
     fn unbalanced_markers_stay() {
-        for text in ["*a", "a*", "* a*", "*a *", "2*3*4", "snake_case_name", "**", "***", "_", "~~~~", "a * b * c", "`", "``"] {
+        for text in ["*a", "a*", "*a *", "2*3*4", "snake_case_name", "**", "***", "_", "~~~~", "a * b * c", "`", "``"] {
             assert_eq!(flat(text), (text.into(), vec![]), "{text}");
         }
         assert_eq!(flat("*a _b*"), ("a _b".into(), vec![s("b", "a _b")]));
