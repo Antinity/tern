@@ -305,8 +305,8 @@ fn time_width(time: &str) -> f32 {
     const FIGURES: [f32; 10] = [0.631, 0.407, 0.61, 0.618, 0.646, 0.594, 0.62, 0.566, 0.619, 0.62];
     let em = |c: char| match c.to_digit(10) {
         Some(d) => FIGURES[d as usize],
-        None if c == ':' || c == ' ' => 0.288,
-        // A or P, and M.
+        None if matches!(c, ':' | ' ' | '.') => 0.288,
+        // A or P, and M, or the sign of a large number.
         None => 0.79,
     };
     11. * time.chars().map(em).sum::<f32>()
@@ -317,6 +317,12 @@ fn meta(ctx: &Ctx, m: &Arc<Message>, c: &Colors, with_ticks: bool, cx: &App) -> 
     let time = fmt::time(m.ts, cx.settings().clock_24h);
     let mut width = time_width(&time);
     let mut out = row().flex_none().gap(px(3.)).h(px(15.)).text_size(px(11.)).line_height(px(15.)).text_color(c.quiet).whitespace_nowrap();
+    if let Some(views) = m.detail.post.as_ref().and_then(|p| p.views).filter(|_| !m.deleted) {
+        let views = fmt::short(views);
+        width += 21. + time_width(&views);
+        // The eye takes no part in the line, or a name beside all this would stand on it and not on the words.
+        out = out.child(div().relative().pl(px(14.)).mr(px(4.)).child(icon("eye", 11., c.quiet).absolute().left_0().top(px(2.))).child(views));
+    }
     for (on, glyph) in [(m.pinned, "push-pin-fill"), (m.starred, "star-fill"), (m.detail.ephemeral > 0, "timer")] {
         if on {
             width += 14.;
@@ -442,7 +448,8 @@ fn link_card(ctx: &Ctx, m: &Arc<Message>, l: &Link, c: &Colors, hide: bool, cx: 
             if hide {
                 place.flex().items_center().justify_center().child(icon("eye-slash", 24., c.quiet))
             } else {
-                place.child(img(i).size_full().object_fit(ObjectFit::Cover))
+                // Not in the line of things, where its own shape would win over the height.
+                place.relative().child(img(i).absolute().inset_0().size_full().object_fit(ObjectFit::Cover))
             }
         }))
         .child(
@@ -482,6 +489,31 @@ pub fn tally(list: &[Reaction]) -> Vec<(String, Vec<String>, bool)> {
     out
 }
 
+/// One emoji below a message.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mark {
+    pub emoji: String,
+    pub count: u64,
+    pub mine: bool,
+    /// Who chose it, or how many where only that is known.
+    said: String,
+}
+
+/// The emoji on a message, most used first. On a post they are counted by its channel, which knows of mine only
+/// a moment after I do.
+pub fn marks(m: &Message) -> Vec<Mark> {
+    let named = tally(&m.reactions);
+    let Some(post) = &m.detail.post else {
+        return named.into_iter().map(|(emoji, who, mine)| Mark { emoji, count: who.len() as u64, mine, said: who.join(", ") }).collect();
+    };
+    let mine = |emoji: &str| named.iter().any(|n| n.0 == emoji);
+    let missing = named.iter().filter(|n| !post.reactions.iter().any(|r| r.0 == n.0)).map(|n| (n.0.clone(), 1));
+    let mut all: Vec<(String, u64)> = post.reactions.iter().cloned().chain(missing).collect();
+    all.sort_by_key(|r| std::cmp::Reverse(r.1));
+    let mark = |(emoji, count): (String, u64)| Mark { mine: mine(&emoji), said: fmt::plural(count as usize, "follower"), emoji, count };
+    all.into_iter().map(mark).collect()
+}
+
 pub fn react(m: &Message, emoji: &str, cx: &mut App) {
     let mine = m.reactions.iter().any(|r| r.from_me && r.emoji == emoji);
     let emoji = if mine { String::new() } else { emoji.to_owned() };
@@ -490,7 +522,7 @@ pub fn react(m: &Message, emoji: &str, cx: &mut App) {
 
 /// The reactions on a message. Resting on them, or pressing the number, shows who they are from.
 fn reactions(ctx: &Ctx, m: &Arc<Message>) -> Option<Stateful<Div>> {
-    let list = tally(&m.reactions);
+    let list = marks(m);
     if list.is_empty() {
         return None;
     }
@@ -506,8 +538,7 @@ fn reactions(ctx: &Ctx, m: &Arc<Message>) -> Option<Stateful<Div>> {
     };
     let show = Rc::new(show);
     let (set, rest, leave) = (place.clone(), show.clone(), ctx.view.clone());
-    let pills = list.into_iter().take(6).map(|(emoji, who, mine)| {
-        let n = who.len();
+    let pills = list.into_iter().take(6).map(|Mark { emoji, count, mine, said }| {
         let (msg, live, pick) = (m.clone(), ctx.view.is_some(), emoji.clone());
         let (names, keys) = (show.clone(), show.clone());
         let el = row()
@@ -527,10 +558,10 @@ fn reactions(ctx: &Ctx, m: &Arc<Message>) -> Option<Stateful<Div>> {
             .tab_index(0)
             .focus_visible(|s| s.border_color(t.accent))
             .role(Role::Button)
-            .aria_label(format!("{emoji} from {}", who.join(", ")))
+            .aria_label(format!("{emoji} from {said}"))
             .child(crate::ui::kit::emoji(emoji.clone(), 15.))
-            .when(n > 1, |el| {
-                el.child(div().id("count").child(n.to_string()).on_click(move |_, _, cx| {
+            .when(count > 1, |el| {
+                el.child(div().id("count").child(fmt::short(count)).on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     names(true, cx)
                 }))
@@ -1062,7 +1093,9 @@ fn beside(ctx: &Ctx, m: &Arc<Message>, s: &State, bottom: f32, cx: &App) -> Opti
         .border_color(t.line)
         .when(!m.deleted && sent, |el| {
             el.child(button("react", "smiley", "React").on_open(move |at, window, cx| with_view(&v1, cx, |v, cx| v.quick_reactions(&m1, at, window, cx))))
-                .child(button("reply", "arrow-bend-up-left", "Reply").on_click(move |_, window, cx| with_view(&v2, cx, |v, cx| v.reply(&m2, window, cx))))
+        })
+        .when(super::can(m, ctx.group).reply && sent, |el| {
+            el.child(button("reply", "arrow-bend-up-left", "Reply").on_click(move |_, window, cx| with_view(&v2, cx, |v, cx| v.reply(&m2, window, cx))))
         })
         .child(button("more", "dots-three", "More").on_open(move |at, window, cx| with_view(&v3, cx, |v, cx| v.menu(&m3, at.into(), window, cx))));
     // Beside the bubble without taking part in the layout, so nothing moves when it appears.
@@ -1188,6 +1221,39 @@ mod tests {
         let r = |who: &str, emoji: &str, me| Reaction { sender: who.into(), sender_name: who.into(), emoji: emoji.into(), from_me: me };
         let t = tally(&[r("a", "👍", false), r("b", "😂", false), r("me", "😂", true), r("c", "", false)]);
         assert_eq!(t, [("😂".to_owned(), vec!["b".to_owned(), "You".to_owned()], true), ("👍".to_owned(), vec!["a".to_owned()], false)]);
+    }
+
+    #[test]
+    fn a_channel_counts_its_reactions_by_itself() {
+        let mine = |emoji: &str| Reaction { sender: "me".into(), sender_name: "You".into(), emoji: emoji.into(), from_me: true };
+        let mut m = Message {
+            id: "1".into(),
+            chat: "1@newsletter".into(),
+            sender: "1@newsletter".into(),
+            sender_name: "Museum".into(),
+            from_me: false,
+            ts: 0,
+            kind: Kind::Text,
+            text: String::new(),
+            status: Delivery::Delivered,
+            starred: false,
+            pinned: false,
+            deleted: false,
+            edited: false,
+            detail: Detail { post: Some(Post { reactions: vec![("👏".into(), 40), ("😍".into(), 1204)], ..Default::default() }), ..Default::default() },
+            reactions: vec![mine("👏")],
+            votes: vec![],
+            has_thumb: false,
+        };
+        let short = |m: &Message| marks(m).into_iter().map(|k| (k.emoji, k.count, k.mine)).collect::<Vec<_>>();
+        assert_eq!(short(&m), [("😍".to_owned(), 1204, false), ("👏".to_owned(), 40, true)]);
+        assert_eq!(marks(&m)[0].said, "1,204 followers");
+        // Mine is there before the channel has heard of it.
+        m.reactions = vec![mine("🎉")];
+        assert_eq!(short(&m)[2], ("🎉".to_owned(), 1, true));
+        // In a chat people are counted.
+        (m.detail.post, m.reactions) = (None, vec![mine("🎉"), Reaction { sender_name: "Lena".into(), from_me: false, ..mine("🎉") }]);
+        assert_eq!((short(&m), marks(&m)[0].said.as_str()), (vec![("🎉".to_owned(), 2, true)], "You, Lena"));
     }
 
     #[test]

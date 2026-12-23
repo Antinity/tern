@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context, Result};
 use parking_lot::{Mutex, MutexGuard};
@@ -19,6 +19,16 @@ pub struct Store {
     /// the screens, on `db`, must not wait for them.
     side: OnceLock<Mutex<Connection>>,
     path: PathBuf,
+}
+
+/// What is known of a profile picture.
+#[derive(Debug, Default)]
+pub struct Face {
+    pub path: Option<String>,
+    /// WhatsApp's name for it, which changes with the picture.
+    pub id: Option<String>,
+    /// When it was last asked for; 0 is never.
+    pub asked: i64,
 }
 
 const SCHEMA: &str = r#"
@@ -71,6 +81,10 @@ CREATE TABLE IF NOT EXISTS contacts(
   about TEXT NOT NULL DEFAULT '', avatar TEXT, avatar_id TEXT, avatar_at INTEGER NOT NULL DEFAULT 0,
   blocked INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS aliases(lid TEXT PRIMARY KEY, pn TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS channels(
+  jid TEXT PRIMARY KEY, about TEXT NOT NULL DEFAULT '', followers INTEGER NOT NULL DEFAULT 0,
+  verified INTEGER NOT NULL DEFAULT 0, invite TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL DEFAULT 0,
+  admin INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS folders(id INTEGER PRIMARY KEY, name TEXT NOT NULL, icon TEXT NOT NULL DEFAULT 'folder', position INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS folder_chats(folder INTEGER NOT NULL, chat TEXT NOT NULL, PRIMARY KEY(folder, chat)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS snippets(id INTEGER PRIMARY KEY, shortcut TEXT NOT NULL UNIQUE, text TEXT NOT NULL);
@@ -243,8 +257,9 @@ impl Store {
 
     // ---- chats ----------------------------------------------------------------------------
 
+    /// Every chat. Channels are none; [`Self::channels`] has them.
     pub fn chats(&self, me: &str) -> Result<Vec<Chat>> {
-        self.chats_where(me, "k.hidden = 0 AND k.jid <> 'status@broadcast'", &[])
+        self.chats_where(me, "k.hidden = 0 AND k.jid <> 'status@broadcast' AND k.jid NOT LIKE '%@newsletter'", &[])
     }
 
     pub fn chat(&self, me: &str, jid: &str) -> Result<Option<Chat>> {
@@ -284,7 +299,7 @@ impl Store {
             } else if kind == ChatKind::Direct {
                 person.or((!stored.is_empty()).then_some(stored)).unwrap_or_else(|| phone_label(&jid))
             } else if stored.is_empty() {
-                person.unwrap_or_else(|| "Group".into())
+                person.unwrap_or_else(|| if kind == ChatKind::Channel { "Channel" } else { "Group" }.into())
             } else {
                 stored
             };
@@ -339,6 +354,201 @@ impl Store {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    // ---- channels -------------------------------------------------------------------------
+
+    /// The channels I follow, the ones with the newest posts first.
+    pub fn channels(&self, me: &str) -> Result<Vec<Channel>> {
+        let chats = self.chats_where(me, "k.jid IN (SELECT jid FROM channels)", &[])?;
+        let db = self.db.lock();
+        let mut q = db.prepare_cached("SELECT about, followers, verified, invite, created, admin FROM channels WHERE jid = ?1")?;
+        let facts = |chat: &Chat| {
+            q.query_row([&chat.jid], |r| {
+                Ok(ChannelFacts {
+                    jid: chat.jid.clone(),
+                    name: chat.name.clone(),
+                    about: r.get(0)?,
+                    followers: r.get::<_, i64>(1)? as u64,
+                    verified: r.get(2)?,
+                    invite: r.get(3)?,
+                    created: r.get(4)?,
+                    admin: r.get(5)?,
+                })
+            })
+        };
+        let facts = chats.iter().map(facts).collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(chats.into_iter().zip(facts).map(|(chat, facts)| Channel { chat: Arc::new(chat), facts }).collect())
+    }
+
+    pub fn follows(&self, channel: &str) -> Result<bool> {
+        Ok(self.db.lock().query_row("SELECT EXISTS(SELECT 1 FROM channels WHERE jid = ?1)", [channel], |r| r.get(0))?)
+    }
+
+    /// Files a channel as one that I follow. `muted` is what WhatsApp knows about it; without that a new one is
+    /// muted, as on the phone, and one that is here already stays as it is.
+    pub fn follow(&self, facts: &ChannelFacts, muted: Option<bool>) -> Result<()> {
+        self.write(|tx| {
+            let known: bool = tx.0.query_row("SELECT EXISTS(SELECT 1 FROM channels WHERE jid = ?1)", [&facts.jid], |r| r.get(0))?;
+            tx.exec(
+                "INSERT INTO channels(jid, about, followers, verified, invite, created, admin) VALUES (?1,?2,?3,?4,?5,?6,?7) \
+                 ON CONFLICT(jid) DO UPDATE SET about = ?2, followers = ?3, verified = ?4, admin = ?7, \
+                   invite = CASE WHEN ?5 <> '' THEN ?5 ELSE invite END, created = CASE WHEN ?6 > 0 THEN ?6 ELSE created END",
+                params![facts.jid, facts.about, facts.followers as i64, facts.verified, facts.invite, facts.created, facts.admin],
+            )?;
+            tx.ensure_chat(&facts.jid, 0)?;
+            tx.exec("UPDATE chats SET name = ?2 WHERE jid = ?1", params![facts.jid, facts.name])?;
+            // Its posts are by the channel itself, which is found like the writer of any message.
+            tx.push_name(&facts.jid, &facts.name)?;
+            if let Some(muted) = muted.or((!known).then_some(true)) {
+                tx.exec("UPDATE chats SET muted_until = ?2 WHERE jid = ?1", params![facts.jid, if muted { i64::MAX } else { 0 }])?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Forgets a channel with its posts. Returns the files that came with them, and its picture.
+    pub fn unfollow(&self, channel: &str) -> Result<(Vec<String>, Option<String>)> {
+        let picture = self.contact(channel)?.and_then(|c| c.avatar);
+        let files = self.delete_chat(channel)?;
+        self.write(|tx| {
+            tx.exec("DELETE FROM channels WHERE jid = ?1", [channel])?;
+            tx.exec("DELETE FROM contacts WHERE jid = ?1", [channel])
+        })?;
+        Ok((files, picture))
+    }
+
+    /// Files posts of a channel, and brings up to date what is counted on those that are here. The flag says
+    /// that a post was changed since it was written. A post later than all others is new to me, unless this is
+    /// the first time that the channel is read; one that comes in while I follow it (`live`) is so in any case.
+    /// Returns which were not here before, and whether anything is different now.
+    pub fn file_posts(&self, channel: &str, posts: &[(NewMessage, bool)], live: bool) -> Result<(Vec<String>, bool)> {
+        self.write(|tx| {
+            let known: Vec<(String, i64, i64)> = tx
+                .0
+                .prepare_cached("SELECT id, COALESCE(json_extract(detail, '$.post.number'), 0), ts FROM messages WHERE chat = ?1")?
+                .query_map([channel], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            let newest = known.iter().map(|k| k.2).max();
+            let (mut fresh, mut changed) = (vec![], false);
+            for (m, edited) in posts {
+                let number = m.detail.post.as_ref().map_or(0, |p| p.number as i64);
+                if let Some((id, ..)) = known.iter().find(|k| k.0 == m.id || (number > 0 && k.1 == number)) {
+                    changed |= tx.revise_post(channel, id, m)?;
+                    continue;
+                }
+                if !tx.insert(m)? {
+                    continue;
+                }
+                if *edited {
+                    tx.exec("UPDATE messages SET edited = 1 WHERE chat = ?1 AND id = ?2", [channel, &m.id])?;
+                }
+                if !m.from_me && newest.map_or(live, |newest| m.ts > newest) {
+                    tx.exec("UPDATE chats SET unread = unread + 1 WHERE jid = ?1", [channel])?;
+                }
+                fresh.push(m.id.clone());
+                changed = true;
+            }
+            Ok((fresh, changed))
+        })
+    }
+
+    /// Changes what is known about the post with this number. True when it is here and is different now.
+    pub fn update_post(&self, channel: &str, number: u64, change: impl FnOnce(&mut Detail)) -> Result<bool> {
+        let Some(id) = self.post_id(channel, number)? else { return Ok(false) };
+        self.write(|tx| tx.change_detail(channel, &id, change))
+    }
+
+    pub fn post_id(&self, channel: &str, number: u64) -> Result<Option<String>> {
+        if number == 0 {
+            return Ok(None);
+        }
+        let sql = "SELECT id FROM messages WHERE chat = ?1 AND json_extract(detail, '$.post.number') = ?2";
+        Ok(self.db.lock().prepare_cached(sql)?.query_row(params![channel, number as i64], |r| r.get(0)).optional()?)
+    }
+
+    /// The number of the oldest post, to ask for the ones before it. Those that only a star keeps here do not
+    /// count: between them and the others there are some missing.
+    pub fn oldest_post(&self, channel: &str) -> Result<Option<u64>> {
+        let sql = "SELECT MIN(json_extract(detail, '$.post.number')) FROM messages \
+                   WHERE chat = ?1 AND starred = 0 AND json_extract(detail, '$.post.number') > 0";
+        Ok(self.db.lock().query_row(sql, [channel], |r| r.get::<_, Option<i64>>(0))?.map(|n| n as u64))
+    }
+
+    /// The number of the newest post.
+    pub fn newest_post(&self, channel: &str) -> Result<Option<u64>> {
+        let sql = "SELECT MAX(json_extract(detail, '$.post.number')) FROM messages WHERE chat = ?1";
+        Ok(self.db.lock().query_row(sql, [channel], |r| r.get::<_, Option<i64>>(0))?.map(|n| n as u64))
+    }
+
+    /// Puts my reaction on a post, or takes it back with nothing, and counts it.
+    pub fn react_to_post(&self, channel: &str, id: &str, me: &str, emoji: &str, ts: i64) -> Result<()> {
+        self.write(|tx| {
+            let before: Option<String> =
+                tx.0.query_row("SELECT emoji FROM reactions WHERE chat = ?1 AND id = ?2 AND sender = ?3", [channel, id, me], |r| r.get(0)).optional()?;
+            tx.react(channel, id, me, emoji, ts)?;
+            tx.change_detail(channel, id, |d| d.post.get_or_insert_default().react(before.as_deref().unwrap_or_default(), emoji))?;
+            Ok(())
+        })
+    }
+
+    /// The same for my vote in a poll.
+    pub fn vote_on_post(&self, channel: &str, id: &str, me: &str, options: &[String], ts: i64) -> Result<()> {
+        self.write(|tx| {
+            let before: Option<String> =
+                tx.0.query_row("SELECT options FROM votes WHERE chat = ?1 AND id = ?2 AND voter = ?3", [channel, id, me], |r| r.get(0)).optional()?;
+            let before: Vec<String> = before.and_then(|b| serde_json::from_str(&b).ok()).unwrap_or_default();
+            tx.vote(channel, id, me, options, ts)?;
+            tx.change_detail(channel, id, |d| {
+                let all = d.poll.as_ref().map(|p| p.options.clone()).unwrap_or_default();
+                d.post.get_or_insert_default().vote(&all, &before, options)
+            })?;
+            Ok(())
+        })
+    }
+
+    /// Takes over what I did in a channel on another device: what I chose on each of these posts, as WhatsApp has
+    /// it. It is in the numbers already.
+    pub fn settle_mine(&self, channel: &str, me: &str, posts: &[(String, String, Option<Vec<String>>)]) -> Result<bool> {
+        self.write(|tx| {
+            let mut changed = false;
+            for (id, emoji, options) in posts {
+                let here: Option<String> =
+                    tx.0.query_row("SELECT emoji FROM reactions WHERE chat = ?1 AND id = ?2 AND sender = ?3", [channel, id, me], |r| r.get(0)).optional()?;
+                if here.as_deref().unwrap_or_default() != emoji {
+                    tx.react(channel, id, me, emoji, now())?;
+                    changed = true;
+                }
+                if let Some(options) = options {
+                    tx.vote(channel, id, me, options, now())?;
+                    changed = true;
+                }
+            }
+            Ok(changed)
+        })
+    }
+
+    /// Keeps the newest posts of every channel and those with a star, and forgets the others: whoever scrolls up
+    /// gets them again. `but` is the channel being read, which is left for later. Returns the channels that lost
+    /// some, and the files.
+    pub fn trim_channels(&self, most: usize, but: Option<&str>) -> Result<(Vec<String>, Vec<String>)> {
+        let most = most as i64;
+        self.write(|tx| {
+            let crowded: Vec<String> = tx
+                .0
+                .prepare_cached("SELECT jid FROM channels WHERE jid IS NOT ?2 AND (SELECT COUNT(*) FROM messages WHERE chat = jid AND starred = 0) > ?1")?
+                .query_map(params![most, but], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            let (mut chats, mut files) = (vec![], vec![]);
+            for channel in crowded {
+                let old = "chat = ?1 AND starred = 0 AND rowid NOT IN \
+                           (SELECT rowid FROM messages WHERE chat = ?1 AND starred = 0 ORDER BY ts DESC, rowid DESC LIMIT ?2)";
+                files.extend(tx.remove(old, params![channel, most])?.1);
+                tx.exec("UPDATE chats SET unread = MIN(unread, ?2) WHERE jid = ?1", params![channel, most])?;
+                chats.push(channel);
+            }
+            Ok((chats, files))
+        })
     }
 
     pub fn set_flag(&self, chat: &str, flag: Flag, on: bool) -> Result<()> {
@@ -808,19 +1018,7 @@ impl Store {
     }
 
     pub fn update_detail(&self, chat: &str, id: &str, change: impl FnOnce(&mut Detail)) -> Result<()> {
-        self.write(|tx| {
-            let json: Option<String> = tx
-                .0
-                .query_row("SELECT detail FROM messages WHERE chat = ?1 AND id = ?2", [chat, id], |r| r.get(0))
-                .optional()?;
-            let Some(json) = json else { return Ok(()) };
-            let mut detail: Detail = serde_json::from_str(&json).unwrap_or_default();
-            change(&mut detail);
-            tx.exec(
-                "UPDATE messages SET detail = ?3 WHERE chat = ?1 AND id = ?2",
-                params![chat, id, serde_json::to_string(&detail)?],
-            )
-        })
+        self.write(|tx| tx.change_detail(chat, id, change)).map(|_| ())
     }
 
     /// Reads the originals of older messages again, for what Tern has learned to show since they came. `read` gets
@@ -865,10 +1063,7 @@ impl Store {
     }
 
     pub fn vote(&self, chat: &str, id: &str, voter: &str, options: &[String], ts: i64) -> Result<()> {
-        self.exec(
-            "INSERT OR REPLACE INTO votes(chat, id, voter, options, ts) VALUES (?1,?2,?3,?4,?5)",
-            params![chat, id, voter, serde_json::to_string(options)?, ts],
-        )
+        self.write(|tx| tx.vote(chat, id, voter, options, ts))
     }
 
     /// Deletes messages whose disappearing timer has run out, and status posts after their day.
@@ -954,14 +1149,15 @@ impl Store {
         )
     }
 
-    /// When this picture was last asked for; 0 is never.
-    pub fn avatar_checked(&self, jid: &str) -> Result<i64> {
-        Ok(self
-            .db
-            .lock()
-            .query_row("SELECT avatar_at FROM contacts WHERE jid = ?1", [jid], |r| r.get(0))
-            .optional()?
-            .unwrap_or(0))
+    pub fn face(&self, jid: &str) -> Result<Face> {
+        let read = |r: &Row| Ok(Face { path: r.get(0)?, id: r.get(1)?, asked: r.get(2)? });
+        let known = self.db.lock().query_row("SELECT avatar, avatar_id, avatar_at FROM contacts WHERE jid = ?1", [jid], read);
+        Ok(known.optional()?.unwrap_or_default())
+    }
+
+    /// The picture is another one by now, but the new one could not be asked for yet.
+    pub fn forget_face(&self, jid: &str) -> Result<()> {
+        self.exec("UPDATE contacts SET avatar_id = NULL, avatar_at = 0 WHERE jid = ?1", [jid])
     }
 
     pub fn set_blocked(&self, jids: &[String]) -> Result<()> {
@@ -1265,7 +1461,7 @@ impl Store {
             // Emptying the search index as a whole is far quicker than message by message.
             tx.0.execute_batch("DROP TRIGGER messages_ad; INSERT INTO search(search) VALUES ('delete-all');")?;
             for t in [
-                "messages", "chats", "reactions", "votes", "receipts", "edits", "late", "contacts", "aliases",
+                "messages", "chats", "channels", "reactions", "votes", "receipts", "edits", "late", "contacts", "aliases",
                 "folders", "folder_chats", "scheduled", "reminders", "calls", "stickers", "kv",
             ] {
                 tx.exec(&format!("DELETE FROM {t}"), [])?;
@@ -1439,6 +1635,54 @@ impl Tx<'_> {
         }
     }
 
+    pub fn vote(&self, chat: &str, id: &str, voter: &str, options: &[String], ts: i64) -> Result<()> {
+        self.exec(
+            "INSERT OR REPLACE INTO votes(chat, id, voter, options, ts) VALUES (?1,?2,?3,?4,?5)",
+            params![chat, id, voter, serde_json::to_string(options)?, ts],
+        )
+    }
+
+    /// Changes the facts beside a message; true when they are different now.
+    fn change_detail(&self, chat: &str, id: &str, change: impl FnOnce(&mut Detail)) -> Result<bool> {
+        let json: Option<String> =
+            self.0.prepare_cached("SELECT detail FROM messages WHERE chat = ?1 AND id = ?2")?.query_row([chat, id], |r| r.get(0)).optional()?;
+        let Some(json) = json else { return Ok(false) };
+        let before: Detail = serde_json::from_str(&json).unwrap_or_default();
+        let mut after = before.clone();
+        change(&mut after);
+        if after != before {
+            self.exec("UPDATE messages SET detail = ?3 WHERE chat = ?1 AND id = ?2", params![chat, id, serde_json::to_string(&after)?])?;
+        }
+        Ok(after != before)
+    }
+
+    /// Takes over what a post that is here already says by now, and what was counted on it.
+    fn revise_post(&self, channel: &str, id: &str, m: &NewMessage) -> Result<bool> {
+        let (text, deleted): (String, bool) = self
+            .0
+            .prepare_cached("SELECT text, deleted FROM messages WHERE chat = ?1 AND id = ?2")?
+            .query_row([channel, id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        if deleted {
+            return Ok(false);
+        }
+        let rewritten = text != m.text;
+        if rewritten {
+            self.edit(channel, id, &m.text, now())?;
+            self.exec("UPDATE messages SET raw = COALESCE(?3, raw) WHERE chat = ?1 AND id = ?2", params![channel, id, m.raw])?;
+        }
+        let counted = self.change_detail(channel, id, |d| {
+            if rewritten {
+                (d.link, d.mentions) = (m.detail.link.clone(), m.detail.mentions.clone());
+            }
+            if let Some(new) = &m.detail.post {
+                let old = d.post.take().unwrap_or_default();
+                let number = if new.number > 0 { new.number } else { old.number };
+                d.post = Some(Post { number, views: new.views.or(old.views), forwards: new.forwards.or(old.forwards), ..new.clone() });
+            }
+        })?;
+        Ok(rewritten || counted)
+    }
+
     pub fn push_name(&self, jid: &str, name: &str) -> Result<()> {
         if name.is_empty() || name == "-" {
             return Ok(());
@@ -1498,7 +1742,10 @@ impl Tx<'_> {
              SELECT ?2, saved_name, push_name, about, avatar, avatar_id, avatar_at FROM contacts WHERE jid = ?1 \
              ON CONFLICT(jid) DO UPDATE SET \
                saved_name = CASE WHEN saved_name = '' THEN excluded.saved_name ELSE saved_name END, \
-               push_name = CASE WHEN push_name = '' THEN excluded.push_name ELSE push_name END",
+               push_name = CASE WHEN push_name = '' THEN excluded.push_name ELSE push_name END, \
+               avatar_id = CASE WHEN avatar IS NULL THEN excluded.avatar_id ELSE avatar_id END, \
+               avatar_at = CASE WHEN avatar IS NULL THEN excluded.avatar_at ELSE avatar_at END, \
+               avatar = COALESCE(avatar, excluded.avatar)",
             params![lid, pn],
         )?;
         Ok(true)
@@ -1679,6 +1926,29 @@ mod tests {
         assert_eq!(s.page_before(A, None, 10).unwrap().len(), 2);
         assert!(s.chat("", lid).unwrap().is_none());
         assert_eq!(s.chat("", A).unwrap().unwrap().unread, 2);
+    }
+
+    #[test]
+    fn a_learned_number_keeps_the_picture() {
+        let s = store();
+        let lid = "999@lid";
+        s.insert(&msg(lid, "1", 5, "from lid"), true, false).unwrap();
+        s.set_avatar(lid, Some("maya.jpg"), Some("7")).unwrap();
+        // The number is known already, from the address book, but nobody has seen its picture yet.
+        s.set_saved_name(A, "Maya").unwrap();
+        s.learn_alias(lid, A).unwrap();
+        let face = s.face(A).unwrap();
+        assert_eq!((face.path.as_deref(), face.id.as_deref(), face.asked > 0), (Some("maya.jpg"), Some("7"), true));
+        assert_eq!(s.chat("", A).unwrap().unwrap().avatar.as_deref(), Some("maya.jpg"));
+
+        // One that is known under the number is newer than what the hidden id had.
+        let other = "998@lid";
+        s.set_avatar(other, Some("old.jpg"), Some("1")).unwrap();
+        s.learn_alias(other, A).unwrap();
+        assert_eq!(s.face(A).unwrap().path.as_deref(), Some("maya.jpg"));
+        s.forget_face(A).unwrap();
+        let face = s.face(A).unwrap();
+        assert_eq!((face.path.as_deref(), face.id, face.asked), (Some("maya.jpg"), None, 0), "it is still shown, and asked for again");
     }
 
     #[test]
@@ -1959,6 +2229,144 @@ mod tests {
         println!("archive: {} MB", std::fs::metadata(dir.join("archive.db")).unwrap().len() / 1_000_000);
         time("open the archive", &mut || Store::open(&dir.join("archive.db")).unwrap().chats("").unwrap().len());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    const MUSEUM: &str = "120363000000000001@newsletter";
+
+    fn post(number: u64, ts: i64, text: &str) -> (NewMessage, bool) {
+        let detail = Detail { post: Some(Post { number, reactions: vec![("👍".into(), 3)], ..Default::default() }), ..Default::default() };
+        (NewMessage { detail, raw: Some(vec![1]), ..msg(MUSEUM, &format!("P{number}"), ts, text) }, false)
+    }
+    fn museum() -> ChannelFacts {
+        ChannelFacts { jid: MUSEUM.into(), name: "Museum".into(), followers: 1204, verified: true, invite: "CODE".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_channel_is_no_chat() {
+        let s = store();
+        s.insert(&msg(A, "1", 1, "hi"), true, false).unwrap();
+        s.follow(&museum(), None).unwrap();
+        s.file_posts(MUSEUM, &[post(1, 10, "The first post")], true).unwrap();
+        assert_eq!(s.chats("").unwrap().iter().map(|c| c.jid.as_str()).collect::<Vec<_>>(), [A]);
+        let all = s.channels("").unwrap();
+        let c = &all[0];
+        assert_eq!((all.len(), c.chat.name.as_str(), c.chat.unread, c.facts.followers), (1, "Museum", 1, 1204));
+        assert!(c.facts.verified && c.chat.is_muted(now()), "a new one is quiet");
+        assert_eq!(c.facts.link().as_deref(), Some("https://whatsapp.com/channel/CODE"));
+        assert_eq!(s.message(MUSEUM, "P1").unwrap().unwrap().sender_name, "Museum");
+        // The search over everything finds it all the same.
+        assert_eq!(s.search("first", &SearchFilter::default(), 9).unwrap().len(), 1);
+        // What was chosen here stays until WhatsApp says otherwise.
+        s.set_muted(MUSEUM, 0).unwrap();
+        s.follow(&ChannelFacts { followers: 1300, invite: String::new(), ..museum() }, None).unwrap();
+        let c = s.channels("").unwrap().remove(0);
+        assert!(!c.chat.is_muted(now()) && c.facts.followers == 1300 && c.facts.invite == "CODE");
+        s.follow(&museum(), Some(true)).unwrap();
+        assert!(s.channels("").unwrap()[0].chat.is_muted(now()));
+    }
+
+    #[test]
+    fn only_what_comes_later_counts_as_new() {
+        let s = store();
+        let new = || s.channels("").unwrap()[0].chat.unread;
+        s.follow(&museum(), None).unwrap();
+        // Reading a channel for the first time brings posts that others have long read.
+        assert_eq!(s.file_posts(MUSEUM, &[post(5, 50, "a"), post(6, 60, "b")], false).unwrap().0, ["P5", "P6"]);
+        assert_eq!(new(), 0);
+        // The same page again with one more, then older ones.
+        assert_eq!(s.file_posts(MUSEUM, &[post(5, 50, "a"), post(6, 60, "b"), post(7, 70, "c")], false).unwrap(), (vec!["P7".to_owned()], true));
+        assert_eq!(new(), 1);
+        s.file_posts(MUSEUM, &[post(3, 30, "x"), post(4, 40, "y")], false).unwrap();
+        assert_eq!((new(), s.oldest_post(MUSEUM).unwrap(), s.newest_post(MUSEUM).unwrap()), (1, Some(3), Some(7)));
+        assert_eq!(s.mark_read(MUSEUM).unwrap(), [("P7".to_owned(), MUSEUM.to_owned())]);
+        assert_eq!(new(), 0);
+        let mine = post(8, 80, "I am an admin").0;
+        s.file_posts(MUSEUM, &[(NewMessage { from_me: true, ..mine }, false)], true).unwrap();
+        assert_eq!(new(), 0);
+        assert_eq!(s.file_posts(MUSEUM, &[post(7, 70, "c")], false).unwrap(), (vec![], false), "nothing is different");
+    }
+
+    #[test]
+    fn a_post_takes_over_its_numbers_and_what_it_says_now() {
+        let s = store();
+        s.follow(&museum(), None).unwrap();
+        let mut first = post(5, 50, "Open until 17:00");
+        first.0.detail.post.as_mut().unwrap().views = Some(90);
+        first.0.detail.media = Some(Media { path: Some("C:/m/5.jpg".into()), ..Default::default() });
+        s.file_posts(MUSEUM, &[first], false).unwrap();
+        // The same post without the id of its author, counted anew and corrected.
+        let mut again = post(5, 50, "Open until 18:00");
+        again.0.id = "nameless".into();
+        again.0.detail.post.as_mut().unwrap().reactions = vec![("👍".into(), 9)];
+        assert_eq!(s.file_posts(MUSEUM, &[again], false).unwrap(), (vec![], true));
+        let m = s.message(MUSEUM, "P5").unwrap().unwrap();
+        let p = m.detail.post.unwrap();
+        assert_eq!((m.text.as_str(), m.edited, p.views, p.reactions), ("Open until 18:00", true, Some(90), vec![("👍".to_owned(), 9)]));
+        assert!(m.detail.media.unwrap().path.is_some(), "the file stays");
+        assert_eq!(s.edits(MUSEUM, "P5").unwrap()[0].1, "Open until 17:00");
+        assert!(s.update_post(MUSEUM, 5, |d| d.post.get_or_insert_default().forwards = Some(2)).unwrap());
+        assert!(!s.update_post(MUSEUM, 9, |d| d.post = None).unwrap());
+        // Once it is gone, no page brings it back.
+        s.revoke(MUSEUM, "P5", true).unwrap();
+        assert!(!s.file_posts(MUSEUM, &[post(5, 50, "Open until 19:00")], false).unwrap().1);
+    }
+
+    #[test]
+    fn what_i_do_on_a_post_is_counted() {
+        let s = store();
+        s.follow(&museum(), None).unwrap();
+        let mut poll = post(6, 60, "Which hall?");
+        (poll.0.kind, poll.0.detail.poll) = (Kind::Poll, Some(Poll { options: vec!["Oost".into(), "Noord".into()], selectable: 1 }));
+        s.file_posts(MUSEUM, &[post(5, 50, "a"), poll], false).unwrap();
+        s.set("me", A).unwrap();
+        let read = |id: &str| s.message(MUSEUM, id).unwrap().unwrap();
+        s.react_to_post(MUSEUM, "P5", A, "👍", 1).unwrap();
+        assert!(read("P5").reactions[0].from_me);
+        assert_eq!(read("P5").detail.post.unwrap().reactions, [("👍".to_owned(), 4)]);
+        s.react_to_post(MUSEUM, "P5", A, "", 2).unwrap();
+        assert_eq!((read("P5").reactions.len(), read("P5").detail.post.unwrap().reactions), (0, vec![("👍".to_owned(), 3)]));
+        for vote in ["Oost", "Noord"] {
+            s.vote_on_post(MUSEUM, "P6", A, &[vote.to_owned()], 3).unwrap();
+        }
+        assert_eq!((read("P6").detail.post.unwrap().votes, read("P6").votes[0].options.clone()), (vec![0, 1], vec!["Noord".to_owned()]));
+        // On the phone I liked it with something else, and took my vote back.
+        assert!(s.settle_mine(MUSEUM, A, &[("P5".into(), "🎉".into(), None), ("P6".into(), String::new(), Some(vec![]))]).unwrap());
+        assert_eq!((read("P5").reactions[0].emoji.as_str(), read("P6").votes[0].options.len()), ("🎉", 0));
+        assert_eq!(read("P5").detail.post.unwrap().reactions, [("👍".to_owned(), 3)], "WhatsApp has counted that already");
+    }
+
+    #[test]
+    fn a_channel_keeps_its_newest_posts_and_the_ones_with_a_star() {
+        let s = store();
+        let quiet = "120363000000000002@newsletter";
+        s.follow(&museum(), None).unwrap();
+        s.follow(&ChannelFacts { jid: quiet.into(), name: "Quiet".into(), ..Default::default() }, None).unwrap();
+        s.insert(&msg(A, "1", 1, "hi"), false, false).unwrap();
+        s.insert(&NewMessage { chat: quiet.into(), ..post(1, 1, "alone").0 }, false, false).unwrap();
+        let with_file = |n: u64| {
+            let (mut m, edited) = post(n, n as i64 * 10, "x");
+            m.detail.media = Some(Media { path: Some(format!("C:/m/{n}.jpg")), ..Default::default() });
+            (m, edited)
+        };
+        s.file_posts(MUSEUM, &(1..=8).map(with_file).collect::<Vec<_>>(), false).unwrap();
+        s.set_starred(MUSEUM, "P2", true).unwrap();
+        s.react_to_post(MUSEUM, "P1", A, "👍", 1).unwrap();
+        assert_eq!(s.trim_channels(5, Some(MUSEUM)).unwrap(), (vec![], vec![]), "it is being read");
+        let (chats, mut files) = s.trim_channels(5, None).unwrap();
+        files.sort();
+        assert_eq!((chats, files), (vec![MUSEUM.to_owned()], vec!["C:/m/1.jpg".to_owned(), "C:/m/3.jpg".to_owned()]));
+        let ids = s.page_before(MUSEUM, None, 99).unwrap().into_iter().map(|m| m.id).collect::<Vec<_>>();
+        assert_eq!(ids, ["P2", "P4", "P5", "P6", "P7", "P8"]);
+        assert_eq!(s.oldest_post(MUSEUM).unwrap(), Some(4), "what is between the star and the others can be asked for again");
+        assert_eq!(s.trim_channels(5, None).unwrap().0, Vec::<String>::new());
+        // Unfollowing takes everything along, and nothing else.
+        s.set_avatar(MUSEUM, Some("C:/a/museum.jpg"), Some("7")).unwrap();
+        assert_eq!(s.face(MUSEUM).unwrap().id.as_deref(), Some("7"));
+        let (files, picture) = s.unfollow(MUSEUM).unwrap();
+        assert_eq!((files.len(), picture.as_deref()), (6, Some("C:/a/museum.jpg")));
+        assert_eq!(s.channels("").unwrap().iter().map(|c| c.chat.jid.as_str()).collect::<Vec<_>>(), [quiet]);
+        assert!(s.page_before(MUSEUM, None, 9).unwrap().is_empty() && s.contact(MUSEUM).unwrap().is_none());
+        assert!(s.message(quiet, "P1").unwrap().is_some() && s.message(A, "1").unwrap().is_some());
     }
 
     #[test]

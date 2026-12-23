@@ -496,6 +496,17 @@ fn hollow(m: &wa::Message) -> wa::Message {
     out
 }
 
+/// Makes a message point at no file any more, so that its own is uploaded anew.
+pub(super) fn forget_upload(message: &mut wa::Message) {
+    // A round video goes out as an ordinary one, like a new one would.
+    if let Some(round) = message.ptv_message.take() {
+        message.video_message = MessageField::some(round);
+    }
+    each_file!(message, m => {
+        (m.url, m.direct_path, m.media_key, m.file_sha256, m.file_enc_sha256) = Default::default();
+    });
+}
+
 fn fill_upload(message: &mut wa::Message, up: &whatsapp_rust::upload::UploadResponse) {
     each_file!(message, m => {
         m.url = Some(up.url.clone());
@@ -596,6 +607,14 @@ mod tests {
         }
         let mut text = wa::Message::text("hi");
         assert!(!needs_upload(&mut text) && media_type(&text).is_none());
+        // A file that nobody else can open is sent again.
+        let mut image = wa::message::ImageMessage::default();
+        (image.direct_path, image.caption) = (Some("/v/open".into()), Some("c".into()));
+        let mut m = wa::Message::default();
+        m.image_message = MessageField::some(image);
+        assert!(!needs_upload(&mut m));
+        forget_upload(&mut m);
+        assert!(needs_upload(&mut m) && m.image_message.as_option().is_some_and(|i| i.caption.is_some()));
     }
 
     #[test]

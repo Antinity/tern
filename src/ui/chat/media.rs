@@ -220,7 +220,7 @@ fn state_on_picture(m: &Arc<Message>, cx: &App) -> Option<Div> {
 fn see(ctx: &Ctx, m: &Arc<Message>, at: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
     let (m, live) = (m.clone(), ctx.view.is_some());
     move |_, window, cx| {
-        if !live || crate::ui::chat::is_choosing(cx) {
+        if !live || crate::ui::chat::is_choosing(&m.chat, cx) {
             return;
         }
         if path_of(&m).is_none() {
@@ -299,7 +299,7 @@ pub fn album(ctx: &Ctx, list: &[Arc<Message>], radius: f32, hide: bool, cx: &mut
             .on_click(see(ctx, m, at))
             .when_some(view, |el, view| {
                 el.on_mouse_down(MouseButton::Right, move |e: &MouseDownEvent, window, cx| {
-                    if !crate::ui::chat::is_choosing(cx) {
+                    if !crate::ui::chat::is_choosing(&one.chat, cx) {
                         cx.stop_propagation();
                         view.update(cx, |v, cx| v.menu_of_one(&one, e.position.into(), window, cx)).ok();
                     }
@@ -576,7 +576,7 @@ pub fn document(ctx: &Ctx, m: &Arc<Message>, c: &Colors, hide: bool, cx: &mut Ap
         )
         .child(end)
         .on_click(move |_, window, cx| {
-            if !live || crate::ui::chat::is_choosing(cx) {
+            if !live || crate::ui::chat::is_choosing(&msg.chat, cx) {
                 return;
             }
             match path_of(&msg) {
@@ -769,14 +769,24 @@ pub fn vote(mine: &[String], option: &str, selectable: u32) -> Vec<String> {
 pub fn poll(ctx: &Ctx, m: &Arc<Message>, c: &Colors, hide: bool, mut window: Option<&mut Window>, cx: &mut App) -> AnyElement {
     let p = m.detail.poll.clone().unwrap_or_default();
     let mine: Vec<String> = m.votes.iter().filter(|v| cx.hub().read(cx).is_me(&v.voter)).flat_map(|v| v.options.clone()).collect();
-    let voters = m.votes.iter().filter(|v| !v.options.is_empty()).count();
+    // A channel counts votes, and nobody knows whose they are.
+    let post = m.detail.post.clone();
+    let counted = |i: usize, option: &String| match &post {
+        Some(post) => post.votes.get(i).copied().unwrap_or(0) as usize,
+        None => m.votes.iter().filter(|v| v.options.contains(option)).count(),
+    };
+    let voters = match &post {
+        Some(post) => post.votes.iter().sum::<u64>() as usize,
+        None => m.votes.iter().filter(|v| !v.options.is_empty()).count(),
+    };
+    let (closed, named) = (post.as_ref().is_some_and(|p| p.closed), post.is_none());
     let many = p.selectable != 1;
     let options: Vec<AnyElement> = p
         .options
         .iter()
         .enumerate()
         .map(|(i, option)| {
-            let count = m.votes.iter().filter(|v| v.options.contains(option)).count();
+            let count = counted(i, option);
             let on = mine.contains(option);
             let share = if voters == 0 { 0. } else { count as f32 / voters as f32 };
             let share = match &mut window {
@@ -803,26 +813,27 @@ pub fn poll(ctx: &Ctx, m: &Arc<Message>, c: &Colors, hide: bool, mut window: Opt
                 .px(px(6.))
                 .mx(px(-6.))
                 .rounded(px(8.))
-                .cursor_pointer()
-                .hover(|s| s.bg(c.quiet.opacity(0.1)))
-                .tab_index(0)
-                .role(if many { Role::CheckBox } else { Role::RadioButton })
                 .aria_label(format!("{option}, {}", fmt::plural(count, "vote")))
-                .tooltip(tip_of(names, None))
+                .when(!closed, |el| {
+                    el.cursor_pointer().hover(|s| s.bg(c.quiet.opacity(0.1))).tab_index(0).role(if many { Role::CheckBox } else { Role::RadioButton })
+                })
+                .when(named, |el| el.tooltip(tip_of(names, None)))
                 .child(
                     row()
                         .gap(px(8.))
-                        .child(icon(if on { "check-circle-fill" } else if many { "square" } else { "circle" }, 18., if on { c.accent } else { c.quiet }))
+                        .when(!closed || on, |el| {
+                            el.child(icon(if on { "check-circle-fill" } else if many { "square" } else { "circle" }, 18., if on { c.accent } else { c.quiet }))
+                        })
                         .child(grow().text_color(c.text).child(text::say(option.clone(), c.veil(hide))))
-                        .child(div().text_size(px(12.)).text_color(c.quiet).child(count.to_string())),
+                        .child(div().text_size(px(12.)).text_color(c.quiet).child(fmt::thousands(count))),
                 )
                 .child(
-                    div().ml(px(26.)).h(px(5.)).rounded(px(3.)).bg(c.quiet.opacity(0.2)).child(
+                    div().ml(px(if closed { 0. } else { 26. })).h(px(5.)).rounded(px(3.)).bg(c.quiet.opacity(0.2)).child(
                         div().h_full().rounded(px(3.)).bg(c.accent).w(relative(share.clamp(0., 1.))),
                     ),
                 )
                 .on_click(move |_, _, cx| {
-                    if live && !crate::ui::chat::is_choosing(cx) {
+                    if live && !closed && !crate::ui::chat::is_choosing(&msg.chat, cx) {
                         cx.hub().read(cx).send(Command::Vote { chat: msg.chat.clone(), id: msg.id.clone(), options: choice.clone() });
                     }
                 })
@@ -835,12 +846,13 @@ pub fn poll(ctx: &Ctx, m: &Arc<Message>, c: &Colors, hide: bool, mut window: Opt
         .gap(px(2.))
         .child(div().font_weight(FontWeight::SEMIBOLD).text_color(c.text).child(text::say(m.text.clone(), c.veil(hide))))
         .child(div().text_size(px(12.)).text_color(c.quiet).pb(px(4.)).child(match p.selectable {
+            _ if closed => "The result".to_owned(),
             1 => "Choose one".to_owned(),
             0 => "Choose one or more".to_owned(),
             n => format!("Choose up to {n}"),
         }))
         .children(options)
-        .child(div().pt(px(4.)).text_size(px(12.)).text_color(c.quiet).child(if voters == 0 { "No votes yet".into() } else { fmt::plural(voters, "voter") }))
+        .child(div().pt(px(4.)).text_size(px(12.)).text_color(c.quiet).child(if voters == 0 { "No votes yet".into() } else { fmt::plural(voters, if named { "voter" } else { "vote" }) }))
         .into_any_element()
 }
 

@@ -57,6 +57,8 @@ Check with `zoom 1.6` in the off-screen driver.
   failed, in a plain sentence, with a way to retry.
 * Everything clickable has hover, press, keyboard focus and disabled states, a role and an accessible
   name. The kit widgets already do. Icon-only buttons always name themselves.
+* A channel is no chat. It is in no list, count, badge or folder of chats and stays silent until it is unmuted; what
+  can be done with a message there is decided by `can` in `ui/chat`, and nothing that needs to write is offered.
 * Destructive actions ask first (`nav::confirm`) and the button says the verb: "Delete chat". What only
   others notice asks with `nav::propose`. Enter on a focused button is that button's, also in a dialog.
 * What opens above the window goes through `nav::{menu, popover, dialog, viewer}`: that keeps Tab inside it,
@@ -78,6 +80,17 @@ Check with `zoom 1.6` in the off-screen driver.
 A call lives in a small window of its own (`ui/call`), in front of everything and never in the way: it takes no
 focus when somebody calls, stays inside the screen, remembers its place and folds to a pill. The conversation
 shows a strip that leads back to it.
+
+## Windows of a chat
+
+A chat can have a window of its own (`ui/popout`), which is never smaller than the main one can be made. It is open
+in one place at a time, and the main window says where. Go through `nav` for everything that opens: `nav::layers` finds
+the window it was asked in, `nav::shell` always means the main one, and `nav::in_front` brings that forward as well.
+
+## Notifications
+
+`notify` decides and words them, `toast` hands them to Windows. A chat has one, with its last messages in it, and it
+goes when they are read, here or on the phone. What may not be seen has no name, no text and no field (`must_hide`).
 
 ## The wallpaper
 

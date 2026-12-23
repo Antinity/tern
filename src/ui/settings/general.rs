@@ -2,7 +2,7 @@
 
 use gpui::{
     AnyElement, App, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
-    SystemNotification, Window, div, prelude::FluentBuilder, px,
+    Window, div, prelude::FluentBuilder, px,
 };
 use gpui::AppContext;
 
@@ -667,14 +667,7 @@ fn choose_reaction(slot: usize, at: gpui::Bounds<gpui::Pixels>, window: &mut Win
 
 fn send_test(window: &mut Window, cx: &mut App) {
     let quiet = cx.settings().is_quiet(chrono::Timelike::hour(&crate::ui::fmt::local(now())));
-    let preview = cx.settings().notify_preview && !cx.settings().discreet;
-    cx.show_system_notification(SystemNotification {
-        tag: "tern-test".into(),
-        title: if preview { "Maya".into() } else { "Tern".into() },
-        body: if preview { "This is what a message looks like".into() } else { "New message".into() },
-        actions: vec![],
-    });
-    crate::notify::sound(cx);
+    crate::notify::sample(cx);
     let said = if quiet { "Test sent. These are focus hours, so a real message would stay quiet." } else { "Test sent. Nothing to see? Look at Windows Settings, Notifications." };
     nav::toast(Toast::new(said).icon("bell"), window, cx);
 }

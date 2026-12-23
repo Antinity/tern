@@ -75,6 +75,9 @@ struct Reader {
     /// Quarter turns clockwise the picture still needs.
     turns: u32,
     seconds: f64,
+    /// How much of the pictures is one, from the top left. H.264 only knows sizes that 16 divides, and what is
+    /// added for that is green.
+    real: (u32, u32),
 }
 
 struct Picture {
@@ -100,7 +103,8 @@ impl Reader {
             reader.SetStreamSelection(VIDEO, true)?;
             let native = reader.GetNativeMediaType(VIDEO, 0)?;
             let size = native.GetUINT64(&MF_MT_FRAME_SIZE)?;
-            let (w, h) = bounded((size >> 32) as u32, size as u32, LARGEST);
+            let real = ((size >> 32) as u32, size as u32);
+            let (w, h) = bounded(real.0, real.1, LARGEST);
             let wanted = MFCreateMediaType()?;
             wanted.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
             wanted.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
@@ -113,7 +117,7 @@ impl Reader {
                 .ok()
                 .and_then(|v| u64::try_from(&v).ok())
                 .unwrap_or(0);
-            let mut this = Self { reader, width: w, height: h, stride: 0, turns: 0, seconds: duration as f64 / TICKS };
+            let mut this = Self { reader, width: w, height: h, stride: 0, turns: 0, seconds: duration as f64 / TICKS, real };
             this.learn()?;
             Ok(this)
         }
@@ -228,13 +232,13 @@ impl Reel {
             if frames.last().is_some_and(|(at, _)| p.at - at < gap) {
                 continue;
             }
-            let (at, mut picture) = (p.at, image::RgbaImage::from_raw(p.width, p.height, p.bgra).context("half a picture")?);
-            if p.width > wide {
-                // The channel order does not matter for this either.
-                picture = image::imageops::thumbnail(&picture, wide, (p.height * wide / p.width).max(1));
-            }
+            // The channel order does not matter for this either.
+            let whole = image::RgbaImage::from_raw(p.width, p.height, p.bgra).context("half a picture")?;
+            let (w, h) = (p.width.min(reader.real.0), p.height.min(reader.real.1));
+            let part = image::imageops::crop_imm(&whole, 0, 0, w, h);
+            let picture = if w > wide { image::imageops::thumbnail(&*part, wide, (h * wide / w).max(1)) } else { part.to_image() };
             let (w, h) = picture.dimensions();
-            frames.extend(render_image(w, h, picture.into_raw()).map(|image| (at, image)));
+            frames.extend(render_image(w, h, picture.into_raw()).map(|image| (p.at, image)));
         }
         let last = frames.last().context("the film has no pictures")?.0;
         Ok(Self { frames, seconds: reader.seconds.max(last + CLOSE) })
@@ -496,15 +500,19 @@ mod tests {
         std::fs::remove_file(path).ok();
     }
 
-    /// The two converters have to agree about which way is up, and roughly about colours.
+    /// The two converters have to agree about which way is up, about colours, and about where a picture ends.
     #[test]
-    fn a_light_film_looks_like_any_other() {
+    fn a_reel_looks_like_the_film() {
         let path = std::env::temp_dir().join(format!("tern-light-{}.mp4", std::process::id()));
-        std::fs::write(&path, include_bytes!("../assets/demo/clip/goat.mp4")).unwrap();
-        let [heavy, light] = [false, true].map(|light| Reader::open(&path, light).unwrap().next().unwrap().unwrap());
-        assert_eq!((heavy.width, heavy.height), (light.width, light.height));
-        let far = heavy.bgra.iter().zip(&light.bgra).map(|(a, b)| a.abs_diff(*b) as u64).sum::<u64>() / heavy.bgra.len() as u64;
-        assert!(far < 12, "{far} steps apart on average");
+        // 360 pixels each way, which 16 does not divide.
+        std::fs::write(&path, include_bytes!("../assets/demo/clip/note.mp4")).unwrap();
+        let film = Reader::open(&path, false).unwrap().next().unwrap().unwrap();
+        let reel = Reel::read(&path, 4000).unwrap().picture(0).unwrap();
+        assert_eq!((film.width, film.height, reel.size(0).width.0, reel.size(0).height.0), (360, 360, 360, 360));
+        let (a, b) = (&film.bgra, reel.as_bytes(0).unwrap());
+        let far = |part: std::ops::Range<usize>| a[part.clone()].iter().zip(&b[part.clone()]).map(|(a, b)| a.abs_diff(*b) as usize).sum::<usize>() / part.len();
+        let row = 360 * 4;
+        assert!(far(0..a.len()) < 12 && far(a.len() - row..a.len()) < 20, "{} and {} steps apart", far(0..a.len()), far(a.len() - row..a.len()));
         std::fs::remove_file(path).ok();
     }
 

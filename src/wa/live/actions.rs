@@ -37,9 +37,12 @@ fn synced<E: std::fmt::Display>(result: std::result::Result<(), E>) {
 
 impl Live {
     pub async fn act(self: &Arc<Self>, command: Command) -> Result<()> {
+        let Some(command) = self.act_on_channel(command).await? else { return Ok(()) };
         match command {
             // The loop handles these, because they replace the connection.
             Command::PairWithPhone(_) | Command::Reconnect | Command::Logout | Command::Shutdown => {}
+            // Done already, by the way of channels.
+            Command::FindChannel(_) | Command::FollowChannel(_) | Command::UnfollowChannel(_) => {}
             Command::Policy(policy) => {
                 crate::call::prefer(policy.calls.clone());
                 let before = std::mem::replace(&mut *self.policy.write(), policy.clone());
@@ -48,6 +51,7 @@ impl Live {
                 }
             }
             Command::Open(chat) => self.open(chat).await?,
+            Command::Face(who) => self.want_face(who),
             Command::Front(on) => {
                 if self.front.swap(on, Ordering::Relaxed) != on && let Ok(client) = self.client() {
                     self.show_presence(&client).await;
@@ -315,7 +319,7 @@ impl Live {
                         client.profile().remove_profile_picture().await.say(REFUSED)?;
                     }
                 }
-                self.fetch_avatar(&client, &self.me(), true).await;
+                self.renew_face(&client, &self.me(), true).await;
                 self.emit(Out::Me(self.me.read().clone()));
             }
             Command::LoadPrivacy => {
@@ -361,26 +365,23 @@ impl Live {
         self.state.lock().open = Some(chat.clone());
         let Ok(client) = self.client() else { return Ok(()) };
         let jid = parse_jid(&chat)?;
-        let stale = self.store.avatar_checked(&chat).unwrap_or(0) < now() - 86_400;
+        let (app, asks, who) = (self.clone(), client.clone(), chat.clone());
+        tokio::spawn(async move { app.open_face(&asks, &who).await });
         match ChatKind::of(&chat) {
             ChatKind::Direct if chat != self.me() => {
                 if let Err(error) = client.presence().subscribe(&jid).await {
                     log::debug!("presence was not requested: {error}");
                 }
-                if stale {
-                    self.fetch_avatar(&client, &chat, true).await;
-                    if let Ok(found) = client.contacts().get_user_info(std::slice::from_ref(&jid)).await {
-                        for about in found.into_values().filter_map(|i| i.status) {
-                            self.keep(self.store.set_about(&chat, &about));
-                        }
-                        self.emit(Out::Chats);
+                let known = self.state.lock().abouts.contains(&chat);
+                if !known && let Ok(found) = client.contacts().get_user_info(std::slice::from_ref(&jid)).await {
+                    for about in found.into_values().filter_map(|i| i.status) {
+                        self.keep(self.store.set_about(&chat, &about));
                     }
+                    self.state.lock().abouts.insert(chat);
+                    self.emit(Out::Chats);
                 }
             }
             ChatKind::Group => {
-                if stale {
-                    self.fetch_avatar(&client, &chat, true).await;
-                }
                 // A group that was left can still be read; its members cannot.
                 if let Err(error) = self.group(&chat).await {
                     log::debug!("{error}");
@@ -402,7 +403,7 @@ impl Live {
             return Ok(());
         }
         self.emit(Out::Chats);
-        let reads: Vec<_> = unread.into_iter().map(|(id, sender)| (chat.clone(), id, sender)).collect();
+        let reads: Vec<_> = unread.into_iter().filter(|(id, _)| !channels::is_nameless(id)).map(|(id, sender)| (chat.clone(), id, sender)).collect();
         let Ok(client) = self.client() else {
             self.state.lock().reads.extend(reads);
             return Ok(());
@@ -535,6 +536,17 @@ impl Live {
             let Some(message) = message else {
                 skipped += 1;
                 continue;
+            };
+            let (source, message) = if source.is_post() {
+                match self.take_along(source, message).await {
+                    Ok(ready) => ready,
+                    Err(error) => {
+                        self.emit(Out::Error(error.to_string()));
+                        continue;
+                    }
+                }
+            } else {
+                (source, message)
             };
             for chat in &to {
                 let (app, chat, message, source) = (self.clone(), chat.clone(), message.prepare_for_forward(), source.clone());
@@ -690,7 +702,7 @@ impl Live {
             GroupChange::Photo(path) => {
                 let jpeg = tokio::task::spawn_blocking(move || media::square(&path)).await.say(REFUSED)??;
                 groups.set_profile_picture(&jid, jpeg).await.say(REFUSED)?;
-                self.fetch_avatar(&client, group, true).await;
+                self.renew_face(&client, group, true).await;
             }
         }
         self.group(group).await

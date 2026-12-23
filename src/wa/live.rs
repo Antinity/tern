@@ -6,6 +6,8 @@
 
 mod actions;
 mod calls;
+mod channels;
+mod faces;
 mod history;
 mod incoming;
 pub mod media;
@@ -14,6 +16,8 @@ mod preview;
 mod send;
 #[cfg(test)]
 mod tests;
+
+pub use channels::channel_code;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -85,6 +89,9 @@ struct State {
     reads: Vec<(String, String, String)>,
     /// The chat the person looked at last.
     open: Option<String>,
+    /// Whose about text has been looked up since Tern started.
+    abouts: HashSet<String>,
+    channels: channels::Channels,
     /// A problem that retrying will not solve; keeps its text on screen.
     fatal: bool,
     /// There is a session that WhatsApp knows, rather than one that waits for its code to be scanned.
@@ -112,7 +119,9 @@ struct Live {
     prepare: tokio::sync::Mutex<()>,
     /// One lock per chat keeps its messages in order on the wire.
     outbox: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    avatars: AtomicBool,
+    faces: Mutex<faces::Faces>,
+    /// Held while a profile picture is asked for.
+    asking: tokio::sync::Mutex<()>,
     /// Goes up when an account is forgotten, so that nothing of it is written afterwards.
     epoch: AtomicU64,
     /// History for the importer, with the epoch it belongs to.
@@ -174,7 +183,8 @@ pub async fn run(
         state: Mutex::default(),
         prepare: Default::default(),
         outbox: Mutex::default(),
-        avatars: AtomicBool::new(false),
+        faces: Mutex::default(),
+        asking: Default::default(),
         epoch: AtomicU64::new(0),
         history,
     });
@@ -328,8 +338,8 @@ impl Live {
         {
             let mut state = self.state.lock();
             // Whoever waits for older messages is told in time that none came.
-            let State { reads, older, serial, open, .. } = std::mem::take(&mut *state);
-            *state = State { reads, older, serial, open, ..Default::default() };
+            let State { reads, older, serial, open, channels, .. } = std::mem::take(&mut *state);
+            *state = State { reads, older, serial, open, channels, ..Default::default() };
         }
         // Such a session can only be linked anew. The messages do not depend on it.
         if crate::store::is_damaged(&self.paths.session()) {
@@ -434,6 +444,9 @@ impl Live {
         // First, so that an import that is still running stops at its next write.
         self.epoch.fetch_add(1, Ordering::SeqCst);
         self.keep(self.store.wipe());
+        *self.faces.lock() = Default::default();
+        self.state.lock().abouts.clear();
+        self.state.lock().channels.forget();
         for dir in [self.paths.media(), self.paths.avatars(), self.paths.root.join(history::SPOOL)] {
             if let Err(error) = std::fs::remove_dir_all(&dir)
                 && error.kind() != std::io::ErrorKind::NotFound
@@ -506,6 +519,7 @@ impl Live {
         let reads = std::mem::take(&mut self.state.lock().reads);
         self.send_reads(&client, reads).await;
         self.deliver_waiting();
+        tokio::spawn(self.clone().on_connected_channels());
         match client.groups().list_participating().await {
             Ok(groups) => {
                 for group in groups {
@@ -521,7 +535,7 @@ impl Live {
             Err(error) => log::debug!("groups could not be listed: {error}"),
         }
         self.load_blocked(&client).await;
-        self.fetch_avatars().await;
+        self.more_faces();
     }
 
     /// Online only while Tern is in front: it runs all day beside the clock, and as long as a
@@ -679,6 +693,9 @@ impl Live {
             }
             self.emit(Out::Chats);
             self.discard(Ok(files));
+        }
+        if each_minute {
+            self.trim_channels();
         }
     }
 

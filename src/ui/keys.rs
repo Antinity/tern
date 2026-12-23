@@ -8,11 +8,13 @@
 //! one. What somebody chose therefore goes on working on every keyboard the sign can be typed on.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use gpui::{Action, App, Global, KeyBinding, Keystroke, OperatingSystem, SharedString, Unbind};
+use gpui::{Action, App, Global, KeyBinding, Keystroke, Modifiers, NoAction, OperatingSystem, SharedString, Unbind, Window};
 use parking_lot::Mutex;
 
 use super::*;
+use crate::platform::{Chord, Everywhere};
 use crate::settings::SettingsGlobal;
 
 pub struct Shortcut {
@@ -28,6 +30,20 @@ pub struct Shortcut {
     bind: fn(&'static str, &str) -> KeyBinding,
 }
 
+impl Shortcut {
+    /// The keys it comes with, "" for none.
+    pub fn first(&self) -> &'static str {
+        self.keys.first().copied().unwrap_or_default()
+    }
+    /// It works in every program.
+    pub fn is_anywhere(&self) -> bool {
+        self.place == ANYWHERE
+    }
+}
+
+/// The whole computer. There Windows listens and not GPUI.
+const ANYWHERE: &str = "anywhere";
+
 const fn key<A: Action + Default>(name: &'static str, group: &'static str, keys: &'static [&'static str], label: &'static str) -> Shortcut {
     let bind = |keys: &'static str, place: &str| KeyBinding::new(keys, A::default(), Some(place));
     Shortcut { name, group, label, keys, place: "Tern", action: A::name_for_type, bind }
@@ -35,6 +51,10 @@ const fn key<A: Action + Default>(name: &'static str, group: &'static str, keys:
 /// Counts in the message field only, and there it comes before the others.
 const fn writing<A: Action + Default>(name: &'static str, keys: &'static [&'static str], label: &'static str) -> Shortcut {
     Shortcut { place: "Composer", ..key::<A>(name, "Writing", keys, label) }
+}
+/// Counts in every program. It comes without keys, because any could be those of another program.
+const fn anywhere(name: &'static str, group: &'static str, label: &'static str) -> Shortcut {
+    Shortcut { place: ANYWHERE, ..key::<NoAction>(name, group, &[], label) }
 }
 
 pub const KEYS: &[Shortcut] = &[
@@ -56,7 +76,7 @@ pub const KEYS: &[Shortcut] = &[
     writing::<Strike>("strikethrough", &["ctrl-shift-x"], "Strikethrough"),
     writing::<Code>("code", &["ctrl-shift-c"], "Code"),
     key::<ShowChats>("chats", "View", &["ctrl-1"], "Chats"),
-    key::<ShowStatus>("status", "View", &["ctrl-2"], "Status"),
+    key::<ShowStatus>("status", "View", &["ctrl-2"], "Updates"),
     key::<ShowCalls>("calls", "View", &["ctrl-3"], "Calls"),
     key::<ShowStarred>("starred", "View", &["ctrl-4"], "Starred messages"),
     key::<OpenSettings>("settings", "View", &["ctrl-,"], "Settings"),
@@ -69,6 +89,7 @@ pub const KEYS: &[Shortcut] = &[
     key::<ZoomReset>("zoom-reset", "View", &["ctrl-0"], "Actual size"),
     key::<LockNow>("lock", "Privacy", &["ctrl-shift-l"], "Lock Tern"),
     key::<ToggleDiscreet>("discreet", "Privacy", &["ctrl-shift-h"], "Discreet mode"),
+    anywhere("show-tern", "App", "Show or hide Tern"),
     key::<Quit>("quit", "App", &["ctrl-q"], "Quit"),
 ];
 
@@ -95,9 +116,13 @@ pub fn install(cx: &mut App) {
 fn follow(cx: &mut App) {
     let new = in_use(&cx.settings().keys);
     let bindings = rebind(&cx.global::<Bound>().0, &new);
-    if !bindings.is_empty() {
+    let everywhere = anywhere_in(&new) != anywhere_in(&cx.global::<Bound>().0);
+    if everywhere || !bindings.is_empty() {
         cx.bind_keys(bindings);
         cx.set_global(Bound(new));
+    }
+    if everywhere {
+        ask_windows(cx)
     }
 }
 
@@ -107,7 +132,7 @@ fn follow(cx: &mut App) {
 /// use is switched off by the name of its action: a `NoAction` in the message field would also silence
 /// whatever these keys are given to in the rest of the window.
 fn rebind(old: &InUse, new: &InUse) -> Vec<KeyBinding> {
-    let all = || KEYS.iter().zip(old.iter().zip(new));
+    let all = || KEYS.iter().zip(old.iter().zip(new)).filter(|(k, _)| !k.is_anywhere());
     let off = all().flat_map(|(k, (old, new))| {
         let gone = old.iter().filter(move |keys| !new.contains(keys));
         gone.map(move |keys| KeyBinding::new(keys, Unbind((k.action)().into()), Some(k.place)))
@@ -126,7 +151,7 @@ fn in_use(changes: &Changes) -> InUse {
         if keys.is_empty() {
             return Some("");
         }
-        let keys = read(keys).filter(|keys| *keys != k.keys[0] && !taken.contains(keys))?;
+        let keys = read(keys).filter(|keys| *keys != k.first() && !taken.contains(keys) && !(k.is_anywhere() && is_common(&held(keys))))?;
         taken.push(keys);
         Some(keys)
     };
@@ -167,10 +192,97 @@ pub fn give(changes: &mut Changes, at: usize, keys: &str) {
         }
     }
     let k = &KEYS[at];
-    if k.keys[0] == keys {
+    if k.first() == keys {
         changes.remove(k.name);
     } else {
         changes.insert(k.name.to_owned(), keys.to_owned());
+    }
+}
+
+// ---- keys that work in every program ------------------------------------------------------------
+
+struct Anywhere {
+    ears: Everywhere,
+    /// Another program has the keys.
+    taken: bool,
+}
+impl Global for Anywhere {}
+
+enum Heard {
+    Pressed,
+    /// Whether the keys that were asked for could be had.
+    Had(bool),
+}
+
+fn anywhere_in(all: &InUse) -> Option<&'static str> {
+    KEYS.iter().zip(all).find(|(k, _)| k.is_anywhere()).and_then(|(_, keys)| keys.first().copied())
+}
+
+/// Listens for the keys that bring Tern to the front from any program. `window` is the main one.
+pub fn listen_anywhere(window: &Window, cx: &mut App) {
+    let (tell, heard) = async_channel::unbounded();
+    let answer = tell.clone();
+    let ears = Everywhere::start(move || _ = tell.try_send(Heard::Pressed), move |had| _ = answer.try_send(Heard::Had(had)));
+    let Some(ears) = ears else { return log::warn!("nothing listens for keys in other programs") };
+    cx.set_global(Anywhere { ears, taken: false });
+    ask_windows(cx);
+    let main = window.window_handle();
+    cx.spawn(async move |cx| {
+        while let Ok(heard) = heard.recv().await {
+            cx.update(|cx| match heard {
+                Heard::Had(had) => {
+                    cx.global_mut::<Anywhere>().taken = !had;
+                    cx.refresh_windows();
+                }
+                // Somebody is choosing other keys, and tried the ones there are.
+                Heard::Pressed if RECORDING.load(Ordering::Relaxed) => {}
+                Heard::Pressed => _ = main.update(cx, |_, window, cx| shell::show_or_hide(window, cx)),
+            });
+        }
+    })
+    .detach();
+    cx.on_app_quit(|cx| {
+        cx.global::<Anywhere>().ears.listen_for(None);
+        async {}
+    })
+    .detach();
+}
+
+/// Tells Windows the keys that are in use now.
+fn ask_windows(cx: &mut App) {
+    let keys = anywhere_in(&cx.global::<Bound>().0);
+    if !cx.has_global::<Anywhere>() {
+        return;
+    }
+    let chord = keys.and_then(chord);
+    let anywhere = cx.global_mut::<Anywhere>();
+    // A sign that is on no key of this keyboard cannot be pressed either.
+    anywhere.taken = keys.is_some() && chord.is_none();
+    anywhere.ears.listen_for(chord);
+}
+
+fn chord(keys: &str) -> Option<Chord> {
+    let k = Keystroke::parse_with_os(keys, OperatingSystem::Windows).ok()?;
+    Chord::new(k.modifiers.control, k.modifiers.alt, k.modifiers.shift, &k.key)
+}
+
+/// Whether this shortcut has keys that do nothing, because another program has them.
+pub fn is_taken(at: usize, cx: &App) -> bool {
+    KEYS[at].is_anywhere() && cx.try_global::<Anywhere>().is_some_and(|a| a.taken)
+}
+
+/// Keys are being chosen, and none of them may do anything yet.
+static RECORDING: AtomicBool = AtomicBool::new(false);
+
+/// Keeps the keys that work everywhere from doing so for as long as what it gives is kept.
+pub fn hush() -> Hush {
+    RECORDING.store(true, Ordering::Relaxed);
+    Hush(())
+}
+pub struct Hush(());
+impl Drop for Hush {
+    fn drop(&mut self) {
+        RECORDING.store(false, Ordering::Relaxed);
     }
 }
 
@@ -185,6 +297,15 @@ pub fn written(k: &Keystroke) -> String {
 fn read(keys: &str) -> Option<&'static str> {
     let k = Keystroke::parse_with_os(keys, OperatingSystem::Windows).ok()?;
     refusal(&k).is_none().then(|| kept(written(&k)))
+}
+
+/// What has to be held for these keys.
+fn held(keys: &str) -> Modifiers {
+    Keystroke::parse_with_os(keys, OperatingSystem::Windows).map(|k| k.modifiers).unwrap_or_default()
+}
+/// Keys like F5 and Ctrl+T mean something in nearly every program.
+fn is_common(held: &Modifiers) -> bool {
+    !held.alt && !(held.control && held.shift)
 }
 
 /// GPUI wants keys that last as long as the program. Every combination is kept once.
@@ -237,6 +358,12 @@ fn is_named(key: &str) -> bool {
         "delete", "menu",
     ];
     NAMED.contains(&key) || (1..=24).any(|n| key == format!("f{n}"))
+}
+
+/// [`refusal`] for one shortcut: what works everywhere must not take away what other programs need.
+pub fn refusal_for(at: usize, k: &Keystroke) -> Option<String> {
+    let common = || KEYS[at].is_anywhere() && is_common(&k.modifiers);
+    refusal(k).or_else(|| common().then(|| format!("{} means something in other programs. Add Alt.", label(&written(k)))))
 }
 
 /// Why these keys have to stay what they are, in a sentence; `None` when they can be a shortcut.
@@ -356,6 +483,38 @@ mod tests {
         for fine in ["ctrl-j", "alt-j", "ctrl-shift-v", "ctrl-alt-j", "f1", "f24", "shift-f5", "insert", "ctrl-space", "ctrl-pagedown", "alt-down", "ctrl-shift-tab", "ctrl-?", "alt-enter"] {
             assert_eq!(refusal(&stroke(fine)), None, "{fine}");
         }
+    }
+
+    #[test]
+    fn what_works_everywhere_leaves_other_programs_their_keys() {
+        let here = at("show-tern");
+        assert!(KEYS[here].is_anywhere() && KEYS[here].first().is_empty(), "none at first");
+        for (keys, why) in [("ctrl-j", "Ctrl+J means something in other programs. Add Alt."), ("f5", "other programs"), ("shift-f5", "other programs"), ("ctrl-c", "copies")] {
+            let said = refusal_for(here, &stroke(keys)).unwrap_or_else(|| panic!("{keys} can be used"));
+            assert!(said.contains(why), "{keys}: {said}");
+        }
+        assert_eq!(refusal_for(at("new-chat"), &stroke("ctrl-j")), None);
+        for fine in ["ctrl-alt-j", "ctrl-shift-j", "alt-j", "alt-shift-f5"] {
+            assert_eq!(refusal_for(here, &stroke(fine)), None, "{fine}");
+            assert!(chord(fine).is_some(), "{fine}");
+        }
+        // Nor can a file that was written by hand take them away.
+        assert_eq!(anywhere_in(&in_use(&changes(&[("show-tern", "ctrl-j")]))), None);
+        assert_eq!(anywhere_in(&in_use(&changes(&[("show-tern", "ctrl-alt-j")]))), Some("ctrl-alt-j"));
+    }
+
+    #[test]
+    fn what_works_everywhere_is_not_bound_in_the_window_as_well() {
+        let mut c = changes(&[]);
+        let before = in_use(&c);
+        give(&mut c, at("show-tern"), "ctrl-shift-n");
+        assert_eq!(c, changes(&[("new-group", ""), ("show-tern", "ctrl-shift-n")]), "taken from the one that had it");
+        let mut keymap = Keymap::default();
+        keymap.add_bindings(rebind(&vec![vec![]; KEYS.len()], &before));
+        keymap.add_bindings(rebind(&before, &in_use(&c)));
+        assert!(pressed(&keymap, "ctrl-shift-n").is_empty());
+        give(&mut c, at("show-tern"), "");
+        assert_eq!(c, changes(&[("new-group", "")]), "without keys is how it comes");
     }
 
     #[test]

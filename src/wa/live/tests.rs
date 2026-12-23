@@ -74,7 +74,8 @@ async fn fixture(name: &str) -> Fixture {
         state: Mutex::default(),
         prepare: Default::default(),
         outbox: Mutex::default(),
-        avatars: AtomicBool::new(false),
+        faces: Mutex::default(),
+        asking: Default::default(),
         epoch: AtomicU64::new(0),
         history,
     });
@@ -253,6 +254,44 @@ async fn reactions_to_me_are_announced() {
     let expected = Out::Reacted { chat: MAYA.into(), id: "B".into(), who: MAYA.into(), emoji: "❤️".into() };
     assert!(f.drain().contains(&expected));
     assert_eq!(f.message(MAYA, "B").reactions.len(), 1);
+}
+
+#[tokio::test]
+async fn posts_are_filed_with_their_channel_and_not_among_the_chats() {
+    use whatsapp_rust::types::events::{NewsletterLiveUpdate, NewsletterLiveUpdateMessage, NewsletterLiveUpdateReaction};
+    const CHANNEL: &str = "120363000000000009@newsletter";
+    let f = fixture("channel").await;
+    let post = |id: &str, ts, text: &str| f.receive(CHANNEL, CHANNEL, None, id, ts, wa::Message::text(text));
+    post("A", 100, "I am followed by others");
+    assert!(f.app.store.message(CHANNEL, "A").unwrap().is_none());
+    f.app.store.follow(&ChannelFacts { jid: CHANNEL.into(), name: "Museum".into(), ..Default::default() }, None).unwrap();
+    f.drain();
+    post("B", 101, "Open until 17:00");
+    assert!(f.drain().contains(&Out::Arrived { chat: CHANNEL.into(), id: "B".into(), mentions_me: false }));
+    // A change comes as the same post in other words, and is no new one.
+    post("B", 101, "Open until 18:00");
+    assert!(!f.drain().iter().any(|e| matches!(e, Out::Arrived { .. })));
+    let m = f.message(CHANNEL, "B");
+    assert_eq!((m.text.as_str(), m.edited, m.sender_name.as_str(), m.is_post()), ("Open until 18:00", true, "Museum", true));
+    assert_eq!(f.app.store.channels(ME).unwrap()[0].chat.unread, 1);
+    assert!(f.app.store.chats(ME).unwrap().is_empty());
+
+    // Its number is known from the next page of the history on, and then its reactions can be told apart.
+    f.app.store.update_detail(CHANNEL, "B", |d| d.post = Some(Post { number: 118, ..Default::default() })).unwrap();
+    let liked = NewsletterLiveUpdateReaction::builder().code("👍".to_owned()).count(12).build();
+    let counts = |number, reactions| NewsletterLiveUpdateMessage::builder().server_id(number).reactions(reactions).build();
+    let update = NewsletterLiveUpdate::builder().newsletter_jid(CHANNEL.parse::<Jid>().unwrap()).messages(vec![counts(118, vec![liked]), counts(7, vec![])]).build();
+    f.app.on_event(Arc::new(Event::NewsletterLiveUpdate(update)), f.client.clone());
+    assert_eq!(f.message(CHANNEL, "B").detail.post.unwrap().reactions, [("👍".to_owned(), 12)]);
+    assert_eq!(f.drain(), [Out::Messages(CHANNEL.into())]);
+
+    // Without a connection nothing pretends to have been sent, and a star needs none.
+    f.app.launch(Command::React { chat: CHANNEL.into(), id: "B".into(), emoji: "🎉".into() }).await;
+    f.app.launch(Command::Mute { chat: CHANNEL.into(), until: 0 }).await;
+    f.app.launch(Command::Star { chat: CHANNEL.into(), id: "B".into(), on: true }).await;
+    assert_eq!(f.drain().iter().filter(|e| matches!(e, Out::Error(_))).count(), 2);
+    let m = f.message(CHANNEL, "B");
+    assert!(m.reactions.is_empty() && m.starred && f.app.store.channels(ME).unwrap()[0].chat.is_muted(now()));
 }
 
 #[tokio::test]
@@ -606,6 +645,43 @@ fn past(id: &str, from_me: bool, participant: Option<&str>, ts: u64, message: wa
     let mut out = wa::HistorySyncMsg::default();
     out.message = MessageField::some(info);
     out
+}
+
+/// After linking, most chats come in long after the connection is there. Their pictures used to be missing until
+/// the next start, because only the chats of the moment of connecting were gone through.
+#[tokio::test]
+async fn chats_that_come_with_the_history_have_their_pictures_looked_up() {
+    use whatsapp_rust::protobuf::Message as _;
+    let f = fixture("faces").await;
+    let (tx, rx) = unbounded_channel();
+    tokio::spawn(history::importer(f.app.clone(), rx));
+
+    let mut maya = wa::Conversation::default();
+    maya.id = MAYA.into();
+    maya.conversation_timestamp = Some(1_700_000_300);
+    maya.messages = vec![past("A", false, None, 1_700_000_100, wa::Message::text("where are you?"))];
+    let mut sync = wa::HistorySync::default();
+    sync.conversations = vec![maya];
+    let chunk = LazyHistorySync::new(zlib(&sync.encode_to_vec()).into(), 0, 0, None, None);
+    assert_eq!(f.app.faces.lock().state(), (&[][..], false, false));
+    tx.send((0, Arc::new(Event::HistorySync(Box::new(chunk))))).unwrap();
+    for _ in 0..200 {
+        if f.app.faces.lock().state().1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(f.app.store.chats(ME).unwrap().len(), 1);
+    assert_eq!(f.app.faces.lock().state(), (&[][..], true, false), "nobody can ask yet, but they are not forgotten");
+
+    // Somebody on the screen waits for the connection as well, and is known by one name only.
+    f.app.launch(Command::Face(MAYA.into())).await;
+    f.app.launch(Command::Face(GROUP.into())).await;
+    f.app.launch(Command::Face(MAYA.into())).await;
+    assert_eq!(f.app.faces.lock().state().0, [GROUP, MAYA]);
+    // An account that is forgotten leaves nothing to ask for.
+    f.app.wipe();
+    assert_eq!(f.app.faces.lock().state(), (&[][..], false, false));
 }
 
 #[tokio::test]

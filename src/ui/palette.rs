@@ -136,6 +136,11 @@ impl Palette {
                         found.push((m.score + 40 + near, Item { target: Target::Chat(c.clone()), found: m }));
                     }
                 }
+                for c in &hub.channels {
+                    if let Some(m) = score(&c.chat.name, &query) {
+                        found.push((m.score + 20, Item { target: Target::Chat(c.chat.clone()), found: m }));
+                    }
+                }
                 for p in &self.people {
                     if p.name.is_empty() || !p.jid.ends_with("@s.whatsapp.net") || hub.is_me(&p.jid) || hub.chat(&p.jid).is_some() {
                         continue;
@@ -297,7 +302,7 @@ impl Palette {
                 let hub = cx.hub();
                 let hub = hub.read(cx);
                 let chat = hub.name(&m.chat);
-                said = format!("Message in {}", private(&chat, cx));
+                said = format!("{} {}", if m.is_post() { "Post in the channel" } else { "Message in" }, private(&chat, cx));
                 let face = hub.chat(&m.chat).and_then(|c| c.avatar.clone());
                 let text = name_mentions(&m.text, &m.detail.mentions);
                 let text = if text.trim().is_empty() { m.kind.label().to_owned() } else { excerpt(&clean(&text), query) };
@@ -309,9 +314,10 @@ impl Palette {
                 let body = if hidden { SharedString::from(private(&text, cx)).into_any_element() } else { marked(&text, query, cx).into_any_element() };
                 let below = row().min_w_0().when(!who.is_empty(), |el| el.child(div().flex_none().child(kit::words(who)))).child(line(body)).into_any_element();
                 let when = div().relative().top(drop(14., 12.)).text_size(px(12.)).text_color(t.text3).child(fmt::row(m.ts, now(), cx.settings().clock_24h));
+                let name = row().gap(px(5.)).when(m.is_post(), |el| el.child(icon("megaphone-fill", 14., t.text3))).child(line(shown(&chat, cx)));
                 (
                     avatar(&m.chat, &chat, face.as_deref(), FACE).into_any_element(),
-                    shown(&chat, cx).into_any_element(),
+                    name.into_any_element(),
                     Some(below),
                     Some(when.into_any_element()),
                 )
@@ -351,6 +357,7 @@ fn group(target: &Target) -> &'static str {
     match target {
         Target::Message(_) => "Messages",
         Target::Command(_) => "Commands",
+        Target::Chat(c) if c.is_channel() => "Channels",
         _ => "Chats",
     }
 }

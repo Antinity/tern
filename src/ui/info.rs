@@ -1,6 +1,7 @@
 //! The panel at the right: a chat's details, media, starred messages, one message's receipts.
 
 mod about;
+mod channel;
 mod details;
 mod shared;
 
@@ -22,7 +23,7 @@ use crate::model::*;
 use crate::store::Store;
 use crate::theme::ActiveLook;
 use crate::ui::kit::*;
-use crate::ui::{Close, shell};
+use crate::ui::{Close, popout, shell};
 use crate::wa::Command;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -328,19 +329,24 @@ impl Info {
 
     fn header(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let group = self.chat.as_ref().is_some_and(|c| c.is_group());
+        let channel = ChatKind::of(self.page.chat()) == ChatKind::Channel;
         let title = match &self.page {
             Page::Chat(_) if self.members => "Members",
             Page::Chat(_) if group => "Group info",
+            Page::Chat(_) if channel => "Channel info",
             Page::Chat(_) => "Contact info",
             Page::Media(_) => "Media and docs",
+            Page::Starred(_) if channel => "Starred posts",
             Page::Starred(_) => "Starred messages",
+            Page::Message { .. } if channel => "Post info",
             Page::Message { .. } => "Message info",
         };
         let nested = self.members || !self.back.is_empty();
-        let _ = window;
+        // In a window of its own there is nothing at the left of it, and the lights of macOS are above it.
+        let lights = if popout::is_one(window, cx) { shell::lights_width(true, cx) } else { px(0.) };
         let strip_below = self.members || matches!(self.page, Page::Media(_));
         bar()
-            .pl(px(EDGE))
+            .pl(px(EDGE) + lights)
             .pr(shell::captions_width(cx) + px(EDGE))
             .relative()
             // Drawn over the bar, so that it takes nothing from its height. A field or tabs right below are

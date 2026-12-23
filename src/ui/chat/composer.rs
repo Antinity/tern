@@ -105,6 +105,8 @@ pub struct Composer {
     held: bool,
     /// The emoji popover that is open, if any.
     picking: Option<Subscription>,
+    /// The draft belongs to another window from now on.
+    handed_over: bool,
     _subs: Vec<Subscription>,
 }
 impl EventEmitter<ComposerEvent> for Composer {}
@@ -143,7 +145,9 @@ impl Composer {
                 _ => {}
             }),
             cx.on_release(|this, cx| {
-                this.save_draft(cx);
+                if !this.handed_over {
+                    this.save_draft(cx);
+                }
                 let panes = this.below.borrow_mut().drain();
                 panes.into_iter().for_each(|image| cx.drop_image(image, None));
                 if this.typing.is_some() {
@@ -173,6 +177,7 @@ impl Composer {
             hold: None,
             held: false,
             picking: None,
+            handed_over: false,
             _subs: subs,
         };
         if !draft.is_empty() {
@@ -421,6 +426,13 @@ impl Composer {
             }
         }
         cx.notify();
+    }
+
+    /// Saves the draft for the same chat in another window, and leaves it alone afterwards: this one may live a
+    /// little longer than the other has been there.
+    pub fn hand_over(&mut self, cx: &mut Context<Self>) {
+        self.save_draft(cx);
+        self.handed_over = true;
     }
 
     fn save_draft(&mut self, cx: &mut App) {
@@ -683,7 +695,10 @@ impl Composer {
         let hub = hub.read(cx);
         let closed = |glyph, text: &str| Some(Closed { glyph, text: text.to_owned(), blocked: false });
         match ChatKind::of(&self.chat) {
-            ChatKind::Channel => return closed("megaphone", "Only the admins of this channel can post"),
+            ChatKind::Channel => {
+                let admin = hub.channel(&self.chat).is_some_and(|c| c.facts.admin);
+                return closed("megaphone", if admin { "Post to your channel from your phone" } else { "Only admins can post here" });
+            }
             ChatKind::Group => {
                 let g = hub.groups.get(&self.chat)?;
                 // A list without me says so; an empty one only that it is not known.
@@ -700,7 +715,7 @@ impl Composer {
         blocked.then(|| Closed { glyph: "prohibit", text: format!("You blocked {}", private(&hub.name(&self.chat), cx)), blocked })
     }
 
-    fn render_closed(&self, closed: Closed, look: &Look) -> Div {
+    fn render_closed(&self, closed: Closed, look: &Look, cx: &App) -> Div {
         let chat = self.chat.clone();
         let t = &look.t;
         row()
@@ -721,6 +736,7 @@ impl Composer {
                     cx.hub().read(cx).send(Command::Block { jid: chat.clone(), on: false });
                 }))
             })
+            .children((ChatKind::of(&self.chat) == ChatKind::Channel).then(|| row().flex_none().gap(px(8.)).children(crate::ui::lists::bar_buttons(&self.chat, cx))))
     }
 
     /// The message being answered or changed, over the field.
@@ -999,7 +1015,7 @@ impl Render for Composer {
         let look = cx.look().with_chat(&over);
         let t = look.t.clone();
         if let Some(closed) = self.closed(cx) {
-            return self.render_closed(closed, &look).into_any_element();
+            return self.render_closed(closed, &look, cx).into_any_element();
         }
         self.weigh(cx);
         let recording = self.voice.is_some();

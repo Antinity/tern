@@ -109,6 +109,9 @@ impl Live {
                 let _ = self.history.send((self.epoch.load(Ordering::SeqCst), event.clone()));
             }
             Event::Receipt(receipt) => self.on_receipt(receipt, client),
+            Event::NewsletterLiveUpdate(update) => self.on_counts(update),
+            // Followed, left, muted or renamed somewhere else.
+            Event::MexNotification(n) if n.op_name.contains("Newsletter") => self.channels_changed(),
             Event::ServerAck(ack) if ack.class.as_deref() == Some("message") => self.on_ack(ack),
 
             // ---- people -------------------------------------------------------------------
@@ -135,7 +138,7 @@ impl Live {
                     self.keep(self.store.set_avatar(&jid, None, None));
                     self.emit(Out::Chats);
                 } else {
-                    tokio::spawn(async move { app.fetch_avatar(&client, &jid, false).await });
+                    tokio::spawn(async move { app.renew_face(&client, &jid, false).await });
                 }
                 if p.jid.is_group() {
                     let actor = p.author.as_ref().map(|a| self.name(&self.canonical(a))).unwrap_or_default();
@@ -261,6 +264,9 @@ impl Live {
 
     pub(super) fn on_message(self: &Arc<Self>, inbound: &InboundMessage, live: bool, client: &Arc<Client>) {
         let info = &*inbound.info;
+        if info.source.chat.is_newsletter() {
+            return self.on_post(inbound, live);
+        }
         let id = info.id.to_string();
         let Some(from) = self.origin(&info.source, info.timestamp.as_secs(), live) else { return };
         if !from.mine && !info.push_name.is_empty() {
@@ -379,12 +385,11 @@ impl Live {
     }
 
     /// Finds the picture of a chat that just appeared, and a group's name.
-    async fn introduce(&self, chat: &str) {
-        let Ok(client) = self.client() else { return };
+    async fn introduce(self: &Arc<Self>, chat: &str) {
         if ChatKind::of(chat) == ChatKind::Group && let Err(error) = self.group(chat).await {
             log::debug!("{error}");
         }
-        self.fetch_avatar(&client, chat, false).await;
+        self.want_face(chat.to_owned());
     }
 
     fn is_waiting(&self, chat: &str, id: &str) -> bool {

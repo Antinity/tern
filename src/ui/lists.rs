@@ -1,10 +1,12 @@
-//! The panes that share the chat list's place: status updates, calls, starred messages.
+//! The panes that share the chat list's place: updates, calls, starred messages.
 
 mod calls;
+mod channels;
 mod starred;
 mod status;
 
 pub use calls::CallsPane;
+pub use channels::{ask_unfollow, bar_buttons, channel_menu, copy_link, followers, mute as mute_channel, seal};
 pub use starred::StarredPane;
 pub use status::StatusPane;
 

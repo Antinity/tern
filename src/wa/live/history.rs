@@ -91,6 +91,7 @@ pub async fn importer(app: Arc<Live>, mut queue: UnboundedReceiver<(u64, Arc<Eve
             Err(_) => log::error!("reading a part of the history failed"),
         }
         app.emit(Out::Chats);
+        app.more_faces();
         if first && done && std::mem::take(&mut syncing) {
             app.emit(Out::Syncing(None));
         }

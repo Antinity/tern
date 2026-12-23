@@ -6,7 +6,7 @@
 //! size 1180 780          resize the window          zoom 1.6     draw everything larger, for a close look
 //! mode light|dark        style <name>      set <json of Settings fields>
 //! icon <picture file>    makes it the icon of the app, as if it had been chosen
-//! open <chat name>       pane chats|status|calls|starred   settings <section>
+//! open <chat name>       pane chats|status|calls|starred   settings <section>   (a channel is opened like a chat)
 //! dialog poll|contact|location|schedule|remind|mute|folders|chat-folders|status|forward|look|export|stats   opens it for the open chat
 //! dialog info|media|starred|message|viewer   opens that for the open chat
 //! key ctrl-k             type some text           tap enter    lets go of the key too, for a button that has the keyboard
@@ -19,8 +19,8 @@
 //!
 //! Commands for the pointer can end in `ctrl` or `shift`, which are then held: `click 300 200 shift`.
 //!
-//! `call` in front of a command for the pointer, the keys or a picture means the window of the call:
-//! `callshot name`, `callclick x y`, `callkey escape`.
+//! `call` in front of a command for the pointer, the keys or a picture means the window of the call, or that of a
+//! chat when there is one: `callshot name`, `callclick x y`, `callkey escape`.
 //!
 //! Coordinates are window pixels at scale 1, as seen in the saved picture.
 
@@ -94,8 +94,8 @@ fn press(window: &mut Window, cx: &mut gpui::App, p: Point<Pixels>, button: Mous
 fn pull(window: &mut Window, cx: &mut gpui::App, p: Point<Pixels>, modifiers: Modifiers) {
     window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: p, pressed_button: Some(MouseButton::Left), modifiers }), cx);
 }
-fn release(window: &mut Window, cx: &mut gpui::App, p: Point<Pixels>, button: MouseButton, modifiers: Modifiers) {
-    window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position: p, modifiers, click_count: 1 }), cx);
+fn release(window: &mut Window, cx: &mut gpui::App, p: Point<Pixels>, button: MouseButton, click_count: usize, modifiers: Modifiers) {
+    window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position: p, modifiers, click_count }), cx);
 }
 
 async fn run(main: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncApp) -> anyhow::Result<()> {
@@ -159,7 +159,8 @@ async fn run(main: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncApp)
                 let jid = cx.update(|cx| {
                     let hub = cx.hub();
                     let h = hub.read(cx);
-                    h.chats.iter().find(|c| c.name.to_lowercase().contains(&rest.to_lowercase())).map(|c| c.jid.clone())
+                    let mut all = h.chats.iter().chain(h.channels.iter().map(|c| &c.chat));
+                    all.find(|c| c.name.to_lowercase().contains(&rest.to_lowercase())).map(|c| c.jid.clone())
                 });
                 let jid = jid.ok_or_else(|| anyhow::anyhow!("no chat called {rest}"))?;
                 window.update(cx, |_, w, cx| nav::open_chat(jid, w, cx))?;
@@ -257,7 +258,7 @@ async fn run(main: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncApp)
                 let times = if command == "dclick" { 2 } else { 1 };
                 window.update(cx, |_, w, cx| press(w, cx, p, button, times, modifiers))?;
                 frames(main, 32, cx).await?;
-                window.update(cx, |_, w, cx| release(w, cx, p, button, modifiers))?;
+                window.update(cx, |_, w, cx| release(w, cx, p, button, times, modifiers))?;
             }
             "drag" | "hold" => {
                 let v = at(&words)?;
@@ -270,7 +271,7 @@ async fn run(main: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncApp)
                     frames(main, 16, cx).await?;
                 }
                 if command == "drag" {
-                    window.update(cx, |_, w, cx| release(w, cx, b, MouseButton::Left, modifiers))?;
+                    window.update(cx, |_, w, cx| release(w, cx, b, MouseButton::Left, 1, modifiers))?;
                 }
             }
             "pull" | "drop" => {
@@ -278,7 +279,7 @@ async fn run(main: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncApp)
                 let p = point(px(v[0]), px(v[1]));
                 window.update(cx, |_, w, cx| pull(w, cx, p, modifiers))?;
                 if command == "drop" {
-                    window.update(cx, |_, w, cx| release(w, cx, p, MouseButton::Left, modifiers))?;
+                    window.update(cx, |_, w, cx| release(w, cx, p, MouseButton::Left, 1, modifiers))?;
                 }
             }
             "files" => {
