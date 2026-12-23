@@ -601,7 +601,9 @@ impl RenderOnce for Segmented {
         div()
             .id(self.id.clone())
             .relative()
-            .flex()
+            // Columns, because equal shares of the sum of all labels would be too narrow for the longest.
+            .grid()
+            .grid_cols(n as u16)
             .flex_none()
             .h(px(30.))
             .p(px(2.))
@@ -627,7 +629,6 @@ impl RenderOnce for Segmented {
                 div()
                     .id(("segment", i))
                     .relative()
-                    .flex_1()
                     .min_w(px(56.))
                     .h_full()
                     .px(px(10.))

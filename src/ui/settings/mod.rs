@@ -29,7 +29,7 @@ use crate::ui::nav::{self, Menu};
 use crate::ui::shell::{RAIL, WIDE_RAIL, bottom_bar, captions_width, lights_width};
 use crate::wa::Command;
 
-pub use studio::{HIGH, accents, documents, file_name, mini_bubble, pick_picture, swatch, wallpaper_tile};
+pub use studio::{HIGH, accents, documents, file_name, mini_bubble, pick_picture, settled, swatch, wallpaper_tile};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {

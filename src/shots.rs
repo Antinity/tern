@@ -6,7 +6,7 @@
 //! size 1180 780          resize the window          zoom 1.6     draw everything larger, for a close look
 //! mode light|dark        style <name>      set <json of Settings fields>
 //! open <chat name>       pane chats|status|calls|starred   settings <section>
-//! dialog poll|contact|location|schedule|remind|mute|folders|chat-folders|status|forward   opens it for the open chat
+//! dialog poll|contact|location|schedule|remind|mute|folders|chat-folders|status|forward|look|export|stats   opens it for the open chat
 //! dialog info|media|starred|message|viewer   opens that for the open chat
 //! key ctrl-k             type some text
 //! click x y              rclick x y        move x y         drag x1 y1 x2 y2    scroll x y dy
@@ -163,6 +163,9 @@ async fn run(window: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncAp
                     "folders" => dialogs::folders(None, w, cx),
                     "chat-folders" => dialogs::folders(Some(chat), w, cx),
                     "status" => dialogs::new_status(w, cx),
+                    "look" => crate::ui::extras::chat_look(chat, w, cx),
+                    "export" => crate::ui::extras::export(chat, w, cx),
+                    "stats" => crate::ui::extras::stats(chat, w, cx),
                     "forward" => dialogs::forward(chat, vec![last], w, cx),
                     "info" => nav::info(Page::Chat(chat), w, cx),
                     "media" => nav::info(Page::Media(chat), w, cx),

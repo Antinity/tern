@@ -318,8 +318,10 @@ impl Render for Onboarding {
             _ => (None, None),
         };
         let view = window.viewport_size();
-        let stacked = view.width < px(720.);
-        let side = ((f32::from(view.height) - BAR - 120.).min(264.)).max(180.);
+        let stacked = view.width < px(640.);
+        // Beside the steps the code leaves them enough room for a line.
+        let across = if stacked { 264. } else { f32::from(view.width) * 0.32 };
+        let side = (f32::from(view.height) - BAR - 120.).min(across).clamp(180., 264.);
         let step = |n: usize, text: AnyElement| {
             row()
                 .items_start()
@@ -372,14 +374,19 @@ impl Render for Onboarding {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .items_center()
-                .justify_center()
-                .when(stacked, |el| el.flex_col())
-                .gap(px(if stacked { 28. } else { 56. }))
-                .px(px(40.))
-                .pb(px(BAR))
-                .child(left)
-                .child(div().flex_none().child(right)),
+                .px(px(if view.width < px(800.) { 24. } else { 40. }))
+                .child(
+                    // Centred by its margins: what is higher than the window starts at the top and scrolls.
+                    div()
+                        .flex()
+                        .m_auto()
+                        .pb(px(BAR))
+                        .items_center()
+                        .when(stacked, |el| el.flex_col())
+                        .gap(px(if stacked { 28. } else if view.width < px(800.) { 32. } else { 56. }))
+                        .child(left)
+                        .child(div().flex_none().child(right)),
+                ),
         )
     }
 }
