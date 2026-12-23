@@ -48,6 +48,7 @@ async fn fixture(name: &str) -> Fixture {
         policy: RwLock::new(policy),
         client: RwLock::new(None),
         online: AtomicBool::new(false),
+        trouble: AtomicBool::new(false),
         me: RwLock::new(Me { jid: ME.into(), ..Default::default() }),
         state: Mutex::default(),
         prepare: Default::default(),
@@ -59,7 +60,7 @@ async fn fixture(name: &str) -> Fixture {
 }
 
 impl Fixture {
-    fn receive(&self, chat: &str, sender: &str, alt: Option<&str>, id: &str, ts: i64, message: wa::Message) {
+    fn inbound(&self, chat: &str, sender: &str, alt: Option<&str>, id: &str, ts: i64, message: wa::Message) -> InboundMessage {
         let source = MessageSource {
             chat: chat.parse().unwrap(),
             sender: sender.parse().unwrap(),
@@ -75,7 +76,11 @@ impl Fixture {
             timestamp: whatsapp_rust::wacore::time::from_secs(ts).unwrap(),
             ..Default::default()
         };
-        let inbound = InboundMessage::builder().message(Arc::new(message)).info(Arc::new(info)).build();
+        InboundMessage::builder().message(Arc::new(message)).info(Arc::new(info)).build()
+    }
+
+    fn receive(&self, chat: &str, sender: &str, alt: Option<&str>, id: &str, ts: i64, message: wa::Message) {
+        let inbound = self.inbound(chat, sender, alt, id, ts, message);
         let batch = MessageBatch::builder().messages(vec![inbound].into()).origin(BatchOrigin::Live).hook_committed(false).build();
         self.app.on_event(Arc::new(Event::Messages(batch)), self.client.clone());
     }
@@ -120,6 +125,38 @@ fn jids_lose_devices_and_reject_nonsense() {
     assert!(parse_jid("12-34@g.us").unwrap().is_group());
     assert!(parse_jid("").is_err());
     assert!(parse_jid("@lid").is_err());
+}
+
+#[tokio::test]
+async fn messages_are_acknowledged_only_once_they_are_stored() {
+    let f = fixture("commit").await;
+    // The library takes the hook with this kind of session.
+    let (to, _from) = unbounded_channel();
+    f.app.build(1, to).await.unwrap();
+
+    let offer = |id: &str| {
+        let (done, stored) = oneshot::channel();
+        let batch = vec![f.inbound(MAYA, MAYA, None, id, 100, wa::Message::text("hi"))];
+        f.app.take_in((7, Inbound::Messages(batch, done), f.client.clone()), 8);
+        stored
+    };
+    // Also from a connection that has been replaced since.
+    assert!(offer("A").await.is_ok());
+    assert_eq!(f.message(MAYA, "A").text, "hi");
+    let broken = archive_of(&f);
+    broken.execute_batch("ALTER TABLE messages RENAME TO gone").unwrap();
+    assert!(offer("B").await.is_err(), "the server must keep what could not be stored");
+    broken.execute_batch("ALTER TABLE gone RENAME TO messages").unwrap();
+    assert!(offer("B").await.is_ok());
+    // After logging out nothing of the old account is stored any more.
+    f.app.forget_everything().await;
+    assert!(offer("C").await.is_err());
+    assert!(f.app.store.message(MAYA, "C").unwrap().is_none());
+}
+
+/// A second way into the archive, to break it.
+fn archive_of(f: &Fixture) -> rusqlite::Connection {
+    rusqlite::Connection::open(f.app.paths.archive()).unwrap()
 }
 
 #[tokio::test]

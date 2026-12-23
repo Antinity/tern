@@ -93,7 +93,8 @@ impl Live {
             }
 
             // ---- messages -----------------------------------------------------------------
-            Event::Messages(batch) => {
+            // The others were stored before they were acknowledged, by `commit`.
+            Event::Messages(batch) if !batch.hook_committed => {
                 let live = matches!(batch.origin, BatchOrigin::Live);
                 for message in batch.messages.iter() {
                     self.on_message(message, live, &client);

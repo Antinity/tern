@@ -186,6 +186,11 @@ impl Store {
         self.batch(work)
     }
 
+    /// Moves everything from the side file into the archive and empties it.
+    pub fn checkpoint(&self) -> Result<()> {
+        Ok(self.db.lock().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?)
+    }
+
     // ---- chats ----------------------------------------------------------------------------
 
     pub fn chats(&self, me: &str) -> Result<Vec<Chat>> {
