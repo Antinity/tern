@@ -1,14 +1,16 @@
 //! Setting, changing and removing the passcode.
 
 use gpui::{
-    App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement, Render, Styled,
-    Subscription, Window, div, prelude::FluentBuilder, px,
+    App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement, Render, SharedString,
+    Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 
+use crate::model::now;
 use crate::settings::{ActiveSettings, change, check_code, hash_code};
 use crate::theme::ActiveLook;
 use crate::ui::kit::*;
+use crate::ui::lock;
 use crate::ui::nav::{self, Toast};
 
 pub const SHORTEST: usize = 4;
@@ -26,7 +28,7 @@ pub struct PasscodeDialog {
     new: Entity<InputState>,
     again: Entity<InputState>,
     busy: bool,
-    problem: Option<&'static str>,
+    problem: Option<SharedString>,
     _subs: Vec<Subscription>,
 }
 
@@ -76,8 +78,15 @@ impl PasscodeDialog {
         }
         let read = |f: &Entity<InputState>| f.read(cx).value().to_string();
         let (task, current, new, again) = (self.task, read(&self.current), read(&self.new), read(&self.again));
-        if task != Task::Remove && let Some(p) = problem(&new, &again) {
-            self.problem = Some(p);
+        // Wrong codes count here as they do on the lock screen, or this would be the place to guess.
+        let wait = lock::tries(cx).1 - now();
+        let wrong = match () {
+            _ if task != Task::Set && wait > 0 => Some(lock::waiting(wait).into()),
+            _ if task != Task::Remove => problem(&new, &again).map(SharedString::from),
+            _ => None,
+        };
+        if wrong.is_some() {
+            self.problem = wrong;
             cx.notify();
             return;
         }
@@ -87,16 +96,17 @@ impl PasscodeDialog {
         // Hashing is slow on purpose, so it happens away from the interface.
         let work = cx.background_spawn(async move {
             if task != Task::Set && !stored.is_none_or(|s| check_code(&current, &s)) {
-                return Err("That is not the current passcode.");
+                return None;
             }
-            Ok((task != Task::Remove).then(|| hash_code(&new)))
+            Some((task != Task::Remove).then(|| hash_code(&new)))
         });
         cx.spawn_in(window, async move |this, cx| {
             let done = work.await;
             this.update_in(cx, |this, window, cx| {
                 this.busy = false;
+                let wait = if task == Task::Set { 0 } else { lock::tried(done.is_some(), cx).1 - now() };
                 match done {
-                    Ok(code) => {
+                    Some(code) => {
                         let said = match task {
                             Task::Set => "Passcode set. Ctrl+Shift+L locks Tern.",
                             Task::Change => "Passcode changed",
@@ -106,7 +116,8 @@ impl PasscodeDialog {
                         nav::toast(Toast::new(said).icon("lock-key"), window, cx);
                         cx.emit(DismissEvent)
                     }
-                    Err(p) => this.problem = Some(p),
+                    None if wait > 0 => this.problem = Some(lock::waiting(wait).into()),
+                    None => this.problem = Some("That is not the current passcode.".into()),
                 }
                 cx.notify()
             })
@@ -129,7 +140,7 @@ impl Render for PasscodeDialog {
             .when(!about.is_empty(), |d| d.child(div().text_color(t.text2).line_height(px(19.)).child(about)))
             .when(self.task != Task::Set, |d| d.child(field(&self.current, Some("lock-key"), cx)))
             .when(self.task != Task::Remove, |d| d.child(field(&self.new, Some("lock-key"), cx)).child(field(&self.again, Some("lock-key"), cx)))
-            .when_some(self.problem, |d, p| d.child(hint(p, cx).text_color(t.danger)))
+            .when_some(self.problem.clone(), |d, p| d.child(hint(p, cx).text_color(t.danger)))
             .action(button("cancel", "Cancel").on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))))
             .action(if self.task == Task::Remove { submit.danger() } else { submit.primary() })
     }
