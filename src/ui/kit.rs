@@ -82,16 +82,12 @@ pub fn title(text: impl Into<SharedString>, cx: &App) -> Div {
 }
 /// A line of quiet, explanatory text.
 pub fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
-    div().text_size(px(12.)).line_height(px(17.)).text_color(cx.look().t.text2).child(text.into())
+    div().text_size(px(12.)).line_height(px(17.)).text_color(cx.look().t.text2).child(words(text))
 }
 /// The small heading over a group of rows.
 pub fn heading(text: impl Into<SharedString>, cx: &App) -> Div {
     div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(cx.look().t.text2).child(text.into())
 }
-
-/// The colour emoji font built into Tern. It always draws Twemoji; text goes through [`words`] and a
-/// single emoji through [`emoji`], which follow the chosen set.
-pub const EMOJI: &str = crate::emoji::TWEMOJI;
 
 /// Where the emoji of `text` are, one range for every emoji.
 pub fn each_emoji(text: &str) -> Vec<Range<usize>> {
@@ -562,7 +558,7 @@ impl RenderOnce for Button {
             .font_weight(FontWeight::MEDIUM)
             .text_color(ink)
             .whitespace_nowrap()
-                .role(Role::Button)
+            .role(Role::Button)
             .aria_label(self.label.clone())
             .child(track)
             .when(self.busy, |el| el.child(spinner(14., ink, cx)))
@@ -572,7 +568,7 @@ impl RenderOnce for Button {
             .when(live, |el| {
                 el.tab_index(0)
                     .cursor_pointer()
-                    .focus_visible(move |s| s.border_color(ring))
+                    .focus_visible(move |s| s.shadow(vec![halo(ring)]))
                     .hover(move |s| s.bg(hover))
                     .active(move |s| s.bg(press))
                     .on_click(move |e, window, cx| {
@@ -586,6 +582,12 @@ impl RenderOnce for Button {
                     })
             })
     }
+}
+
+/// Shows where the keyboard is around something that is filled with the accent itself, where a border
+/// in that colour would not be seen.
+fn halo(ring: Hsla) -> gpui::BoxShadow {
+    gpui::BoxShadow { color: ring.opacity(0.45), offset: gpui::point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(3.), inset: false }
 }
 
 /// A turning arc; it stands still when motion is reduced.
@@ -644,7 +646,7 @@ impl RenderOnce for Switch {
             .bg(if on { t.accent } else { t.text.opacity(0.2) })
             .cursor_pointer()
             .tab_index(0)
-            .focus_visible(move |s| s.border_color(t.accent))
+            .focus_visible(move |s| s.shadow(vec![halo(t.accent)]))
             .role(Role::Switch)
             .aria_label(self.label)
             .aria_toggled(if on { Toggled::True } else { Toggled::False })
@@ -688,7 +690,9 @@ impl RenderOnce for Segmented {
         div()
             .id(self.id.clone())
             .relative()
-            .flex()
+            // Columns, because equal shares of the sum of all labels would be too narrow for the longest.
+            .grid()
+            .grid_cols(n as u16)
             .flex_none()
             .h(px(STRIP))
             .p(px(2.))
@@ -714,7 +718,6 @@ impl RenderOnce for Segmented {
                 div()
                     .id(("segment", i))
                     .relative()
-                    .flex_1()
                     .min_w(px(56.))
                     .h_full()
                     .px(px(10.))
@@ -1180,6 +1183,10 @@ pub fn setting(label: impl Into<SharedString>, about: impl Into<SharedString>, c
         .child(control)
 }
 
+/// Below the body of a dialog. A long list takes it back with a margin, so that its rows are cut off by the
+/// end of the dialog and not by nothing.
+pub const BODY_END: f32 = 16.;
+
 /// The frame of a dialog: title, scrolling body, actions at the end.
 pub fn dialog(title_text: impl Into<SharedString>, width: f32, cx: &App) -> Dialog {
     let _ = cx;
@@ -1236,7 +1243,7 @@ impl RenderOnce for Dialog {
                     .min_h_0()
                     .overflow_y_scroll()
                     .px(px(20.))
-                    .pb(px(16.))
+                    .pb(px(BODY_END))
                     .gap(px(12.))
                     .children(self.body),
             )

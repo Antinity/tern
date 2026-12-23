@@ -540,8 +540,15 @@ impl SettingsPane {
         let stops = STOPS.iter().enumerate().map(|(i, (name, speed))| {
             let on = (m.speed - speed).abs() < 0.005;
             let speed = *speed;
-            // Centred below its place on the track, which starts and ends 9 px inside the slider.
-            div().absolute().top_0().left(gpui::relative(i as f32 / 4.)).ml(px(-32.)).w(px(64.)).flex().justify_center().child(
+            // Below its place on the track; the first and the last end where the track does.
+            let last = STOPS.len() - 1;
+            let place = div().absolute().top_0().w(px(64.)).flex();
+            let place = match i {
+                0 => place.left(px(-6.)),
+                _ if i == last => place.right(px(-6.)).justify_end(),
+                _ => place.left(gpui::relative(i as f32 / last as f32)).ml(px(-32.)).justify_center(),
+            };
+            place.child(
                 div()
                     .id(("stop", i))
                     .px(px(5.))
@@ -572,13 +579,12 @@ impl SettingsPane {
                     .child(div().flex_none().text_size(px(20.)).line_height(px(26.)).font_weight(FontWeight::SEMIBOLD).font_features(steady()).child(format!("{:.2}×", m.speed))),
             )
             .child(
-                // The outermost names reach past the track; this keeps them on the edges of the content.
+                // The track is 9 inside the slider; it, not the slider, is on the edges of the content.
                 col()
                     .pt(px(16.))
-                    .px(px(14.))
                     .gap(px(4.))
-                    .child(slider("motion-speed", "Speed of motion", share, 0.0..1., 0.025, |v, _, cx| edit(cx, |a| a.motion.speed = speed_at(v))))
-                    .child(div().mx(px(9.)).relative().h(px(18.)).children(stops)),
+                    .child(div().mx(px(-9.)).child(slider("motion-speed", "Speed of motion", share, 0.0..1., 0.025, |v, _, cx| edit(cx, |a| a.motion.speed = speed_at(v)))))
+                    .child(div().relative().h(px(18.)).children(stops)),
             )
             .child(div().flex_1().min_h(px(12.)))
             .child(row().child(

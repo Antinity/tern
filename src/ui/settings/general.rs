@@ -120,10 +120,10 @@ impl SettingsPane {
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .text_ellipsis()
-                                    .child(if name.is_empty() { "No name yet".to_owned() } else { private(&name, cx) }),
+                                    .child(if name.is_empty() { words("No name yet") } else { shown(&name, cx) }),
                             )
                             .child(div().text_color(t.text2).child(phone.clone()))
-                            .child(row().mt(px(2.)).gap(px(6.)).child(div().flex_none().size(px(7.)).rounded(px(3.5)).bg(color)).child(hint(state, cx))),
+                            .child(row().mt(px(2.)).gap(px(6.)).child(div().flex_none().size(px(7.)).rounded(px(3.5)).bg(color)).child(grow().child(hint(state, cx)))),
                     )
                     .child(button("photo", if has_photo { "Change photo…" } else { "Add photo…" }).icon("camera").disabled(!online).on_click(|_, window, cx| {
                         let send = |path: String, window: &mut Window, cx: &mut App| {
@@ -529,18 +529,18 @@ impl SettingsPane {
                     .child(
                         row()
                             .id(("credit", i))
-                            .min_h(px(44.))
-                            .px(px(14.))
+                            .min_h(px(46.))
+                            .px(px(13.))
                             .py(px(8.))
                             .gap(px(12.))
+                            .border_1()
+                            .border_color(gpui::transparent_black())
                             .child(grow().child(*name).child(hint(*what, cx)))
                             .child(div().flex_none().text_size(px(12.)).text_color(t.text3).child(*licence))
                             .when(text.is_some(), |el| {
                                 el.cursor_pointer()
                                     .tab_index(0)
                                     .rounded(px(11.))
-                                    .border_1()
-                                    .border_color(gpui::transparent_black())
                                     .focus_visible(move |s| s.border_color(t.accent))
                                     .hover(move |s| s.bg(t.hover))
                                     .role(gpui::Role::Button)
@@ -551,7 +551,7 @@ impl SettingsPane {
                                         cx.notify()
                                     }))
                             })
-                            .when(text.is_none(), |el| el.pr(px(40.))),
+                            .when(text.is_none(), |el| el.pr(px(13. + 14. + 12.))),
                     )
                     .when_some(text.filter(|_| open), |el, text| {
                         el.child(

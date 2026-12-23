@@ -345,7 +345,7 @@ impl Render for CallsPane {
             .on_click(|_, window, cx| dialogs::new_chat(window, cx));
         col()
             .size_full()
-            .child(header("Calls", new, window, cx))
+            .child(header("Calls", new, cx))
             .child(
                 row()
                     .flex_none()

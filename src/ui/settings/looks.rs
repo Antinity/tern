@@ -245,7 +245,8 @@ mod tests {
         let mut a = Style::Telegram.appearance();
         assert_eq!(origin(&a, |a| a.time), Some(Style::Telegram), "a shared choice is credited to the style in use");
         a.bubble = BubbleShape::Curl;
-        assert_eq!(origin(&a, |a| a.bubble), Some(Style::IMessage));
+        // Two styles have this tail, and the first of them is named.
+        assert_eq!(origin(&a, |a| a.bubble), Some(Style::WhatsAppIos));
         a.radius = 3.;
         assert_eq!(origin(&a, |a| a.radius), None);
         assert_eq!(active_style(&a), None);

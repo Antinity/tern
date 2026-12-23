@@ -203,7 +203,7 @@ fn window_options(s: &Settings, hidden: bool, scripted: bool, cx: &App) -> Windo
     WindowOptions {
         window_bounds: Some(if s.maximized && !scripted { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) }),
         titlebar: Some(TitlebarOptions { title: Some("Tern".into()), appears_transparent: true, traffic_light_position: None }),
-        window_min_size: Some(size(px(420.), px(420.))),
+        window_min_size: Some(size(px(480.), px(440.))),
         focus: !hidden && !scripted,
         show: !hidden && !scripted,
         app_id: Some("app.tern.desktop".into()),
@@ -276,10 +276,7 @@ mod tray {
             .spawn(cx, async move |cx| {
                 while let Ok(ask) = rx.recv().await {
                     let done = cx.update(|window, cx| match ask {
-                        Ask::Show => {
-                            platform::show_window(window);
-                            window.activate_window();
-                        }
+                        Ask::Show => ui::shell::bring_back(window, cx),
                         Ask::Quit => cx.quit(),
                     });
                     if done.is_err() {
@@ -322,8 +319,7 @@ mod tray {
             }
             handle
                 .update(cx, |_, window, cx| {
-                    platform::show_window(window);
-                    window.activate_window();
+                    ui::shell::bring_back(window, cx);
                     nav::open_message(chat, id, window, cx);
                 })
                 .ok();

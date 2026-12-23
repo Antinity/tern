@@ -41,16 +41,16 @@ fn hwnd(window: &Window) -> Option<HWND> {
     }
 }
 
-/// Hides the window; the tray icon brings it back. False when that is not possible.
-pub fn hide_window(window: &Window) -> bool {
-    let Some(h) = hwnd(window) else { return false };
-    // SAFETY: the handle belongs to a window of this thread.
-    let _ = unsafe { ShowWindow(h, SW_HIDE) };
-    true
+/// Hides the window with this [`handle`]; the tray icon brings it back. Windows calls into the window
+/// while it does so, and the app must not be in the middle of an update then.
+pub fn hide(handle: isize) {
+    // SAFETY: a window that is gone by now is refused by Windows.
+    let _ = unsafe { ShowWindow(HWND(handle as *mut _), SW_HIDE) };
 }
 
-pub fn show_window(window: &Window) {
-    let Some(h) = hwnd(window) else { return };
+/// Shows it again, in front of the others. The same goes for this.
+pub fn show(handle: isize) {
+    let h = HWND(handle as *mut _);
     // SAFETY: as above.
     unsafe {
         let _ = ShowWindow(h, if IsIconic(h).as_bool() { SW_RESTORE } else { SW_SHOW });

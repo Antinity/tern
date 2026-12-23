@@ -336,7 +336,7 @@ impl Info {
             .pt(px(12.))
             .child(
                 line("media", "image", "Media, links and docs", count, false, cx)
-                    .child(icon("caret-right", 13., cx.look().t.text3))
+                    .child(chevron(cx))
                     .on_click(cx.listener(move |this, _, window, cx| this.go(page.clone(), window, cx))),
             )
             .when(!self.strip.is_empty(), |el| {
@@ -356,7 +356,7 @@ impl Info {
         let hub = cx.hub();
         let now = now();
         let me = |s: &str| s.to_owned();
-        let more = || icon("caret-right", 13., t.text3);
+        let more = || chevron(cx);
         let muted = match chat.muted_until {
             i64::MAX => "Always".to_owned(),
             u if u > now => format!("Until {}", fmt::ahead(u, now, cx.settings().clock_24h).replacen("today at ", "", 1)),
@@ -479,7 +479,7 @@ impl Info {
             .child(div().h(px(4.)))
             .children(list.iter().take(FEW).enumerate().map(|(i, m)| self.member(i, m, g, cx)))
             .when(n > FEW, |el| {
-                el.child(line("all-members", "users", format!("Show all {n} members"), "", false, cx).child(icon("caret-right", 13., cx.look().t.text3)).on_click(cx.listener(|this, _, window, cx| this.show_members(window, cx))))
+                el.child(line("all-members", "users", format!("Show all {n} members"), "", false, cx).child(chevron(cx)).on_click(cx.listener(|this, _, window, cx| this.show_members(window, cx))))
             })
             .when(admin, |el| {
                 el.child(gap(cx))
@@ -641,6 +641,11 @@ impl Info {
     }
 }
 
+/// Leads further. The drawing ends 3 px before its box does; it is the drawing that is on the gutter.
+fn chevron(cx: &App) -> gpui::Svg {
+    icon("caret-right", 13., cx.look().t.text3).mr(px(-3.))
+}
+
 /// Holds a small icon button at the end of a line, so that its glyph and not the button is on the gutter.
 fn on_gutter(button: f32, glyph: f32) -> gpui::Div {
     div().flex_none().mr(px((glyph - button) / 2.))
@@ -675,7 +680,7 @@ fn member_menu(group: &str, m: &Member, admin: bool) -> Menu {
                 .when(!m.admin, |menu| {
                     menu.item("crown", "Make admin", move |window, cx| {
                         let promote = promote.clone();
-                        nav::confirm(format!("Make {n1} an admin?"), "Admins can change the group and add or remove people.", "Make admin", move |_, cx| promote(cx), window, cx)
+                        nav::propose(format!("Make {n1} an admin?"), "Admins can change the group and add or remove people.", "Make admin", move |_, cx| promote(cx), window, cx)
                     })
                 })
                 .when(m.admin, |menu| menu.item("crown", "Dismiss as admin", move |_, cx| demote(cx)))

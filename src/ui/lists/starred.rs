@@ -189,7 +189,7 @@ impl StarredPane {
                             .text_color(t.text2)
                             .line_height(px(18.))
                             .when_some(who, |el, who| {
-                                el.child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(t.text3).child(line(who)))
+                                el.child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(t.text3).child(line(words(who))))
                             })
                             .child(
                                 div()
@@ -217,7 +217,7 @@ impl Render for StarredPane {
             list(self.state.clone(), cx.processor(|this, i: usize, _, cx| this.card(i, cx))).flex_1().min_h_0().w_full().into_any_element()
         };
         let searching = !self.query.is_empty();
-        col().size_full().child(header("Starred", div(), window, cx)).when(!self.all.is_empty(), |el| {
+        col().size_full().child(header("Starred", div(), cx)).when(!self.all.is_empty(), |el| {
             el.child(
                 div()
                     .flex_none()

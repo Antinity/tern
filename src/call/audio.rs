@@ -90,9 +90,9 @@ impl Line {
         let (play, played) = async_channel::bounded(16);
         let (tell, told) = mpsc::channel();
         let (open, wanted, ready) = (line.open.clone(), preferences.clone(), tell.clone());
-        std::thread::Builder::new().name("call-speaker".into()).spawn(move || speaker(&wanted, &open, &played, ready))?;
+        std::thread::Builder::new().name("call-speaker".into()).spawn(move || speaker(wanted, &open, &played, ready))?;
         let (open, wanted, muted) = (line.open.clone(), preferences.clone(), line.muted.clone());
-        std::thread::Builder::new().name("call-microphone".into()).spawn(move || microphone(&wanted, &open, &muted, &said, tell))?;
+        std::thread::Builder::new().name("call-microphone".into()).spawn(move || microphone(wanted, &open, &muted, &said, tell))?;
         for _ in 0..2 {
             // Dropping the line on the way out closes whichever did open.
             told.recv().context("the sound devices did not start")??;
@@ -204,7 +204,7 @@ where
 }
 
 fn microphone(
-    wanted: &Preferences,
+    mut wanted: Preferences,
     open: &AtomicBool,
     muted: &AtomicBool,
     said: &Sender<Vec<i16>>,
@@ -212,13 +212,16 @@ fn microphone(
 ) {
     let mut ready = Some(ready);
     let mut chopper = Chopper::default();
-    // The canceller is tried once per call: where it does not work it never will.
+    // The canceller is tried once for each pair of devices: where it does not work it never will.
     let mut cancel = true;
     let mut heard = vec![];
     while open.load(Ordering::Relaxed) {
-        let clean = if cancel { Microphone::clean(wanted).inspect_err(|e| log::info!("no echo cancelling: {e:#}")).ok() } else { None };
+        if !wanted.has_same_sound() {
+            (wanted, cancel) = (super::preferences(), true);
+        }
+        let clean = if cancel { Microphone::clean(&wanted).inspect_err(|e| log::info!("no echo cancelling: {e:#}")).ok() } else { None };
         cancel &= clean.is_some();
-        let mut source = match clean.map_or_else(|| Microphone::plain(wanted), Ok) {
+        let mut source = match clean.map_or_else(|| Microphone::plain(&wanted), Ok) {
             Ok(source) => source,
             Err(error) => {
                 if let Some(ready) = ready.take() {
@@ -236,7 +239,7 @@ fn microphone(
             let _ = ready.send(Ok(()));
         }
         let mut alive = Instant::now();
-        while open.load(Ordering::Relaxed) {
+        while open.load(Ordering::Relaxed) && wanted.has_same_sound() {
             heard.clear();
             if let Err(error) = source.read(&mut heard) {
                 log::warn!("the microphone stopped: {error:#}");
@@ -277,10 +280,13 @@ impl Playout {
     }
 }
 
-fn speaker(wanted: &Preferences, open: &AtomicBool, frames: &Receiver<Vec<i16>>, ready: mpsc::Sender<Result<()>>) {
+fn speaker(mut wanted: Preferences, open: &AtomicBool, frames: &Receiver<Vec<i16>>, ready: mpsc::Sender<Result<()>>) {
     let mut ready = Some(ready);
     let playout = Arc::new(Mutex::new(Playout { frames: frames.clone(), jitter: Jitter::new(CUSHION) }));
     while open.load(Ordering::Relaxed) {
+        if !wanted.has_same_sound() {
+            wanted = super::preferences();
+        }
         let broken = Arc::new(AtomicBool::new(false));
         let shared = playout.clone();
         let stream = open_speaker(wanted.speaker.as_deref(), RATE, broken.clone(), move |out| shared.lock().piece(out));
@@ -291,7 +297,7 @@ fn speaker(wanted: &Preferences, open: &AtomicBool, frames: &Receiver<Vec<i16>>,
                 if let Some(ready) = ready {
                     let _ = ready.send(Ok(()));
                 }
-                while open.load(Ordering::Relaxed) && !broken.load(Ordering::Relaxed) {
+                while open.load(Ordering::Relaxed) && !broken.load(Ordering::Relaxed) && wanted.has_same_sound() {
                     std::thread::sleep(Duration::from_millis(50));
                 }
             }
@@ -422,7 +428,7 @@ mod tests {
         let (play, played) = async_channel::unbounded();
         let (open, (tell, told)) = (Arc::new(AtomicBool::new(true)), mpsc::channel());
         let (goes_on, frames) = (open.clone(), played.clone());
-        let thread = std::thread::spawn(move || speaker(&Preferences::default(), &goes_on, &frames, tell));
+        let thread = std::thread::spawn(move || speaker(Preferences::default(), &goes_on, &frames, tell));
         told.recv().unwrap().unwrap();
         let playout = Arc::new(Mutex::new(0usize));
         let (count, broken) = (playout.clone(), Arc::new(AtomicBool::new(false)));
@@ -441,6 +447,15 @@ mod tests {
         println!("{rate} samples a second, {} frames left", played.len());
         assert!((rate - RATE as f32).abs() < 800. && played.is_empty() && !broken.load(Ordering::Relaxed));
         drop(stream);
+        // Another device is chosen, and it is not there: the usual one goes on.
+        crate::call::prefer(Preferences { speaker: Some("Nothing".into()), ..Default::default() });
+        std::thread::sleep(Duration::from_millis(400));
+        for _ in 0..5 {
+            play.try_send(vec![0; FRAME]).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(played.is_empty(), "the new stream takes over");
+        crate::call::prefer(Preferences::default());
         open.store(false, Ordering::Relaxed);
         thread.join().unwrap();
     }

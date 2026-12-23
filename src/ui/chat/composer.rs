@@ -120,7 +120,7 @@ impl Composer {
     pub fn new(chat: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         bind(cx);
         let hub = cx.hub();
-        let draft = hub.read(cx).chat(&chat).map(|c| c.draft.clone()).unwrap_or_default();
+        let (draft, answers) = hub.read(cx).chat(&chat).map(|c| (c.draft.clone(), c.draft_quote.clone())).unwrap_or_default();
         let is_group = ChatKind::of(&chat) == ChatKind::Group;
         if is_group && !hub.read(cx).groups.contains_key(&chat) {
             hub.read(cx).send(Command::Group(chat.clone()));
@@ -183,7 +183,30 @@ impl Composer {
             this.set_text(draft, window, cx);
             this.link_people(cx);
         }
+        this.answer(answers.as_deref(), cx);
         this
+    }
+
+    /// Something is here that a draft does not keep: files, a recording or a change to a message.
+    pub fn is_busy(&self) -> bool {
+        self.voice.is_some() || self.edit.is_some() || !self.tray.is_empty()
+    }
+
+    /// Puts back what Undo took back: the text with the people in it, and the message it answered.
+    pub fn restore(&mut self, written: Written, window: &mut Window, cx: &mut Context<Self>) {
+        // Something new may have been started since; it is not overwritten.
+        if self.is_busy() || !self.is_blank(cx) {
+            return self.insert(&written.text, window, cx);
+        }
+        let mut content = InputContent::new(written.text.clone());
+        for (range, jid) in text::relink(&written.text, &written.people) {
+            let token = InlineToken::new(jid, written.text[range.clone()].to_owned());
+            content = content.clone().with_token(range, token).unwrap_or(content);
+        }
+        self.set_text(content, window, cx);
+        self.answer(written.quote.as_deref(), cx);
+        self.focus(window, cx);
+        cx.notify();
     }
 
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -208,6 +231,20 @@ impl Composer {
     /// The next message answers this one.
     pub fn reply_to(&mut self, message: Message, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_edit(window, cx);
+        self.quote(message, cx);
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    /// [`Self::reply_to`] for a message known by its id, if it is still there.
+    fn answer(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
+        let store = cx.hub().read(cx).store.clone();
+        if let Some(message) = id.and_then(|id| store.message(&self.chat, id).ok().flatten()) {
+            self.quote(message, cx);
+        }
+    }
+
+    fn quote(&mut self, message: Message, cx: &mut Context<Self>) {
         if message.has_thumb {
             let store = cx.hub().read(cx).store.clone();
             let (chat, id) = (message.chat.clone(), message.id.clone());
@@ -228,8 +265,6 @@ impl Composer {
             .detach();
         }
         self.reply = Some(Reply { message, thumb: None });
-        self.focus(window, cx);
-        cx.notify();
     }
 
     /// Edits a message I sent instead of writing a new one.

@@ -22,6 +22,8 @@ const ROW: f32 = 40.;
 pub struct Who {
     id: String,
     at: Bounds<Pixels>,
+    /// The pointer is on the card, which is heard before it is heard to have left the reactions.
+    entered: bool,
 }
 
 /// One line per person: me first, then those who chose the same together, the most used first.
@@ -35,8 +37,9 @@ fn people(list: &[Reaction]) -> Vec<&Reaction> {
 impl Conversation {
     /// Shows who reacted to a message, when the pointer rests there or at once.
     pub(super) fn who(&mut self, id: &str, at: Bounds<Pixels>, at_once: bool, cx: &mut Context<Self>) {
-        let who = Who { id: id.to_owned(), at };
-        if at_once || self.who.as_ref().is_some_and(|w| w.id == id) {
+        let shown = self.who.as_ref().filter(|w| w.id == id);
+        let who = Who { id: id.to_owned(), at, entered: shown.is_some_and(|w| w.entered) };
+        if at_once || shown.is_some() {
             (self.who, self.who_next) = (Some(who), None);
             return cx.notify();
         }
@@ -52,8 +55,10 @@ impl Conversation {
         self.who_next = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(wait).await;
             this.update(cx, |this, cx| {
-                this.who = who;
-                cx.notify();
+                if who.is_some() || this.who.as_ref().is_some_and(|w| !w.entered) {
+                    this.who = who;
+                    cx.notify();
+                }
             })
             .ok();
         }));
@@ -76,7 +81,12 @@ impl Conversation {
             .p(px(4.))
             .role(Role::Dialog)
             .aria_label("Reactions")
-            .on_hover(cx.listener(|this, on: &bool, _, cx| if *on { this.who_next = None } else { this.unwho(cx) }))
+            .on_hover(cx.listener(|this, on: &bool, _, cx| {
+                if let Some(who) = &mut this.who {
+                    who.entered = *on;
+                }
+                if *on { this.who_next = None } else { this.unwho(cx) }
+            }))
             .child(row().h(px(28.)).px(px(8.)).child(heading(fmt::plural(n, "reaction"), cx)))
             .child(col().id("who-list").max_h(px(6. * ROW + ROW / 2.)).overflow_y_scroll().children(rows));
         let (at, view) = (who.at, window.viewport_size());
@@ -108,7 +118,7 @@ impl Conversation {
                     .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).text_color(t.text).child(words(name)))
                     .when(r.from_me, |el| el.child(div().text_size(px(11.)).line_height(px(14.)).text_color(t.text2).child("Click to remove"))),
             )
-            .child(emoji(r.emoji.clone(), 20.))
+            .child(crate::ui::kit::emoji(r.emoji.clone(), 20.))
             .when(r.from_me, |el| {
                 el.border_1()
                     .border_color(gpui::transparent_black())

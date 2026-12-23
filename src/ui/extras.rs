@@ -10,7 +10,7 @@ use super::fmt::{self, plural, thousands};
 use super::kit::*;
 use super::nav::{self, Toast};
 use super::settings::looks::parse_hex;
-use super::settings::{Cells, HIGH, accents, documents, entry, file_name, mini_bubble, pick_picture, steady, swatch, tile, tile_label, wallpaper_tile};
+use super::settings::{Cells, HIGH, accents, documents, entry, file_name, mini_bubble, pick_picture, settled, steady, swatch, tile, tile_label, wallpaper_tile};
 use crate::hub::ActiveHub;
 use crate::model::*;
 use crate::settings::ActiveSettings;
@@ -144,7 +144,7 @@ impl Render for ChatLookDialog {
         let plain = self.over == ChatLook::default();
         div().track_focus(&self.focus).child(
             dialog("Look of this chat", width, cx)
-                .child(div().relative().flex_none().h(px(210.)).w_full().rounded(px(12.)).overflow_hidden().border_1().border_color(t.line).bg(look.t.chat).child(preview))
+                .child(div().relative().flex_none().h(px(210.)).w_full().rounded(px(12.)).overflow_hidden().border_1().border_color(t.line).bg(look.t.chat).child(settled(preview)))
                 .child(hint("Only you see this. Click a choice again to go back to the app's own.", cx))
                 .child(part("Colours", cells.grid(palettes)))
                 .child(part(
@@ -441,13 +441,13 @@ impl Render for ExportDialog {
         div()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
-                if e.keystroke.key == "enter" {
+                if e.keystroke.key == "enter" && this.focus.is_focused(window) {
                     this.go(window, cx)
                 }
             }))
             .child(
                 dialog("Export chat", fitting(440., window), cx)
-                    .child(div().text_color(t.text2).line_height(px(19.)).child(format!("Saves your messages with {name} as a file. It is not protected, so keep it somewhere safe.")))
+                    .child(div().text_color(t.text2).line_height(px(19.)).child(words(format!("Saves your messages with {name} as a file. It is not protected, so keep it somewhere safe."))))
                     .child(col().gap(px(6.)).child(heading("Format", cx)).child(segmented("format", ["Web page", "Text", "JSON"], at, move |i, _, cx| a(Box::new(move |d| d.format = Format::ALL[i]), cx))).child(hint(self.format.about(), cx)))
                     .child(col().gap(px(6.)).child(heading("Messages", cx)).child(segmented("range", ["All", "Last 30 days", "This year"], range, move |i, _, cx| b(Box::new(move |d| d.range = Range::ALL[i]), cx))))
                     .child(row().gap(px(12.)).child(grow().child("Names of files").child(hint("Only the names, not the photos and videos themselves", cx))).child(switch("media", "Names of files", self.media, move |on, _, cx| c(Box::new(move |d| d.media = on), cx))))
@@ -592,7 +592,7 @@ impl Render for StatsDialog {
                                     .min_w_0()
                                     .gap(px(6.))
                                     .child(div().flex_none().size(px(9.)).rounded(px(3.)).bg(quiet))
-                                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(name))
+                                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(words(name)))
                                     .child(div().flex_none().child(format!("{}, {:.0} %", thousands(theirs as usize), (1. - mine) * 100.))),
                             ),
                     );
@@ -611,7 +611,7 @@ impl Render for StatsDialog {
                         .gap(px(6.))
                         .rounded(px(16.))
                         .bg(t.field)
-                        .child(div().text_size(px(17.)).line_height(px(22.)).font_family(EMOJI).child(e.clone()))
+                        .child(crate::ui::kit::emoji(e.clone(), 20.))
                         .child(div().text_size(px(12.)).text_color(t.text2).child(thousands(*n as usize)))
                 }));
                 frame
@@ -623,7 +623,7 @@ impl Render for StatsDialog {
                             .child(fact(thousands(s.total as usize), "messages"))
                             .child(fact(format!("{:.1}", s.total as f64 / days as f64), "a day on average"))
                             .child(fact(thousands(s.media as usize), "photos and files"))
-                            .child(fact(talk(s.voice_seconds), "of voice messages")),
+                            .child(fact(talk(s.voice_seconds), "of voice")),
                     )
                     .child(hint(format!("Since {}, {} in all", fmt::local(s.first_ts).format("%-d %B %Y"), plural(s.words as usize, "word")), cx))
                     .child(part("Who writes", split.into_any_element()))

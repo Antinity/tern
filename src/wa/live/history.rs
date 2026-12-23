@@ -247,6 +247,8 @@ impl Live {
                 }
                 Ok(())
             })?;
+            // Somebody who waits for the archive looks again only every few milliseconds.
+            std::thread::sleep(Duration::from_millis(2));
         }
         self.write_part(epoch, |tx| {
             for (jid, name) in &batch.names {

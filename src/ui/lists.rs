@@ -8,17 +8,16 @@ pub use calls::CallsPane;
 pub use starred::StarredPane;
 pub use status::StatusPane;
 
-use gpui::{App, InteractiveElement, IntoElement, ParentElement, Styled, Window, WindowControlArea, div, px};
+use gpui::{App, IntoElement, ParentElement, Styled, Window, div, px};
 
 use crate::ui::kit::*;
-use crate::ui::shell::lights_width;
-use crate::ui::sidebar::{list_end, open_now};
+use crate::ui::shell::{lights_width, list_captions_width};
 
 /// The strip at the top of a pane: its title, and what can be done there.
-fn header(name: &'static str, actions: impl IntoElement, window: &Window, cx: &App) -> impl IntoElement {
+fn header(name: &'static str, actions: impl IntoElement, cx: &App) -> impl IntoElement {
     bar()
         .pl(px(GUTTER - BEARING) + lights_width(false, cx))
-        .pr(px(EDGE) + list_end(open_now(cx).is_some(), window, cx))
+        .pr(px(EDGE) + list_captions_width(cx))
         .child(title(name, cx))
         .child(grow())
         .child(actions)

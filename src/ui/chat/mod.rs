@@ -777,6 +777,14 @@ impl Conversation {
     pub fn insert(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.composer.update(cx, |c, cx| c.insert(text, window, cx));
     }
+    /// Puts back a message that Undo kept from being sent.
+    pub fn restore(&mut self, written: Written, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer.update(cx, |c, cx| c.restore(written, window, cx));
+    }
+    /// Files, a recording or a change to a message are waiting here to be sent.
+    pub fn is_busy(&self, cx: &App) -> bool {
+        self.composer.read(cx).is_busy()
+    }
     /// Offers files for sending, with a preview.
     pub fn attach(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         self.composer.update(cx, |c, cx| c.attach(paths, window, cx));

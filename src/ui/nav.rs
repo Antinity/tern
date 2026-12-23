@@ -12,7 +12,7 @@ use gpui::{
     ManagedView, MouseButton, ParentElement, Pixels, Point, Render, Role, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Task, WeakEntity, Window, anchored, deferred, div, point, prelude::FluentBuilder, px,
 };
-use gpui_base::motion::Presence;
+use gpui_base::{FocusTrapElement, motion::Presence};
 
 use super::kit::*;
 use super::shell::Shell;
@@ -94,13 +94,28 @@ pub fn confirm(
     cx: &mut App,
 ) {
     let (title, text, verb) = (title.into(), text.into(), verb.into());
-    let view = cx.new(|cx| Confirm { title, text, verb, then: Rc::new(then), focus: cx.focus_handle() });
+    let view = cx.new(|cx| Confirm { title, text, verb, bad: true, then: Rc::new(then), focus: cx.focus_handle() });
+    dialog(view, window, cx);
+}
+
+/// Asks before something other people notice but nobody loses anything by.
+pub fn propose(
+    title: impl Into<SharedString>,
+    text: impl Into<SharedString>,
+    verb: impl Into<SharedString>,
+    then: impl Fn(&mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (title, text, verb) = (title.into(), text.into(), verb.into());
+    let view = cx.new(|cx| Confirm { title, text, verb, bad: false, then: Rc::new(then), focus: cx.focus_handle() });
     dialog(view, window, cx);
 }
 struct Confirm {
     title: SharedString,
     text: SharedString,
     verb: SharedString,
+    bad: bool,
     then: Rc<dyn Fn(&mut Window, &mut App)>,
     focus: FocusHandle,
 }
@@ -121,7 +136,8 @@ impl Render for Confirm {
         div()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
-                if e.keystroke.key == "enter" {
+                // On a button, Enter belongs to that button: on Cancel it cancels.
+                if e.keystroke.key == "enter" && this.focus.is_focused(window) {
                     this.go(window, cx)
                 }
             }))
@@ -130,8 +146,7 @@ impl Render for Confirm {
                     .child(div().text_color(cx.look().t.text2).line_height(px(19.)).child(self.text.clone()))
                     .action(button("cancel", "Cancel").on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))))
                     .action(
-                        button("confirm", self.verb.clone())
-                            .danger()
+                        if self.bad { button("confirm", self.verb.clone()).danger() } else { button("confirm", self.verb.clone()).primary() }
                             .on_click(cx.listener(|this, _, window, cx| this.go(window, cx))),
                     ),
             )
@@ -202,6 +217,8 @@ struct Layer {
     open: bool,
     /// Where the keyboard goes back to.
     before: Option<FocusHandle>,
+    /// Around all of it, so that Tab stays inside.
+    trap: FocusHandle,
     _sub: Subscription,
 }
 
@@ -227,16 +244,17 @@ impl Layers {
     pub fn push<V: ManagedView>(&mut self, place: Place, view: Entity<V>, window: &mut Window, cx: &mut Context<Self>) {
         self.next += 1;
         let id = self.next;
-        // A new menu or popover replaces the one that was open.
+        let mut before = window.focused(cx);
+        // A new menu or popover replaces the one that was open, and gives the keyboard back in its place.
         if matches!(place, Place::At(_) | Place::Beside(_)) {
-            for l in self.items.iter_mut().filter(|l| matches!(l.place, Place::At(_) | Place::Beside(_))) {
+            for l in self.items.iter_mut().filter(|l| l.open && matches!(l.place, Place::At(_) | Place::Beside(_))) {
                 l.open = false;
+                before = l.before.take().or(before);
             }
         }
-        let before = window.focused(cx);
         let sub = cx.subscribe_in(&view, window, move |this, _, _: &DismissEvent, window, cx| this.close(id, window, cx));
         view.focus_handle(cx).focus(window, cx);
-        self.items.push(Layer { id, place, view: view.into(), open: true, before, _sub: sub });
+        self.items.push(Layer { id, place, view: view.into(), open: true, before, trap: cx.focus_handle(), _sub: sub });
         cx.notify();
     }
 
@@ -326,7 +344,7 @@ impl Render for Layers {
             };
             let id = l.id;
             let close = cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| this.close(id, window, cx));
-            let content = div().occlude().child(Within(l.view.clone().into_any_element()));
+            let content = div().occlude().child(Within(l.view.clone().into_any_element())).focus_trap(("trap", l.id), &l.trap);
             let el = match l.place {
                 Place::Full => div().size_full().occlude().child(look.place(content.size_full(), effect, p, 1.)).into_any_element(),
                 Place::Centre => div()
@@ -685,8 +703,10 @@ impl Render for MenuView {
                 match e.keystroke.key.as_str() {
                     "down" | "tab" => this.step(1, cx),
                     "up" => this.step(-1, cx),
-                    "enter" | "space" | "right" => {
-                        if let Some(i) = this.at {
+                    key @ ("enter" | "space" | "right") => {
+                        // Right only goes further in, as Left only goes back.
+                        let further = this.at.is_some_and(|i| matches!(this.top().entries.get(i), Some(Entry::Sub { .. })));
+                        if let Some(i) = this.at.filter(|_| key != "right" || further) {
                             this.pick(i, window, cx)
                         }
                     }

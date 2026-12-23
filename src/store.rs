@@ -5,15 +5,20 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use anyhow::{Context, Result};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, MutexGuard};
 use rusqlite::{Connection, OptionalExtension, Row, params, types::Value};
 
 use crate::model::*;
 
 pub struct Store {
     db: Mutex<Connection>,
+    /// For searches and statistics, which take long and run in the background: the short reads of
+    /// the screens, on `db`, must not wait for them.
+    side: OnceLock<Mutex<Connection>>,
+    path: PathBuf,
 }
 
 const SCHEMA: &str = r#"
@@ -34,8 +39,10 @@ CREATE TABLE IF NOT EXISTS messages(
   edited INTEGER NOT NULL DEFAULT 0, detail TEXT NOT NULL DEFAULT '{}',
   thumb BLOB, raw BLOB, PRIMARY KEY(chat, id));
 CREATE INDEX IF NOT EXISTS messages_page ON messages(chat, ts, id);
+CREATE INDEX IF NOT EXISTS messages_time ON messages(ts);
 CREATE INDEX IF NOT EXISTS messages_starred ON messages(starred) WHERE starred = 1;
 CREATE INDEX IF NOT EXISTS messages_kind ON messages(chat, kind, ts);
+CREATE INDEX IF NOT EXISTS messages_pending ON messages(ts) WHERE status = 1;
 CREATE INDEX IF NOT EXISTS messages_hidden ON messages(sender) WHERE sender LIKE '%@lid';
 CREATE INDEX IF NOT EXISTS messages_expiring ON messages(ts + json_extract(detail, '$.ephemeral'))
   WHERE json_extract(detail, '$.ephemeral') IS NOT NULL;
@@ -182,13 +189,29 @@ pub fn set_aside(path: &Path) -> Result<PathBuf> {
 }
 
 impl Store {
-    pub fn open(path: &Path) -> Result<Self> {
+    fn connect(path: &Path) -> Result<Connection> {
         let db = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
         db.busy_timeout(std::time::Duration::from_secs(10))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
         db.pragma_update(None, "temp_store", "MEMORY")?;
         db.pragma_update(None, "cache_size", -16_000)?;
+        Ok(db)
+    }
+
+    fn side(&self) -> MutexGuard<'_, Connection> {
+        // A database in memory exists only on its one connection.
+        if self.side.get().is_none()
+            && self.path.as_os_str() != ":memory:"
+            && let Ok(db) = Self::connect(&self.path)
+        {
+            let _ = self.side.set(Mutex::new(db));
+        }
+        self.side.get().unwrap_or(&self.db).lock()
+    }
+
+    pub fn open(path: &Path) -> Result<Self> {
+        let db = Self::connect(path)?;
         db.execute_batch(SCHEMA)?;
         for (table, column, definition) in ADDED {
             let known = "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)";
@@ -196,7 +219,7 @@ impl Store {
                 db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"))?;
             }
         }
-        Ok(Self { db: Mutex::new(db) })
+        Ok(Self { db: Mutex::new(db), side: OnceLock::new(), path: path.to_owned() })
     }
 
     /// Runs `work` in one transaction; used for history imports.
@@ -380,6 +403,18 @@ impl Store {
         })
     }
 
+    /// Read on another device up to this moment; what came later stays unread.
+    pub fn read_up_to(&self, chat: &str, ts: i64) -> Result<()> {
+        self.write(|tx| {
+            tx.exec(
+                "UPDATE chats SET unread = MIN(unread, (SELECT COUNT(*) FROM messages \
+                   WHERE chat = ?1 AND ts > ?2 AND from_me = 0 AND kind <> 'notice')) WHERE jid = ?1",
+                params![chat, ts],
+            )?;
+            tx.exec("UPDATE chats SET mentions = 0, marked_unread = 0 WHERE jid = ?1 AND unread = 0", [chat])
+        })
+    }
+
     // Whatever deletes messages returns the files they had. Another message may still use one:
     // ask [`Self::needs_file`] before deleting it.
 
@@ -413,7 +448,10 @@ impl Store {
     // ---- messages -------------------------------------------------------------------------
 
     fn messages(&self, tail: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Message>> {
-        let db = self.db.lock();
+        Self::messages_on(&self.db.lock(), tail, args)
+    }
+
+    fn messages_on(db: &Connection, tail: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Message>> {
         let mut q = db.prepare_cached(&format!("SELECT {MESSAGE_COLUMNS} {MESSAGE_FROM} {tail}"))?;
         let mut list: Vec<Message> = q.query_map(args, read_message)?.collect::<rusqlite::Result<_>>()?;
         let mut react = db.prepare_cached(&format!(
@@ -485,6 +523,13 @@ impl Store {
         self.messages("WHERE m.chat = ?1 AND m.ts >= ?2 ORDER BY m.ts, m.rowid LIMIT 5000", &[&chat, &ts])
     }
 
+    /// The message after this one.
+    pub fn next_message(&self, chat: &str, id: &str) -> Result<Option<Message>> {
+        let after = "WHERE m.chat = ?1 AND (m.ts, m.rowid) > (SELECT ts, rowid FROM messages WHERE chat = ?1 AND id = ?2) \
+                     ORDER BY m.ts, m.rowid LIMIT 1";
+        Ok(self.messages(after, &[&chat, &id])?.pop())
+    }
+
     pub fn message(&self, chat: &str, id: &str) -> Result<Option<Message>> {
         Ok(self.messages("WHERE m.chat = ?1 AND m.id = ?2", &[&chat, &id])?.pop())
     }
@@ -526,7 +571,13 @@ impl Store {
         let mut args: Vec<Value> = Vec::new();
         if !terms.is_empty() {
             args.push(terms.into());
-            sql.push_str(&format!("AND m.rowid IN (SELECT rowid FROM search WHERE search MATCH ?{}) ", args.len()));
+            // The plus keeps SQLite from fetching every hit of a common word and sorting them all: it
+            // goes back in time instead, until there are enough.
+            sql.push_str(&format!("AND +m.rowid IN (SELECT rowid FROM search WHERE search MATCH ?{}) ", args.len()));
+        } else if !query.trim().is_empty() {
+            // The index knows only words; an emoji has to be looked for in the text.
+            args.push(query.trim().to_owned().into());
+            sql.push_str(&format!("AND instr(m.text, ?{}) > 0 ", args.len()));
         }
         if let Some(chat) = &filter.chat {
             args.push(chat.clone().into());
@@ -548,7 +599,7 @@ impl Store {
         args.push((limit as i64).into());
         sql.push_str(&format!("ORDER BY m.ts DESC LIMIT ?{}", args.len()));
         let refs: Vec<&dyn rusqlite::ToSql> = args.iter().map(|v| v as _).collect();
-        self.messages(&sql, &refs)
+        Self::messages_on(&self.side(), &sql, &refs)
     }
 
     pub fn thumb(&self, chat: &str, id: &str) -> Result<Option<Vec<u8>>> {
@@ -628,6 +679,15 @@ impl Store {
             params![chat, id, status as i64],
         )?;
         Ok(n > 0)
+    }
+
+    /// (chat, id, time) of my messages that have not been sent yet, oldest first.
+    pub fn pending(&self) -> Result<Vec<(String, String, i64)>> {
+        let db = self.db.lock();
+        let mut q = db.prepare_cached(
+            "SELECT chat, id, ts FROM messages WHERE status = 1 AND from_me = 1 AND kind NOT IN ('notice', 'call') ORDER BY ts, rowid",
+        )?;
+        Ok(q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?)
     }
 
     /// A pending message left this computer. The server may have refused it already, or the other
@@ -1035,7 +1095,7 @@ impl Store {
 
     pub fn stats(&self, chat: &str) -> Result<ChatStats> {
         use chrono::{Datelike, Local, TimeZone, Timelike};
-        let db = self.db.lock();
+        let db = self.side();
         let mut s = ChatStats::default();
         let mut senders: HashMap<String, u32> = HashMap::new();
         let mut months: std::collections::BTreeMap<(i32, u32), u32> = Default::default();
@@ -1094,9 +1154,10 @@ impl Store {
 
     /// Bytes and file count of downloaded media, per chat, largest first.
     pub fn storage(&self) -> Result<Vec<(String, u64, u32)>> {
-        let db = self.db.lock();
+        let db = self.side();
         let mut q = db.prepare(
-            "SELECT chat, SUM(json_extract(detail, '$.media.size')), COUNT(*) FROM messages \
+            // Named, because SQLite would rather walk the whole archive in the order of its chats.
+            "SELECT chat, SUM(json_extract(detail, '$.media.size')), COUNT(*) FROM messages INDEXED BY messages_file \
              WHERE json_extract(detail, '$.media.path') IS NOT NULL GROUP BY chat ORDER BY 2 DESC",
         )?;
         Ok(q.query_map([], |r| Ok((r.get(0)?, r.get::<_, Option<i64>>(1)?.unwrap_or(0) as u64, r.get(2)?)))?
@@ -1409,12 +1470,13 @@ pub fn name_mentions(text: &str, mentions: &[(String, String)]) -> String {
     out
 }
 
-/// Every word becomes a quoted prefix term, so user input can never be FTS syntax.
+/// Every word becomes a quoted prefix term, so user input can never be FTS syntax. A single letter
+/// stands for itself: looking up all words that begin with it takes seconds.
 fn fts_query(input: &str) -> String {
     input
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
-        .map(|w| format!("\"{w}\"*"))
+        .map(|w| if w.len() == 1 { format!("\"{w}\"") } else { format!("\"{w}\"*") })
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -1449,6 +1511,9 @@ mod tests {
         assert_eq!(last.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["m7", "m8", "m9"]);
         let prev = s.page_before(A, Some((last[0].ts, &last[0].id)), 3).unwrap();
         assert_eq!(prev.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["m4", "m5", "m6"]);
+        assert_eq!(s.next_message(A, "m4").unwrap().unwrap().id, "m5");
+        assert_eq!(s.next_message(A, "m5").unwrap().unwrap().id, "m6");
+        assert!(s.next_message(A, "m9").unwrap().is_none());
     }
 
     #[test]
@@ -1459,6 +1524,22 @@ mod tests {
         assert_eq!(s.chat("", A).unwrap().unwrap().unread, 1);
         assert_eq!(s.mark_read(A).unwrap().len(), 1);
         assert_eq!(s.chat("", A).unwrap().unwrap().unread, 0);
+    }
+
+    #[test]
+    fn reading_elsewhere_counts_as_far_as_it_went() {
+        let s = store();
+        for i in 1..=5 {
+            s.insert(&msg(A, &i.to_string(), i, "x"), true, i == 2).unwrap();
+        }
+        let counts = || s.chat("", A).unwrap().map(|c| (c.unread, c.mentions)).unwrap();
+        s.read_up_to(A, 3).unwrap();
+        assert_eq!(counts(), (2, 1));
+        // The receipt of a message that is not here says nothing.
+        s.read_up_to(A, 0).unwrap();
+        assert_eq!(counts(), (2, 1));
+        s.read_up_to(A, 5).unwrap();
+        assert_eq!(counts(), (0, 0));
     }
 
     #[test]
@@ -1492,6 +1573,9 @@ mod tests {
         s.insert(&msg(A, "1", 1, "Café on Friday?"), false, false).unwrap();
         let f = SearchFilter::default();
         assert_eq!(s.search("cafe fri", &f, 10).unwrap().len(), 1);
+        s.insert(&msg(A, "2", 2, "see you 🎉"), false, false).unwrap();
+        assert_eq!(s.search(" 🎉 ", &f, 10).unwrap().iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["2"]);
+        assert!(s.search("🐟", &f, 10).unwrap().is_empty());
         assert!(s.search("\" OR (", &SearchFilter { chat: Some("none".into()), ..Default::default() }, 10).unwrap().is_empty());
         s.edit(A, "1", "Tea on Friday", 2).unwrap();
         assert!(s.search("cafe", &f, 10).unwrap().is_empty());
@@ -1548,11 +1632,23 @@ mod tests {
             ("UPDATE messages SET sender = 'b' WHERE sender = 'a' AND sender LIKE '%@lid'", "messages_hidden"),
             ("UPDATE receipts SET who = 'b' WHERE who = 'a' AND who LIKE '%@lid'", "receipts_hidden"),
             (
+                "SELECT m.text FROM messages m LEFT JOIN contacts c ON c.jid = m.sender WHERE m.deleted = 0 \
+                 AND +m.rowid IN (SELECT rowid FROM search WHERE search MATCH 'a') AND m.chat <> 'x' ORDER BY m.ts DESC LIMIT 60",
+                "messages_time",
+            ),
+            (
                 "DELETE FROM messages WHERE json_extract(detail, '$.ephemeral') IS NOT NULL \
                  AND ts + json_extract(detail, '$.ephemeral') < 5 AND starred = 0",
                 "messages_expiring",
             ),
-            ("SELECT chat, COUNT(*) FROM messages WHERE json_extract(detail, '$.media.path') IS NOT NULL GROUP BY chat", "messages_file"),
+            (
+                "SELECT chat FROM messages INDEXED BY messages_file WHERE json_extract(detail, '$.media.path') IS NOT NULL GROUP BY chat",
+                "messages_file",
+            ),
+            (
+                "SELECT 1 FROM messages WHERE json_extract(detail, '$.media.path') IS NOT NULL AND json_extract(detail, '$.media.path') = 'x'",
+                "messages_file",
+            ),
         ] {
             assert!(plan(sql).contains(index), "{sql}: {}", plan(sql));
         }
@@ -1761,6 +1857,24 @@ mod tests {
             let plan = s.scheduled().unwrap().remove(0);
             assert_eq!((plan.text.as_str(), plan.mentions, plan.quote, plan.at), ("soon", vec![], None, 5));
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_long_search_holds_up_nobody() {
+        let dir = std::env::temp_dir().join(format!("tern-side-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = Store::open(&dir.join("archive.db")).unwrap();
+        s.insert(&msg(A, "1", 1, "hello"), false, false).unwrap();
+        {
+            // As if a search were still running.
+            let _busy = s.side();
+            assert_eq!(s.page_before(A, None, 9).unwrap().len(), 1);
+            s.insert(&msg(A, "2", 2, "hello again"), false, false).unwrap();
+        }
+        assert_eq!(s.search("hello", &SearchFilter::default(), 9).unwrap().len(), 2, "it sees what was written since");
+        assert_eq!(s.stats(A).unwrap().total, 2);
+        drop(s);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

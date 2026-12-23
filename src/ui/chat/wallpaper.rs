@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Asset, Bounds, Corners, DevicePixels, Global, Hsla, IntoElement, ObjectFit, ParentElement, Pixels, RenderImage, Styled,
-    StyledImage, SvgSize, TransformationMatrix, Window, canvas, div, img, linear_color_stop, linear_gradient, point, px, size,
+    AnyElement, App, Asset, Bounds, Corners, DevicePixels, Global, Hsla, IntoElement, ObjectFit, ParentElement, Pixels, RenderImage, Rgba,
+    Styled, StyledImage, SvgSize, TransformationMatrix, Window, canvas, div, img, linear_color_stop, linear_gradient, point, px, size,
 };
 
 use crate::assets::Assets;
@@ -51,23 +51,23 @@ pub fn paper(look: &Look) -> AnyElement {
 pub fn pattern(look: &Look, zoom: f32) -> Option<AnyElement> {
     // How much ink full strength is, on a light and on a dark ground.
     let (tile, light, dark) = match look.a.wallpaper {
-        Wallpaper::Doodle | Wallpaper::Gradient => (&DOODLES, 0.17, 0.125),
-        Wallpaper::Dots => (&DOTS, 0.24, 0.17),
-        Wallpaper::Grid => (&GRID, 0.1, 0.075),
+        Wallpaper::Doodle | Wallpaper::Gradient => (&DOODLES, 0.24, 0.13),
+        Wallpaper::Dots => (&DOTS, 0.32, 0.17),
+        Wallpaper::Grid => (&GRID, 0.14, 0.075),
         Wallpaper::Plain | Wallpaper::Image => return None,
     };
     // Lines drawn smaller are thinner and need more ink to look the same.
     let ink = look.a.wallpaper_strength.clamp(0., 1.) * if look.dark { dark } else { light } / zoom;
-    let (colour, on_dark) = (look.t.doodle, look.dark);
-    let drawing = canvas(|_, _, _| {}, move |b, _, window, cx| repeat(tile, b, zoom, colour, on_dark, window, cx)).size_full();
+    let colour = look.t.doodle;
+    let drawing = canvas(|_, _, _| {}, move |b, _, window, cx| repeat(tile, b, zoom, colour, window, cx)).size_full();
     (ink > 0.).then(|| div().absolute().inset_0().size_full().opacity(ink.min(1.)).child(drawing).into_any_element())
 }
 
 /// Lays `tile` over `b`: a few sprites in every frame, however full the drawing is.
-fn repeat(tile: &'static Tile, b: Bounds<Pixels>, zoom: f32, colour: Hsla, on_dark: bool, window: &mut Window, cx: &mut App) {
+fn repeat(tile: &'static Tile, b: Bounds<Pixels>, zoom: f32, colour: Hsla, window: &mut Window, cx: &mut App) {
     let scale = window.scale_factor();
     let sheet = if std::ptr::eq(tile, &DOODLES) {
-        let Some(sheet) = doodles(tile.side(scale) as i32, on_dark, window, cx) else { return };
+        let Some(sheet) = doodles(tile.side(scale) as i32, colour, window, cx) else { return };
         Some(sheet)
     } else {
         None
@@ -92,21 +92,21 @@ fn repeat(tile: &'static Tile, b: Bounds<Pixels>, zoom: f32, colour: Hsla, on_da
     }
 }
 
-/// The doodles as a picture. Turning hundreds of strokes into pixels takes longer than a frame, so it is
-/// done once for every size, away from the interface: a conversation opens at once and its paper follows.
+/// The doodles as a picture in one colour. Turning hundreds of strokes into pixels takes longer than a frame,
+/// so it is done once, away from the interface: a conversation opens at once and its paper follows.
 enum Sheet {}
 
+/// The side in device pixels, and the colour as 0xrrggbb.
+type SheetKey = (i32, u32);
+
 impl Asset for Sheet {
-    /// The side in device pixels, and whether the ground is dark.
-    type Source = (i32, bool);
+    type Source = SheetKey;
     type Output = Option<Arc<RenderImage>>;
 
-    fn load((side, on_dark): Self::Source, cx: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
+    fn load((side, colour): SheetKey, cx: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
         let renderer = cx.svg_renderer();
         async move {
-            // Black or white is enough: at a few per cent it takes on the colour of any ground.
-            let ink = if on_dark { "#fff" } else { "#000" };
-            let drawing = String::from_utf8_lossy(&Assets::get(DOODLES.file)?.data).replacen("#000", ink, 1);
+            let drawing = String::from_utf8_lossy(&Assets::get(DOODLES.file)?.data).replacen("#000", &format!("#{colour:06x}"), 1);
             let side = DevicePixels(side);
             let made = renderer.parse_svg(drawing.as_bytes()).and_then(|svg| renderer.render_parsed(&svg, SvgSize::ExactSize(size(side, side))));
             made.inspect_err(|error| log::warn!("wallpaper: {error}")).ok()
@@ -114,21 +114,29 @@ impl Asset for Sheet {
     }
 }
 
-/// The doodles painted last on light and on dark grounds.
+/// The sheets made last, the newest at the end. Others are given back: trying out sizes and palettes
+/// should not fill the memory.
 #[derive(Default)]
-struct Latest([Option<Arc<RenderImage>>; 2]);
-impl Global for Latest {}
+struct Kept(Vec<(SheetKey, Arc<RenderImage>)>);
+impl Global for Kept {}
+const KEEP: usize = 4;
 
-/// The doodles for a tile of `side` device pixels. While they are being made, those of the size before
-/// stand in, so that the paper does not blink when the interface is zoomed; at first there are none.
-fn doodles(side: i32, on_dark: bool, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
-    let slot = usize::from(on_dark);
-    let made = window.use_asset::<Sheet>(&(side, on_dark), cx).flatten();
-    let latest = cx.try_global::<Latest>().and_then(|l| l.0[slot].clone());
-    if made.is_some() && made != latest {
-        cx.default_global::<Latest>().0[slot] = made.clone();
+/// The doodles for a tile of `side` device pixels. Until they are made the newest others stand in, so that
+/// the paper does not blink when the zoom or the palette changes. The very first time there are none.
+fn doodles(side: i32, colour: Hsla, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
+    let key = (side, u32::from(Rgba::from(colour)) >> 8);
+    let made = window.use_asset::<Sheet>(&key, cx).flatten();
+    let kept = cx.try_global::<Kept>().map_or(&[][..], |k| &k.0);
+    let Some(sheet) = made else { return kept.last().map(|(_, sheet)| sheet.clone()) };
+    if !kept.iter().any(|(k, _)| *k == key) {
+        let kept = &mut cx.default_global::<Kept>().0;
+        kept.push((key, sheet.clone()));
+        if kept.len() > KEEP {
+            let (oldest, _) = kept.remove(0);
+            cx.remove_asset::<Sheet>(&oldest);
+        }
     }
-    made.or(latest)
+    Some(sheet)
 }
 
 #[cfg(test)]

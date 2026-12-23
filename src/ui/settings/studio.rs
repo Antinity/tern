@@ -4,8 +4,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Context, Div, Hsla, InteractiveElement, IntoElement, ObjectFit, ParentElement, PathPromptOptions,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img, prelude::FluentBuilder, px,
+    AnyElement, App, Bounds, Context, Div, Hsla, InteractiveElement, IntoElement, ObjectFit, ParentElement, PathBuilder, PathPromptOptions,
+    Pixels, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, canvas, div, img, point, prelude::FluentBuilder, px,
 };
 
 use super::looks;
@@ -101,10 +101,7 @@ pub fn mini_bubble(look: &Look, own: bool, w: f32, h: f32) -> Div {
                 .child(div().w(px(w * 0.9)).h(px(2.5)).rounded(px(1.)).bg(t.text3));
         }
         BubbleShape::Outline => return base.border_1().border_color(if own { t.accent } else { t.text3 }),
-        BubbleShape::TopTail if right => base.rounded_tr(px(0.)),
-        BubbleShape::TopTail => base.rounded_tl(px(0.)),
-        BubbleShape::Curl if right => base.rounded_br(px(0.)),
-        BubbleShape::Curl => base.rounded_bl(px(0.)),
+        BubbleShape::TopTail | BubbleShape::Curl => base.relative().child(mini_tail(look, own, right, h)),
         BubbleShape::Notch if right => base.rounded_br(px(1.5)),
         BubbleShape::Notch => base.rounded_bl(px(1.5)),
         BubbleShape::Stack if right => base.rounded_tr(px(2.)).rounded_br(px(2.)),
@@ -114,10 +111,64 @@ pub fn mini_bubble(look: &Look, own: bool, w: f32, h: f32) -> Div {
     if own { base.bg(look.own_fill()) } else { base.bg(t.other) }
 }
 
+/// The tail of a miniature bubble, laid over the corner it grows out of.
+fn mini_tail(look: &Look, own: bool, right: bool, h: f32) -> Div {
+    const W: f32 = 12.;
+    const H: f32 = 7.;
+    const OUT: f32 = 3.5;
+    let t = &look.t;
+    let top = look.a.bubble == BubbleShape::TopTail;
+    // The part of the bubble's own shading that is behind the tail.
+    let shade = |at: f32| {
+        let (a, b) = (gpui::Rgba::from(t.own), gpui::Rgba::from(t.own_to));
+        let mix = |a: f32, b: f32| a + (b - a) * at.clamp(0., 1.);
+        gpui::Rgba { r: mix(a.r, b.r), g: mix(a.g, b.g), b: mix(a.b, b.b), a: 1. }
+    };
+    let from = if top { 0. } else { h - H };
+    let ink: gpui::Background = match own {
+        true if look.a.gradient => gpui::linear_gradient(180., gpui::linear_color_stop(shade(from / h), 0.), gpui::linear_color_stop(shade((from + H) / h), 1.)),
+        true => t.own.into(),
+        false => t.other.into(),
+    };
+    let paint = move |b: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
+        // Drawn for the right; the left is its mirror.
+        let at = |x: f32, y: f32| point(if right { b.left() + px(x) } else { b.right() - px(x) }, b.top() + px(y));
+        let edge = W - OUT;
+        let mut path = PathBuilder::fill();
+        if top {
+            path.move_to(at(0., 0.));
+            path.line_to(at(W - 0.8, 0.));
+            path.curve_to(at(W - 0.4, 1.), at(W + 0.4, 0.));
+            path.line_to(at(edge, 5.));
+            path.line_to(at(edge, H));
+            path.line_to(at(0., H));
+        } else {
+            path.move_to(at(0., 0.));
+            path.line_to(at(edge, 0.));
+            path.cubic_bezier_to(at(W, H), at(edge, 5.), at(edge + 1., 7.));
+            path.cubic_bezier_to(at(edge - 3., H - 1.8), at(W - 2., H + 0.2), at(edge - 1.4, H - 0.6));
+            path.cubic_bezier_to(at(0., H), at(edge - 5., H - 0.4), at(2., H));
+        }
+        path.close();
+        if let Ok(path) = path.build() {
+            window.paint_path(path, ink);
+        }
+    };
+    let place = div().absolute().w(px(W)).h(px(H)).child(canvas(|_, _, _| {}, paint).size_full());
+    let place = if top { place.top_0() } else { place.bottom_0() };
+    if right { place.right(px(-OUT)) } else { place.left(px(-OUT)) }
+}
+
 /// One line of a miniature conversation, on the side it belongs to.
 fn mini_line(look: &Look, own: bool, w: f32, h: f32) -> Div {
     let right = own && look.a.own_side == Side::Right;
     row().w_full().when(right, |el| el.justify_end()).child(mini_bubble(look, own, w, h))
+}
+
+/// A conversation in a frame of a fixed height: it fills the frame, and what does not fit is above it,
+/// as in a chat that was just opened.
+pub fn settled(chat: AnyElement) -> Div {
+    col().size_full().justify_end().child(div().flex().flex_none().min_h_full().child(chat))
 }
 
 /// The chat background without its pattern.
@@ -147,12 +198,13 @@ fn mini_chat(look: &Look, w: f32, h: f32) -> Div {
         .overflow_hidden()
         .border_1()
         .border_color(t.line)
-        .child(col().flex_none().w(px(strip)).h_full().pt(px(6.)).bg(t.sidebar).child(face("a", false)).child(face("b", true)).child(face("c", false)))
+        .child(col().flex_none().w(px(strip)).h_full().pt(px(6.)).rounded_l(px(7.)).bg(t.sidebar).child(face("a", false)).child(face("b", true)).child(face("c", false)))
         .child(
             col()
                 .flex_1()
                 .min_w_0()
                 .h_full()
+                .rounded_r(px(7.))
                 .bg(ground(look))
                 .justify_end()
                 .p(px(7.))
@@ -198,7 +250,7 @@ pub fn swatch(p: Palette, dark: bool, w: f32) -> Div {
         .border_1()
         .border_color(t.line)
         .bg(t.chat)
-        .child(div().absolute().left_0().top_0().w(px(14.)).h_full().bg(t.rail))
+        .child(div().absolute().left_0().top_0().w(px(14.)).h_full().rounded_l(px(7.)).bg(t.rail))
         .child(div().absolute().left(px(21.)).top(px(9.)).w(px((w - 26.) * 0.55)).h(px(10.)).rounded(px(5.)).bg(t.other))
         .child(div().absolute().right(px(7.)).bottom(px(9.)).w(px((w - 26.) * 0.6)).h(px(10.)).rounded(px(5.)).bg(t.own))
         .child(div().absolute().left(px(4.)).bottom(px(6.)).size(px(6.)).rounded(px(3.)).bg(t.accent))
@@ -343,11 +395,11 @@ fn nav_picture(v: NavStyle, look: &Look, w: f32) -> AnyElement {
     let spot = |on: bool| div().flex_none().size(px(6.)).rounded(px(3.)).bg(if on { t.accent } else { t.text3 });
     let base = div().flex_none().w(px(w)).h(px(HIGH)).rounded(px(7.)).overflow_hidden().border_1().border_color(t.line).bg(t.sidebar).flex();
     match v {
-        NavStyle::Rail => base.child(col().h_full().w(px(14.)).bg(t.rail).items_center().pt(px(8.)).gap(px(5.)).children([spot(true), spot(false), spot(false)])),
-        NavStyle::Labels => base.child(col().h_full().w(px(38.)).bg(t.rail).pl(px(5.)).pt(px(8.)).gap(px(5.)).children(
+        NavStyle::Rail => base.child(col().h_full().w(px(14.)).rounded_l(px(6.)).bg(t.rail).items_center().pt(px(8.)).gap(px(5.)).children([spot(true), spot(false), spot(false)])),
+        NavStyle::Labels => base.child(col().h_full().w(px(38.)).rounded_l(px(6.)).bg(t.rail).pl(px(5.)).pt(px(8.)).gap(px(5.)).children(
             [true, false, false].map(|on| row().gap(px(3.)).child(spot(on)).child(bar(18., t.text3.opacity(0.5)))),
         )),
-        NavStyle::Bottom => base.flex_col().justify_end().child(row().w(px(44.)).h(px(14.)).bg(t.rail).justify_around().children([spot(true), spot(false), spot(false)])),
+        NavStyle::Bottom => base.flex_col().justify_end().child(row().w(px(44.)).h(px(14.)).rounded_bl(px(6.)).bg(t.rail).justify_around().children([spot(true), spot(false), spot(false)])),
     }
     .into_any_element()
 }
@@ -391,6 +443,7 @@ impl SettingsPane {
             self.colours(cells, cx),
             bubbles(cells, cx),
             details(cells, cx),
+            self.emoji_section(cx),
             background(cells, cx),
             layout(cells, cx),
             self.easing(room, window, cx),
@@ -405,13 +458,13 @@ impl SettingsPane {
         let mode = Mode::ALL.iter().position(|m| *m == look.a.mode).unwrap_or(0);
         let (round, step) = self.replay;
         let chat = chat::preview(&look, cx);
-        let chat = motion::enter(div().size_full().child(chat), ("preview", round), if round == 0 { Effect::None } else { look.a.motion.chat_open }, 1., 240, &look);
+        let chat = motion::enter(settled(chat), ("preview", round), if round == 0 { Effect::None } else { look.a.motion.chat_open }, 1., 240, &look);
         col()
             .gap(px(10.))
             .child(
                 div()
                     .relative()
-                    .h(px(300.))
+                    .h(px(372.))
                     .w_full()
                     .rounded(px(12.))
                     .overflow_hidden()
@@ -785,7 +838,7 @@ fn layout(cells: Cells, cx: &App) -> AnyElement {
     section("Layout", cx)
         .row(setting(
             "Interface size",
-            "Ctrl++ and Ctrl+- anywhere, Ctrl+0 for the normal size",
+            "Ctrl with + or - anywhere, Ctrl+0 for the normal size",
             stepper("zoom", "Interface size", ["smaller", "larger"], format!("{:.0} %", size * 100.), zoom::by, cx),
             cx,
         ))
