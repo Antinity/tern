@@ -1016,10 +1016,18 @@ mod tests {
         let script = Script::read(now());
         let (daniel, noor, lena) = (&script.people["daniel"].jid, &script.people["noor"].jid, &script.people["lena"].jid);
         tx.send(Command::Send { chat: daniel.clone(), text: "18:30?".into(), quote: None, mentions: vec![], preview: false }).unwrap();
-        wait(&events, |e| matches!(e, Event::Activity { chat, activity: Activity::Typing, .. } if chat == daniel)).await;
-        let Event::Arrived { id, .. } = wait(&events, |e| matches!(e, Event::Arrived { .. })).await else { unreachable!() };
-        assert!(!store.message(daniel, &id).unwrap().unwrap().from_me);
-        let Event::Ringing { id, .. } = wait(&events, |e| matches!(e, Event::Ringing { .. })).await else { unreachable!() };
+        // The answer and the call are timed separately, so either may come first.
+        let (mut answer, mut call, mut typed) = (None, None, false);
+        while answer.is_none() || call.is_none() {
+            match wait(&events, |_| true).await {
+                Event::Activity { chat, activity: Activity::Typing, .. } => typed |= chat == *daniel,
+                Event::Arrived { chat, id, .. } if chat == *daniel => answer = Some(id),
+                Event::Ringing { id, .. } => call = Some(id),
+                _ => {}
+            }
+        }
+        assert!(typed && !store.message(daniel, &answer.unwrap()).unwrap().unwrap().from_me);
+        let id = call.unwrap();
         tx.send(Command::RejectCall(id)).unwrap();
         wait(&events, |e| matches!(e, Event::RingEnded(_))).await;
         wait(&events, |e| *e == Event::Messages(noor.clone())).await;
