@@ -535,12 +535,6 @@ struct Veiled {
     styled: StyledText,
     bar: Hsla,
 }
-impl IntoElement for Veiled {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
 impl Element for Veiled {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -749,7 +743,7 @@ mod tests {
 
     #[test]
     fn overlapping_marks_and_matches_never_overlap() {
-        let ink = Ink { text: gpui::black(), quiet: gpui::black(), link: gpui::black(), code: gpui::black(), mark: gpui::black(), size: 14. };
+        let ink = Ink { text: gpui::black(), quiet: gpui::black(), link: gpui::black(), code: gpui::black(), mark: gpui::black(), size: 14., veil: None };
         let b = &parse("*hello* world", &[])[0];
         let h = highlights(b, "lo wo", &ink);
         assert!(h.windows(2).all(|w| w[0].0.end <= w[1].0.start));

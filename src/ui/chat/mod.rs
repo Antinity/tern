@@ -19,7 +19,7 @@ use std::time::Duration;
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
     InteractiveElement, IntoElement, ListAlignment, ListOffset, ListState, ObjectFit, ParentElement, Pixels, Render, Rgba, Role,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, TransformationMatrix, Window, WindowControlArea,
+    SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, TransformationMatrix, Window,
     canvas, div, img, linear_color_stop, linear_gradient, point, prelude::FluentBuilder, px, size,
 };
 use gpui_component::input::{InputEvent, InputState};
@@ -1147,7 +1147,7 @@ impl Conversation {
     /// A call that is going on in this chat, for as long as it does.
     fn call_strip(&mut self, look: &Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let hub = cx.hub();
-        let line = hub.read(cx).call.as_ref().filter(|c| c.chat == self.jid).and_then(|c| call_line(&c.phase, now_ms()));
+        let line = hub.read(cx).call.as_ref().filter(|c| c.chat == self.jid).and_then(|c| call_line(&c.phase, chrono::Utc::now().timestamp_millis()));
         let Some((line, wait)) = line else {
             self.second = None;
             return None;
@@ -1161,6 +1161,7 @@ impl Conversation {
         let t = &look.t;
         Some(
             row()
+                .id("in-call")
                 .flex_none()
                 .w_full()
                 .h(px(STRIP))
@@ -1658,7 +1659,7 @@ mod tests {
 
     #[test]
     fn the_strip_counts_whole_seconds() {
-        let at = |ms| call_line(&CallPhase::Active { since: 1_000 }, 1_000 + ms).unwrap();
+        let at = |ms: i64| call_line(&CallPhase::Active { since: 1_000 }, 1_000 + ms).unwrap();
         assert_eq!(at(133_400), ("Call, 2:13".into(), Some(Duration::from_millis(600))));
         assert_eq!(at(0).1, Some(Duration::from_millis(1000)));
         assert_eq!(at(-50).0, "Call, 0:00");

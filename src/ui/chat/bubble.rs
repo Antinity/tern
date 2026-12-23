@@ -15,7 +15,7 @@ use gpui::{
 };
 
 use super::text::{self, Follow, Ink, Target};
-use super::{Conversation, media, outline, who};
+use super::{Conversation, media, outline};
 use crate::hub::ActiveHub;
 use crate::model::*;
 use crate::settings::{ActiveSettings, DoubleClick};

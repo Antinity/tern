@@ -84,13 +84,6 @@ pub fn flow(state: ListState, glide: Rc<RefCell<Glide>>, keys: &[String], look: 
     Flow { state, glide, pivot, row: Rc::new(row), look: look.clone() }
 }
 
-impl IntoElement for Flow {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Flow {
     type RequestLayoutState = ();
     type PrepaintState = AnyElement;
