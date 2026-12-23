@@ -244,8 +244,9 @@ mod tests {
     fn parts_know_where_they_come_from() {
         let mut a = Style::Telegram.appearance();
         assert_eq!(origin(&a, |a| a.time), Some(Style::Telegram), "a shared choice is credited to the style in use");
-        a.ticks = Ticks::Words;
-        assert_eq!(origin(&a, |a| a.ticks), Some(Style::IMessage));
+        a.bubble = BubbleShape::Curl;
+        // Two styles have this tail, and the first of them is named.
+        assert_eq!(origin(&a, |a| a.bubble), Some(Style::WhatsAppIos));
         a.radius = 3.;
         assert_eq!(origin(&a, |a| a.radius), None);
         assert_eq!(active_style(&a), None);
