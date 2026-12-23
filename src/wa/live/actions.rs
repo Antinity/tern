@@ -405,7 +405,7 @@ impl Live {
             return Ok(());
         }
         self.emit(Out::Chats);
-        let reads: Vec<_> = unread.into_iter().map(|(id, sender)| (chat.clone(), id, sender)).collect();
+        let reads: Vec<_> = unread.into_iter().filter(|(id, _)| !channels::is_nameless(id)).map(|(id, sender)| (chat.clone(), id, sender)).collect();
         let Ok(client) = self.client() else {
             self.state.lock().reads.extend(reads);
             return Ok(());

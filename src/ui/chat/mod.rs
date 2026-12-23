@@ -476,7 +476,8 @@ impl Conversation {
                 }
             }),
         ];
-        let group = ChatKind::of(&jid) != ChatKind::Direct;
+        // Everything in a channel is by the channel, so its posts need no names.
+        let group = !matches!(ChatKind::of(&jid), ChatKind::Direct | ChatKind::Channel);
         if group {
             hub.read(cx).send(Command::Group(jid.clone()));
         }
@@ -531,6 +532,9 @@ impl Conversation {
     pub fn jid(&self) -> &str {
         &self.jid
     }
+    fn is_channel(&self) -> bool {
+        ChatKind::of(&self.jid) == ChatKind::Channel
+    }
 
     // ---- what happens -------------------------------------------------------------------------
 
@@ -568,6 +572,10 @@ impl Conversation {
                         None => nav::toast(Toast::error("This number is not on WhatsApp."), window, cx),
                     }
                 }
+            }
+            // It was unfollowed, here or on the phone.
+            HubEvent::Chats if self.is_channel() && cx.hub().read(cx).channel(&self.jid).is_none() => {
+                nav::shell(window, cx, |s, window, cx| s.close_chat(window, cx))
             }
             HubEvent::Chats => {
                 self.ctx.faces.borrow_mut().clear();
@@ -846,7 +854,7 @@ impl Conversation {
             ("home", true) => self.go_to_start(cx),
             ("end", true) => self.go_to_end(cx),
             ("a", true) if self.chosen.is_some() => self.choose_all(cx),
-            ("delete", false) if self.chosen.is_some() => self.delete_picked(window, cx),
+            ("delete", false) if self.chosen.is_some() && !self.is_channel() => self.delete_picked(window, cx),
             _ => {
                 let held = k.modifiers.control || k.modifiers.alt || k.modifiers.platform;
                 let letter = k.key_char.clone().filter(|c| !held && !c.trim().is_empty() && !c.contains(char::is_control));
@@ -1055,6 +1063,10 @@ impl Conversation {
         cx.notify();
     }
     fn reply(&mut self, m: &Arc<Message>, window: &mut Window, cx: &mut Context<Self>) {
+        // Also asked for by a double click.
+        if !can(m, self.ctx.group).reply {
+            return;
+        }
         let m = (**m).clone();
         self.composer.update(cx, |c, cx| {
             c.reply_to(m, window, cx);
@@ -1093,10 +1105,13 @@ impl Conversation {
         let pictures = all.iter().all(|m| m.kind == Kind::Image);
         let (to_star, to_choose, to_delete) = (to_forward.clone(), m.id.clone(), all.clone());
         let (view2, chat2) = (view.clone(), chat.clone());
+        let can = can(m, self.ctx.group);
         let menu = Menu::new()
             .label(if pictures { fmt::plural(all.len(), "photo") } else { format!("{} photos and videos", all.len()) })
-            .item("arrow-bend-up-left", "Reply", move |window, cx| {
-                view.update(cx, |v, cx| v.reply(&last, window, cx)).ok();
+            .when(can.reply, |menu| {
+                menu.item("arrow-bend-up-left", "Reply", move |window, cx| {
+                    view.update(cx, |v, cx| v.reply(&last, window, cx)).ok();
+                })
             })
             .item("share-fat", "Forward", move |window, cx| dialogs::forward(chat.clone(), to_forward.clone(), window, cx))
             .item("star", if starred { "Remove stars" } else { "Star" }, move |_, cx| {
@@ -1107,9 +1122,7 @@ impl Conversation {
             .item("check-square", "Select", move |window, cx| {
                 view2.update(cx, |v, cx| v.choose_from(&to_choose, window, cx)).ok();
             })
-            .line()
-            .item("trash", "Delete", move |window, cx| delete::ask(to_delete.clone(), window, cx))
-            .danger();
+            .when(can.delete, |menu| menu.line().item("trash", "Delete", move |window, cx| delete::ask(to_delete.clone(), window, cx)).danger());
         nav::menu(menu, at, window, cx);
     }
 
@@ -1149,7 +1162,7 @@ impl Conversation {
             }
         };
         let (c1, i1, m1, m2) = (chat.clone(), id.clone(), m.clone(), m.clone());
-        let private_ = self.ctx.group && !m.from_me && live;
+        let can = can(m, self.ctx.group);
         let author = m.sender.clone();
         let menu = Menu::new()
             .when(live, |menu| {
@@ -1158,15 +1171,15 @@ impl Conversation {
                     let c = Command::React { chat: m.chat.clone(), id: m.id.clone(), emoji: e.to_string() };
                     cx.hub().read(cx).send(c)
                 })
-                .item("arrow-bend-up-left", "Reply", on_view(|v, m, window, cx| v.reply(m, window, cx)))
             })
-            .when(private_, |menu| menu.item("chat-circle", "Message privately", move |window, cx| nav::open_chat(author.clone(), window, cx)))
+            .when(can.reply, |menu| menu.item("arrow-bend-up-left", "Reply", on_view(|v, m, window, cx| v.reply(m, window, cx))))
+            .when(can.reply_privately, |menu| menu.item("chat-circle", "Message privately", move |window, cx| nav::open_chat(author.clone(), window, cx)))
             .when(!words.is_empty(), |menu| menu.item("copy", "Copy", move |window, cx| nav::copy(words.clone(), "Message", window, cx)))
             .when(link.is_some(), |menu| {
                 let link = link.unwrap_or_default();
                 menu.item("link", "Copy link", move |window, cx| nav::copy(link.clone(), "Link", window, cx))
             })
-            .when(can_edit(m), |menu| {
+            .when(can.edit, |menu| {
                 menu.item("pencil-simple", "Edit", on_view(|v, m, window, cx| {
                     let m = (**m).clone();
                     v.composer.update(cx, |c, cx| {
@@ -1181,7 +1194,9 @@ impl Conversation {
                     move |window, cx| dialogs::forward(c.clone(), vec![i.clone()], window, cx)
                 })
                 .item("star", if m.starred { "Remove star" } else { "Star" }, send(Command::Star { chat: chat.clone(), id: id.clone(), on: !m.starred }))
-                .item("push-pin", if m.pinned { "Unpin" } else { "Pin" }, send(Command::PinMessage { chat: chat.clone(), id: id.clone(), on: !m.pinned }))
+            })
+            .when(can.pin, |menu| {
+                menu.item("push-pin", if m.pinned { "Unpin" } else { "Pin" }, send(Command::PinMessage { chat: chat.clone(), id: id.clone(), on: !m.pinned }))
             })
             .item("check-square", "Select", on_view(|v, m, window, cx| v.choose_from(&m.id, window, cx)))
             .when(live, |menu| {
@@ -1195,9 +1210,7 @@ impl Conversation {
                     .item("floppy-disk", "Save as", move |window, cx| media::save_as(&m1, window, cx))
                     .item("folder", "Show in folder", move |_, _| media::show_in_folder(&file))
             })
-            .line()
-            .item("trash", "Delete", move |window, cx| delete::ask(vec![m2.clone()], window, cx))
-            .danger();
+            .when(can.delete, |menu| menu.line().item("trash", "Delete", move |window, cx| delete::ask(vec![m2.clone()], window, cx)).danger());
         nav::menu(menu, at, window, cx);
     }
 
@@ -1214,6 +1227,9 @@ impl Conversation {
         if let Some(g) = hub.groups.get(&self.jid).filter(|g| !g.members.is_empty()) {
             let names: Vec<String> = g.members.iter().map(|m| if m.me { "You".to_owned() } else { private(m.name.split(' ').next().unwrap_or(&m.name), cx) }).collect();
             return (names.join(", "), false);
+        }
+        if let Some(channel) = hub.channel(&self.jid) {
+            return (crate::ui::lists::followers(&channel.facts), false);
         }
         match hub.presence.get(&self.jid) {
             Some(Presence::Online) => return ("online".into(), false),
@@ -1242,6 +1258,8 @@ impl Conversation {
         let (line, busy) = self.second_line(chat.as_deref(), cx);
         let muted = chat.as_ref().is_some_and(|c| c.is_muted(now()));
         let online = matches!(cx.hub().read(cx).presence.get(&self.jid), Some(Presence::Online));
+        let sealed = cx.hub().read(cx).channel(&self.jid).is_some_and(|c| c.facts.verified);
+        let quiet = muted && !self.is_channel();
         let (jid, jid2) = (self.jid.clone(), self.jid.clone());
         let hover = t.hover;
         let accent = t.accent;
@@ -1292,7 +1310,9 @@ impl Conversation {
                                     row()
                                         .gap(px(5.))
                                         .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(15.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).text_color(t.text).child(shown(&name, cx)))
-                                        .when(muted, |el| el.child(icon("bell-slash-fill", 13., t.text3))),
+                                        .when(sealed, |el| el.child(crate::ui::lists::seal(16., cx)))
+                                        // Most channels are, and the button below says so.
+                                        .when(quiet, |el| el.child(icon("bell-slash-fill", 13., t.text3))),
                                 )
                                 .when(!line.is_empty(), |el| {
                                     el.child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.)).line_height(px(16.)).text_color(if busy { t.accent_ink } else { t.text2 }).child(line))
@@ -1412,6 +1432,7 @@ impl Conversation {
             (Connection::Online, None) => return None,
             (Connection::Online, Some(p)) => (format!("Getting your messages, {p}%"), true, t.text2),
             (Connection::Starting | Connection::Connecting, _) => ("Connecting".to_owned(), true, t.text2),
+            (Connection::Offline(_), _) if self.is_channel() => ("You are offline. New posts come when the connection is back.".to_owned(), false, t.warning),
             (Connection::Offline(_), _) => ("You are offline. Messages are sent when the connection is back.".to_owned(), false, t.warning),
             _ => ("This computer is not linked to a phone".to_owned(), false, t.warning),
         };
@@ -1529,7 +1550,7 @@ impl Conversation {
                     .px(px(GUTTER))
                     .gap(px(12.))
                     .child(line())
-                    .child(chip(fmt::plural(n, "unread message")).font_weight(FontWeight::SEMIBOLD).text_color(ink))
+                    .child(chip(fmt::plural(n, if self.is_channel() { "new post" } else { "unread message" })).font_weight(FontWeight::SEMIBOLD).text_color(ink))
                     .child(line())
                     .into_any_element()
             }
@@ -1578,6 +1599,22 @@ fn next_second(phase: &CallPhase, now: i64) -> Option<Duration> {
     Some(Duration::from_millis((1000 - (now - since).max(0) % 1000) as u64))
 }
 
+/// What can be done with a message, apart from liking it, copying it and passing it on, which always works.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Can {
+    reply: bool,
+    reply_privately: bool,
+    edit: bool,
+    pin: bool,
+    delete: bool,
+}
+
+/// In a channel there is nobody to answer, and nothing of mine to change or to take back.
+fn can(m: &Message, group: bool) -> Can {
+    let (chat, live) = (!m.is_post(), !m.deleted);
+    Can { reply: chat && live, reply_privately: chat && live && group && !m.from_me, edit: chat && can_edit(m), pin: chat && live, delete: chat }
+}
+
 /// Text can be changed, and the words below a picture or video.
 fn can_edit(m: &Message) -> bool {
     let words = m.kind == Kind::Text || (m.kind.is_visual() && !m.text.is_empty());
@@ -1590,6 +1627,9 @@ fn name_text(m: &Message) -> String {
 
 /// `also` is set when the header has no room for its buttons, and says whether calling is one of them.
 fn chat_menu(jid: &str, at: Bounds<Pixels>, also: Option<bool>, window: &mut Window, cx: &mut App) {
+    if let Some(channel) = cx.hub().read(cx).channel(jid).cloned() {
+        return nav::menu(crate::ui::lists::channel_menu(&channel, Some(also.is_some()), cx), at, window, cx);
+    }
     let Some(chat) = cx.hub().read(cx).chat(jid) else { return };
     let j = jid.to_owned();
     let with = |f: fn(String, &mut Window, &mut App)| {
@@ -1691,12 +1731,16 @@ impl Render for Conversation {
         let day = self.day;
         let messages = if self.msgs.is_empty() {
             let name = private(&cx.hub().read(cx).name(&self.jid), cx);
+            let (glyph, title, text) = match self.is_channel() {
+                true => ("megaphone-fill", "No posts yet", format!("What {name} shares shows up here.")),
+                false => ("hand-waving-fill", "No messages yet", format!("Write something to start talking with {name}.")),
+            };
             div()
                 .size_full()
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(div().px(px(24.)).py(px(18.)).rounded(px(16.)).bg(over(t.other.opacity(0.92), t.chat)).child(empty("hand-waving-fill", "No messages yet", format!("Write something to start talking with {name}."), cx)))
+                .child(div().px(px(24.)).py(px(18.)).rounded(px(16.)).bg(over(t.other.opacity(0.92), t.chat)).child(empty(glyph, title, text, cx)))
                 .into_any_element()
         } else {
             flow::flow(self.list.clone(), self.glide.clone(), &self.keys, &look, foot_height, cx.processor(|this, i, window, cx| this.row(i, window, cx))).into_any_element()
@@ -1884,6 +1928,24 @@ mod tests {
         assert!(!can_edit(&mine(Kind::Image, "", 60)) && !can_edit(&mine(Kind::Document, "x", 60)));
         assert!(!can_edit(&mine(Kind::Text, "x", EDIT_WINDOW + 5)));
         assert!(!can_edit(&m("1", "a", now(), Kind::Text, "x")));
+    }
+
+    #[test]
+    fn a_post_can_be_passed_on_but_not_answered() {
+        let theirs = m("1", "a", now(), Kind::Text, "x");
+        assert_eq!(can(&theirs, true), Can { reply: true, reply_privately: true, edit: false, pin: true, delete: true });
+        assert!(!can(&theirs, false).reply_privately);
+        assert!(can(&m("1", "me", now(), Kind::Text, "x"), false).edit);
+        let nothing = Can { reply: false, reply_privately: false, edit: false, pin: false, delete: false };
+        for deleted in [false, true] {
+            for who in ["a", "me"] {
+                let post = Message { chat: "1@newsletter".into(), deleted, ..(*m("1", who, now(), Kind::Text, "x")).clone() };
+                assert_eq!(can(&post, false), nothing);
+            }
+        }
+        // Of a deleted message there is still something to remove.
+        let gone = Message { deleted: true, ..(*theirs).clone() };
+        assert_eq!(can(&gone, true), Can { delete: true, ..nothing });
     }
 
     #[test]

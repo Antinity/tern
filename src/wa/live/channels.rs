@@ -41,6 +41,19 @@ pub(super) struct Channels {
     turn: u64,
 }
 
+impl Channels {
+    /// Another account has to ask for everything itself.
+    pub fn forget(&mut self) {
+        self.checked.clear();
+    }
+}
+
+/// The id of a post that came without one. Only its number means something to the server.
+const NAMELESS: &str = "post-";
+pub(super) fn is_nameless(id: &str) -> bool {
+    id.starts_with(NAMELESS)
+}
+
 /// The code of a channel, from its link or as typed. A link to one of its posts leads to the channel.
 pub fn channel_code(input: &str) -> Option<String> {
     let input = input.trim();
@@ -147,7 +160,7 @@ fn row(channel: &str, id: String, ts: i64, mine: bool, message: &wa::Message, mu
 
 /// Reads one entry of the history; nothing when there is nothing to show.
 fn entry(channel: &str, p: &NewsletterMessage) -> Option<Entry> {
-    let id = p.message_id.as_ref().map_or_else(|| format!("post-{}", p.server_id), |id| id.as_str().to_owned());
+    let id = p.message_id.as_ref().map_or_else(|| format!("{NAMELESS}{}", p.server_id), |id| id.as_str().to_owned());
     if matches!(p.edit, EditAttribute::AdminRevoke | EditAttribute::SenderRevoke) {
         return Some(Entry::Gone(id, p.server_id));
     }
@@ -283,7 +296,7 @@ impl Live {
     fn numbered(&self, channel: &str, id: &str) -> Result<(Jid, u64)> {
         let post = self.keep(self.store.message(channel, id)).flatten().and_then(|m| m.detail.post);
         let number = post.map(|p| p.number).filter(|n| *n > 0);
-        let number = number.ok_or_else(|| anyhow!("WhatsApp has not numbered this post yet. Open the channel again and try once more."))?;
+        let number = number.ok_or_else(|| anyhow!("This post is too new for that. Open the channel again and try once more."))?;
         Ok((parse_jid(channel)?, number))
     }
 
@@ -718,7 +731,7 @@ mod tests {
         assert_eq!(row.detail.post, Some(known));
         // One that comes without an id is found again by its number.
         p.message_id = None;
-        assert_eq!(read(&p).0.id, "post-118");
+        assert!(read(&p).0.id == "post-118" && is_nameless("post-118") && !is_nameless("3EB0118"));
         // A change moves the time of the message, not that of the post.
         (p.original_timestamp, p.last_edit_timestamp_ms, p.edit) = (Some(1_700_000_000), Some(1_800_000_118_000), EditAttribute::AdminEdit);
         let (row, edited) = read(&p);

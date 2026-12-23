@@ -18,6 +18,7 @@ use crate::store::{SearchFilter, name_mentions};
 use crate::theme::ActiveLook;
 use crate::ui::fmt;
 use crate::ui::kit::{self, *};
+use crate::ui::lists::channel_menu;
 use crate::ui::nav;
 use crate::wa::Command;
 
@@ -63,6 +64,8 @@ impl Scope {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Hit {
     Chat(usize),
+    /// A channel, by its place among the chats.
+    Channel(usize),
     Contact(usize),
     Number(String),
     Message(usize),
@@ -75,6 +78,7 @@ impl Hit {
     fn group(&self) -> &'static str {
         match self {
             Hit::Chat(_) => "Chats",
+            Hit::Channel(_) => "Channels",
             Hit::Contact(_) => "Contacts",
             Hit::Number(_) => "New number",
             Hit::Message(_) | Hit::More => "Messages",
@@ -278,6 +282,7 @@ impl Sidebar {
                 .collect();
             let start = folded(q);
             list.sort_by_key(|c| !folded(&c.name).starts_with(&start));
+            list.extend(hub.channels.iter().map(|c| &c.chat).filter(|c| name_matches(&c.name, q)).take(CHATS).cloned());
             list
         } else {
             vec![]
@@ -294,7 +299,7 @@ impl Sidebar {
         };
         let number = digits.filter(|d| names && !s.chats.iter().any(|c| user_of(&c.jid) == d));
         s.hits = (0..s.chats.len())
-            .map(Hit::Chat)
+            .map(|n| if s.chats[n].is_channel() { Hit::Channel(n) } else { Hit::Chat(n) })
             .chain((0..s.people.len()).map(Hit::Contact))
             .chain(number.map(Hit::Number))
             .chain((0..s.messages.len()).map(Hit::Message))
@@ -306,7 +311,7 @@ impl Sidebar {
     pub(super) fn open_hit(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let s = &mut self.search;
         match s.hits.get(i) {
-            Some(Hit::Chat(n)) => {
+            Some(Hit::Chat(n) | Hit::Channel(n)) => {
                 if let Some(c) = s.chats.get(*n) {
                     nav::open_chat(c.jid.clone(), window, cx)
                 }
@@ -435,7 +440,7 @@ impl Sidebar {
             if hidden { SharedString::from(private(text, cx)).into_any_element() } else { marked(text, &s.query, cx).into_any_element() }
         };
         match hit {
-            Hit::Chat(n) => {
+            Hit::Chat(n) | Hit::Channel(n) => {
                 let c = s.chats.get(*n)?;
                 let face = avatar(&c.jid, &c.name, c.avatar.as_deref(), size).into_any_element();
                 let about = match &c.preview {
@@ -452,7 +457,9 @@ impl Sidebar {
                         .aria_label(private(&c.name, cx))
                         .on_mouse_down(MouseButton::Right, move |e: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
-                            nav::menu(chat_menu(&menu, cx), e.position, window, cx)
+                            let channel = cx.hub().read(cx).channel(&menu.jid).cloned();
+                            let menu = channel.map_or_else(|| chat_menu(&menu, cx), |c| channel_menu(&c, None, cx));
+                            nav::menu(menu, e.position, window, cx)
                         })
                         .into_any_element(),
                 )
@@ -520,11 +527,12 @@ impl Sidebar {
                     .into_any_element();
                 let time = fmt::row(m.ts, now(), cx.settings().clock_24h);
                 let title = private(&name, cx);
-                Some(
-                    self.result(i, face, kit::words(title.clone()).into_any_element(), Some(time), Some(below), false, cx)
-                        .aria_label(format!("Message in {title}"))
-                        .into_any_element(),
-                )
+                let (label, said) = match m.is_post() {
+                    // Not from anybody I write with.
+                    true => (row().gap(px(5.)).child(icon("megaphone-fill", 14., t.text3)).child(line(kit::words(title.clone()))).into_any_element(), "Post in the channel"),
+                    false => (kit::words(title.clone()).into_any_element(), "Message in"),
+                };
+                Some(self.result(i, face, label, Some(time), Some(below), false, cx).aria_label(format!("{said} {title}")).into_any_element())
             }
             Hit::More => {
                 let shown = fmt::thousands(s.messages.len());
@@ -599,7 +607,11 @@ impl Sidebar {
 }
 
 fn phone_or_group(c: &Chat) -> String {
-    if c.is_group() { "Group".into() } else { phone_label(&c.jid) }
+    match c.kind {
+        ChatKind::Group => "Group".into(),
+        ChatKind::Channel => "Channel".into(),
+        _ => phone_label(&c.jid),
+    }
 }
 
 #[cfg(test)]

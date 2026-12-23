@@ -1,6 +1,7 @@
 //! The panel at the right: a chat's details, media, starred messages, one message's receipts.
 
 mod about;
+mod channel;
 mod details;
 mod shared;
 
@@ -328,12 +329,16 @@ impl Info {
 
     fn header(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let group = self.chat.as_ref().is_some_and(|c| c.is_group());
+        let channel = ChatKind::of(self.page.chat()) == ChatKind::Channel;
         let title = match &self.page {
             Page::Chat(_) if self.members => "Members",
             Page::Chat(_) if group => "Group info",
+            Page::Chat(_) if channel => "Channel info",
             Page::Chat(_) => "Contact info",
             Page::Media(_) => "Media and docs",
+            Page::Starred(_) if channel => "Starred posts",
             Page::Starred(_) => "Starred messages",
+            Page::Message { .. } if channel => "Post info",
             Page::Message { .. } => "Message info",
         };
         let nested = self.members || !self.back.is_empty();

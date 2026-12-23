@@ -1013,6 +1013,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn channels_are_found_followed_read_and_left() {
+        let dir = folder("channels");
+        let store = Arc::new(Store::open(std::path::Path::new(":memory:")).unwrap());
+        let (tx, rx) = unbounded_channel();
+        let (etx, events) = async_channel::unbounded();
+        let mode = Mode { still: true, ..Default::default() };
+        let worker = tokio::spawn(serve(store.clone(), Events(etx), rx, mode, dir.clone()));
+        wait(&events, |e| *e == Event::Connection(Connection::Online)).await;
+        let names = || store.channels(ME).unwrap().into_iter().map(|c| c.chat.name.clone()).collect::<Vec<_>>();
+        let museum = store.channels(ME).unwrap()[0].facts.clone();
+
+        let look = |link: &str| tx.send(Command::FindChannel(link.to_owned())).unwrap();
+        look(&museum.link().unwrap());
+        let is_known = |e: &Event| matches!(e, Event::ChannelFound { found: Ok(Some(c)), .. } if c.followed && c.facts.name == museum.name);
+        wait(&events, is_known).await;
+        look("https://whatsapp.com/channel/0029VaSOMEbodyELSE12345");
+        let Event::ChannelFound { found: Ok(Some(sky)), .. } = wait(&events, |e| matches!(e, Event::ChannelFound { .. })).await else { panic!("nothing found") };
+        assert!(!sky.followed && sky.picture.is_some() && !names().contains(&sky.facts.name));
+        let sky = sky.facts.jid;
+        tx.send(Command::FollowChannel(sky.clone())).unwrap();
+        wait(&events, |e| *e == Event::OpenChat(sky.clone())).await;
+        let new = store.channels(ME).unwrap().into_iter().find(|c| c.chat.jid == sky).unwrap();
+        assert!(new.chat.unread == 0 && new.chat.is_muted(now()) && new.chat.avatar.is_some());
+        assert_eq!(store.page_before(&sky, None, 99).unwrap().len(), 3);
+
+        // Older posts come once, and then there are none.
+        let before = store.page_before(&museum.jid, None, 99).unwrap();
+        for found in [true, false] {
+            tx.send(Command::Older(museum.jid.clone())).unwrap();
+            wait(&events, |e| *e == Event::Older { chat: museum.jid.clone(), found }).await;
+        }
+        let all = store.page_before(&museum.jid, None, 99).unwrap();
+        assert!(all.len() == before.len() + 3 && all[0].ts < before[0].ts && all.iter().all(|m| m.is_post() && m.sender_name == museum.name));
+        assert_eq!(store.channels(ME).unwrap().into_iter().find(|c| c.chat.jid == museum.jid).unwrap().chat.unread, 2, "old ones are not new");
+
+        let post = before.iter().find(|m| m.kind == Kind::Text && m.reactions.is_empty()).unwrap();
+        tx.send(Command::React { chat: museum.jid.clone(), id: post.id.clone(), emoji: "🎉".into() }).unwrap();
+        wait(&events, |e| *e == Event::Messages(museum.jid.clone())).await;
+        let liked = store.message(&museum.jid, &post.id).unwrap().unwrap();
+        assert!(liked.reactions[0].from_me && liked.detail.post.unwrap().reactions.contains(&("🎉".to_owned(), 1)));
+        // In a chat it is a message like any other.
+        let daniel = Script::read(now()).people["daniel"].jid.clone();
+        tx.send(Command::Forward { from: museum.jid.clone(), ids: vec![post.id.clone()], to: vec![daniel.clone()] }).unwrap();
+        wait(&events, |e| *e == Event::Messages(daniel.clone())).await;
+        let copy = store.page_before(&daniel, None, 1).unwrap().pop().unwrap();
+        assert!(copy.detail.forwarded && copy.detail.post.is_none() && copy.text == post.text);
+
+        tx.send(Command::UnfollowChannel(sky.clone())).unwrap();
+        wait(&events, |e| *e == Event::Messages(sky.clone())).await;
+        assert!(names().len() == 3 && store.page_before(&sky, None, 9).unwrap().is_empty());
+        drop(tx);
+        worker.await.unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn people_answer_and_call() {
         let dir = folder("talk");
         let store = Arc::new(Store::open(std::path::Path::new(":memory:")).unwrap());

@@ -92,7 +92,15 @@ impl Info {
                 .child(div().w(px(84.)).flex_none().text_color(cx.look().t.text2).child(label))
                 .child(grow().child(words(value)))
         };
-        let mut facts_col = col().pt(px(12.)).child(fact(if m.from_me { "Sent" } else { "Received" }, fmt::moment(m.ts, now, h24), cx));
+        let mut facts_col = col().pt(px(12.)).child(fact(if m.from_me { "Sent" } else if m.is_post() { "Posted" } else { "Received" }, fmt::moment(m.ts, now, h24), cx));
+        if let Some(post) = &m.detail.post {
+            let liked: u64 = post.reactions.iter().map(|r| r.1).sum();
+            for (label, n) in [("Views", post.views), ("Reactions", Some(liked).filter(|n| *n > 0)), ("Forwarded", post.forwards)] {
+                if let Some(n) = n {
+                    facts_col = facts_col.child(fact(label, fmt::thousands(n as usize), cx));
+                }
+            }
+        }
         if m.from_me && !group {
             let when = |list: &[(String, i64)]| list.first().map(|r| fmt::moment(r.1, now, h24));
             let read = when(&facts.read).or_else(|| (m.status >= Delivery::Read).then(|| "Yes".into()));

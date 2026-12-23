@@ -1,4 +1,4 @@
-//! Status updates: who posted what in the last day, and the story view that shows them.
+//! Updates: what people shared in the last day, with the story view that shows it, and the channels one follows.
 
 mod story;
 
@@ -10,7 +10,7 @@ use gpui::{
 };
 
 use self::story::{Seen, Story};
-use super::{header, nothing};
+use super::{channels, header};
 use crate::hub::{ActiveHub, Hub, HubEvent};
 use crate::model::*;
 use crate::settings::ActiveSettings;
@@ -270,7 +270,8 @@ impl Render for StatusPane {
             .on_click(|_, window, cx| dialogs::new_status(window, cx));
         let label = |text: &'static str| heading(text, cx).px(px(GUTTER)).pt(px(16.)).pb(px(4.));
         let none = old.is_empty() && new.is_empty();
-        col().size_full().child(header("Status", add, cx)).child(
+        let quiet = if self.failed { "The status updates could not be read. Open Tern again to try once more." } else { "What your contacts share shows up here for 24 hours." };
+        col().size_full().child(header("Updates", add, cx)).child(
             col()
                 .id("statuses")
                 .flex_1()
@@ -280,12 +281,8 @@ impl Render for StatusPane {
                 .child(mine)
                 .when(!new.is_empty(), |el| el.child(label("Recent updates")).children(new))
                 .when(!old.is_empty(), |el| el.child(label("Viewed")).children(old))
-                .when(none && self.failed, |el| {
-                    el.child(nothing("warning-circle", "Updates could not be read", "Open Tern again to try once more.", cx))
-                })
-                .when(none && !self.failed, |el| {
-                    el.child(nothing("circle-dashed", "No updates today", "What your contacts share shows up here for 24 hours.", cx))
-                }),
+                .when(none, |el| el.child(div().px(px(GUTTER)).pt(px(8.)).child(hint(quiet, cx))))
+                .child(channels::section(cx)),
         )
     }
 }

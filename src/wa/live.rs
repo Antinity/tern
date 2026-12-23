@@ -332,8 +332,8 @@ impl Live {
         {
             let mut state = self.state.lock();
             // Whoever waits for older messages is told in time that none came.
-            let State { reads, older, serial, open, .. } = std::mem::take(&mut *state);
-            *state = State { reads, older, serial, open, ..Default::default() };
+            let State { reads, older, serial, open, channels, .. } = std::mem::take(&mut *state);
+            *state = State { reads, older, serial, open, channels, ..Default::default() };
         }
         // Such a session can only be linked anew. The messages do not depend on it.
         if crate::store::is_damaged(&self.paths.session()) {
@@ -438,6 +438,7 @@ impl Live {
         // First, so that an import that is still running stops at its next write.
         self.epoch.fetch_add(1, Ordering::SeqCst);
         self.keep(self.store.wipe());
+        self.state.lock().channels.forget();
         for dir in [self.paths.media(), self.paths.avatars(), self.paths.root.join(history::SPOOL)] {
             if let Err(error) = std::fs::remove_dir_all(&dir)
                 && error.kind() != std::io::ErrorKind::NotFound

@@ -845,7 +845,7 @@ desk: Very happy with it, thank you!
 
 == channel museum | Museum of Slow Machines
 %about Engines, looms, lifts and one very patient typewriter. Open Tuesday to Sunday from 10:00. We post when something turns again.
-%avatar engine
+%avatar wheels
 %verified
 %followers 48210
 %link 0029VaDEMOmuseumSLOW2026
@@ -859,7 +859,7 @@ post old views=24107: The loom on the second floor is resting. It has made four 
 + ❤️ 903
 + 😂 118
 @49 11:05
-post old views=25990: Question of the week from the visitors' book: \"Which one is the exit?\" The lift. It takes a while
+post old views=25990: Question of the week from the visitors' book: "Which one is the exit?" The lift. It takes a while
 + 😂 1630 me
 @12 10:00
 post views=31240: *Good morning.* The museum is open again after the autumn clean. Every gear was brushed by two people with very small brushes
@@ -899,7 +899,7 @@ post next: The film room is full until 14:00. The typewriter has time for you
 
 == channel ferry | Noorderveer Ferries
 %about Timetable changes, storms and the occasional seal. For lost umbrellas, ask at the kiosk on the quay.
-%avatar dusk
+%avatar sea
 %verified
 %followers 12408
 %link 0029VaDEMOferryNOORD2026
@@ -939,7 +939,7 @@ post next: The seal has left. The 14:20 is on its way
 
 == channel hall | Hall Oost Climbing
 %about New routes, opening hours and lost shoes. Kanaal side entrance after 20:00.
-%avatar goat
+%avatar grip
 %followers 2310
 %link 0029VaDEMOhallOOST20262
 %created 95

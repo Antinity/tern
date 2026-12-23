@@ -84,7 +84,7 @@ pub fn all(cx: &App) -> Vec<Cmd> {
         act("push-pin", "Pin or unpin chat", "For the open chat", &["top", "keep"], PinChat, cx),
         act("envelope-simple", "Mark as unread", "For the open chat", &["later"], MarkUnread, cx),
         act("chat-circle", "Chats", "Show the list", &["go"], ShowChats, cx),
-        act("circle-dashed", "Status", "Updates from contacts", &["stories", "updates"], ShowStatus, cx),
+        act("circle-dashed", "Updates", "Status and channels", &["status", "stories", "channels", "news"], ShowStatus, cx),
         act("phone", "Calls", "The call log", &["missed", "history"], ShowCalls, cx),
         act("star", "Starred messages", "", &["favourites", "saved", "bookmarks"], ShowStarred, cx),
         act("gear-six", "Settings", "", &["preferences", "options"], OpenSettings, cx),

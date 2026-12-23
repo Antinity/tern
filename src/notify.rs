@@ -25,6 +25,10 @@ pub fn should_notify(s: &Settings, f: &Facts) -> bool {
     if !s.notify || f.seen || f.chat.jid == STATUS_CHAT {
         return false;
     }
+    // Channels are muted until somebody unmutes one, and nothing else brings a post through.
+    if f.chat.is_channel() {
+        return !f.chat.is_muted(f.now) && !s.is_quiet(f.hour);
+    }
     let keyword = names_any(f.text, &s.keywords);
     match f.chat.alert {
         AlertRule::Never => return false,
@@ -213,6 +217,15 @@ mod tests {
         assert!(ask(&s, &c, "this is URGENT", false, 12));
         c.alert = AlertRule::Never;
         assert!(!ask(&s, &c, "urgent", true, 12));
+    }
+
+    #[test]
+    fn a_channel_is_silent_unless_it_was_unmuted() {
+        let s = Settings { keywords: vec!["storm".into()], focus_hours: true, focus_from: 22, focus_to: 7, ..Default::default() };
+        let c = Chat { jid: "1@newsletter".into(), kind: ChatKind::Channel, muted_until: i64::MAX, ..chat() };
+        assert!(!ask(&s, &c, "A storm is coming", true, 12));
+        let c = Chat { muted_until: 0, ..c };
+        assert!(ask(&s, &c, "The first boat", false, 12) && !ask(&s, &c, "The first boat", false, 23));
     }
 
     #[test]

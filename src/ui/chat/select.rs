@@ -437,7 +437,9 @@ impl Conversation {
                 nav::copy(text.collect::<Vec<_>>().join("\n"), if many { "Messages" } else { "Message" }, window, cx);
                 d2(window, cx)
             }))
-            .child(icon_button("choose-delete", "trash", "Delete").keys("Del").disabled(none).on_click(cx.listener(|this, _, window, cx| this.delete_picked(window, cx))))
+            .when(ChatKind::of(&self.jid) != ChatKind::Channel, |el| {
+                el.child(icon_button("choose-delete", "trash", "Delete").keys("Del").disabled(none).on_click(cx.listener(|this, _, window, cx| this.delete_picked(window, cx))))
+            })
             .child(button("choose-forward", "Forward").primary().icon("share-fat").disabled(live.is_empty()).on_click(move |_, window, cx| {
                 // The dialog gives the keyboard back to where it was, so that is decided first.
                 d3(window, cx);
