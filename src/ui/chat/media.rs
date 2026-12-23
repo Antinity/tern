@@ -32,11 +32,20 @@ pub fn fit(width: u32, height: u32) -> (f32, f32) {
     ((w * scale).max(150.), (h * scale).max(90.))
 }
 
-/// Files that run something when they are opened.
+/// Files that run something when they are opened, or lead to something that does.
 pub fn is_risky(name: &str) -> bool {
-    const RISKY: [&str; 20] = [
-        "exe", "msi", "bat", "cmd", "ps1", "js", "vbs", "lnk", "scr", "jar", "com", "pif", "hta", "wsf", "reg", "vbe", "jse", "msix",
-        "appx", "url",
+    const RISKY: &[&str] = &[
+        // programs and installers
+        "exe", "com", "scr", "pif", "msi", "msp", "mst", "msix", "msixbundle", "appx", "appxbundle", "appinstaller", "application",
+        "appref-ms", "gadget", "jar", "jnlp", "diagcab", "xll",
+        // scripts
+        "bat", "cmd", "ps1", "psm1", "psd1", "ps1xml", "js", "jse", "vbs", "vbe", "wsf", "wsh", "wsc", "sct", "hta", "py", "pyw",
+        // parts of Windows, its settings, shortcuts and help
+        "msc", "cpl", "inf", "reg", "scf", "lnk", "url", "website", "settingcontent-ms", "library-ms", "search-ms", "chm", "hlp",
+        // disks, which hide the mark of files from the internet
+        "iso", "img", "vhd", "vhdx",
+        // documents with macros
+        "docm", "dotm", "xlsm", "xltm", "xlam", "pptm", "potm", "ppsm", "ppam", "sldm",
     ];
     // Windows ignores trailing dots and spaces, so "setup.exe. " still runs.
     let name = name.trim_end_matches(['.', ' ']);
@@ -809,10 +818,13 @@ mod tests {
 
     #[test]
     fn programs_are_recognised() {
-        for name in ["a.exe", "A.EXE", "report.pdf.scr", "x.js", "setup.exe.", "setup.exe "] {
+        for name in [
+            "a.exe", "A.EXE", "report.pdf.scr", "x.js", "setup.exe.", "setup.exe ", "a.msc", "a.cpl", "a.scf", "a.chm", "a.iso", "a.img",
+            "a.vhd", "a.application", "a.appref-ms", "a.jar", "a.reg", "a.lnk", "a.url", "a.hta", "a.wsf", "a.ps1", "Bill.DOCM", "a.xlsm", "a.pptm",
+        ] {
             assert!(is_risky(name), "{name}");
         }
-        for name in ["a.pdf", "exe", "photo.jpg", "", "notes.exe.txt"] {
+        for name in ["a.pdf", "exe", "photo.jpg", "", "notes.exe.txt", "a.docx", "a.xlsx", "a.zip"] {
             assert!(!is_risky(name), "{name}");
         }
     }
