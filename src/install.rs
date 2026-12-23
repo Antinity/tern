@@ -6,8 +6,9 @@
 use std::fs::{self, File};
 use std::io::{self, Read as _, Write as _};
 use std::os::windows::ffi::OsStringExt as _;
-use std::os::windows::fs::OpenOptionsExt as _;
+use std::os::windows::fs::{FileTypeExt as _, OpenOptionsExt as _};
 use std::os::windows::io::AsRawHandle as _;
+use std::os::windows::process::CommandExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -17,8 +18,9 @@ use windows::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, PROPERTYKEY, SetHa
 use windows::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_DELETE_ON_CLOSE};
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile, STGM_READ,
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile, STGM_READ, STGM_READWRITE,
 };
+use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::Win32::UI::Shell::{
@@ -248,7 +250,7 @@ fn parts(exe: &Path) -> Vec<(PathBuf, PathBuf)> {
 fn copy_all(parts: &[(PathBuf, PathBuf)], dir: &Path, tell: &dyn Fn(Step)) -> anyhow::Result<u64> {
     let fresh = dir.join(FRESH);
     let done = (|| {
-        let _ = fs::remove_dir_all(&fresh);
+        let _ = remove_tree(&fresh);
         let failed = |path: &Path, error: io::Error| anyhow!("{} could not be written: {}", path.display(), reason(&error));
         fs::create_dir_all(&fresh).map_err(|e| failed(dir, e))?;
         let total = parts.iter().filter_map(|(from, _)| from.metadata().ok()).map(|m| m.len()).sum::<u64>().max(1);
@@ -276,7 +278,7 @@ fn copy_all(parts: &[(PathBuf, PathBuf)], dir: &Path, tell: &dyn Fn(Step)) -> an
         remove_soon(&aside);
         Ok(copied)
     })();
-    let _ = fs::remove_dir_all(&fresh);
+    let _ = remove_tree(&fresh);
     // Nothing but an empty folder may be left of an attempt that failed, and then not even that.
     let _ = fs::remove_dir(dir);
     done
@@ -333,11 +335,30 @@ fn swap(dir: &Path, fresh: &Path, aside: &Path, names: &[PathBuf]) -> Result<(),
     Ok(())
 }
 
+/// Removes a folder with everything in it, as far as that goes, and says what was in the way first.
+///
+/// The one of the standard library opens folders in a way that is refused below `%LOCALAPPDATA%\Programs` on
+/// some computers, even for an empty folder.
+fn remove_tree(dir: &Path) -> io::Result<()> {
+    let mut done = Ok(());
+    for file in fs::read_dir(dir)?.flatten() {
+        let (path, kind) = (file.path(), file.file_type());
+        done = done.and(match kind {
+            Ok(k) if k.is_dir() => remove_tree(&path),
+            // A link to a folder goes, and not what it leads to.
+            Ok(k) if k.is_symlink_dir() => fs::remove_dir(&path),
+            _ => fs::remove_file(&path),
+        });
+    }
+    let last = fs::remove_dir(dir);
+    done.and(last)
+}
+
 /// Removes a folder now, or leaves it to the next start of Tern: a program that has just ended is let go of a
 /// moment later, and a virus scanner may be looking at it.
 fn remove_soon(folder: &Path) {
     for _ in 0..10 {
-        if fs::remove_dir_all(folder).is_ok() || !folder.exists() {
+        if remove_tree(folder).is_ok() || !folder.exists() {
             return;
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -351,7 +372,7 @@ pub fn tidy() {
         return;
     }
     let old = fs::read_dir(dir).into_iter().flatten().flatten().filter(|f| is_aside(&f.file_name().to_string_lossy()));
-    old.for_each(|f| drop(fs::remove_dir_all(f.path())));
+    old.for_each(|f| drop(remove_tree(&f.path())));
 }
 
 fn is_aside(name: &str) -> bool {
@@ -396,7 +417,7 @@ pub fn uninstall(dir: &Path, with_data: bool, tell: &dyn Fn(Step)) -> anyhow::Re
     if with_data {
         let emoji = platform::emoji_dir()?;
         for folder in [&data, &emoji] {
-            if let Err(error) = fs::remove_dir_all(folder)
+            if let Err(error) = remove_tree(folder)
                 && error.kind() != io::ErrorKind::NotFound
             {
                 notes.push(format!("{} could not be deleted completely: {}", folder.display(), reason(&error)));
@@ -419,7 +440,7 @@ fn remove_files(dir: &Path, except_program: bool) {
         let _ = fs::remove_file(dir.join(file));
     }
     let left = fs::read_dir(dir).into_iter().flatten().flatten().filter(|f| is_aside(&f.file_name().to_string_lossy()));
-    left.for_each(|f| drop(fs::remove_dir_all(f.path())));
+    left.for_each(|f| drop(remove_tree(&f.path())));
     // A folder with anything in it is refused by Windows, which is what keeps other people's files safe.
     for folder in files.iter().filter_map(|f| f.parent()).filter(|f| !f.as_os_str().is_empty()) {
         let _ = fs::remove_dir(dir.join(folder));
@@ -451,12 +472,17 @@ pub fn finish(dir: &Path) -> io::Result<()> {
     fs::create_dir(&folder)?;
     let copy = folder.join(EXE);
     fs::copy(std::env::current_exe()?, &copy)?;
-    // Nobody is there to remove the copy after it: Windows does that when it ends and with it closes the last
-    // handles to the file and to its folder, in this order.
-    let held = [goes_when_closed(&copy)?, goes_when_closed(&folder)?];
-    for file in &held {
+    // Nobody is there to remove the copy after it. Windows does that when the last handles to the file and to its
+    // folder are closed, which the copy inherits and hands on, see `sweep`. A folder only goes when it is empty,
+    // and handles are closed from the lowest one up, so that of the folder has to be the higher one.
+    let file = goes_when_closed(&copy)?;
+    let mut folders = vec![goes_when_closed(&folder)?];
+    while folders.last().is_some_and(|f| f.as_raw_handle() < file.as_raw_handle()) {
+        folders.push(goes_when_closed(&folder)?);
+    }
+    for held in [Some(&file), folders.last()].into_iter().flatten() {
         // SAFETY: the handle is open.
-        unsafe { SetHandleInformation(HANDLE(file.as_raw_handle()), HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT) }?;
+        unsafe { SetHandleInformation(HANDLE(held.as_raw_handle()), HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT) }?;
     }
     // Not from the folder that has to go.
     let mut command = detached(&copy);
@@ -475,21 +501,20 @@ pub fn sweep(dir: &Path) {
     for _ in 0..600 {
         // Tern was installed again in the meantime.
         if dir.join(LIST).exists() {
-            return;
+            break;
         }
-        if fs::remove_file(&exe).is_ok() || !exe.exists() {
-            // Somebody may still be looking at the folder.
-            for _ in 0..50 {
-                let left = fs::read_dir(dir).is_ok_and(|mut files| files.next().is_some());
-                if left || fs::remove_dir(dir).is_ok() || !dir.exists() {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            return;
+        let gone = fs::remove_file(&exe).is_ok() || !exe.exists();
+        // Somebody may still be looking at the folder, and what else is in it is not ours.
+        let left = fs::read_dir(dir).is_ok_and(|mut files| files.next().is_some());
+        if gone && (left || fs::remove_dir(dir).is_ok() || !dir.exists()) {
+            break;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+    // A program that runs is not deleted, not even when it is the last to close its own file. So a program of
+    // Windows inherits the handles and closes them two seconds later, when this one is gone.
+    let windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()));
+    let _ = detached(&windows.join("System32\\ping.exe")).args(["-n", "3", "127.0.0.1"]).creation_flags(CREATE_NO_WINDOW.0).spawn();
 }
 
 /// Starts Tern where it was installed.
@@ -578,7 +603,8 @@ fn write_link(link: &Path, exe: &Path) -> windows::core::Result<()> {
     unsafe {
         let shell: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         let file: IPersistFile = shell.cast()?;
-        if file.Load(&HSTRING::from(link), STGM_READ).is_err() {
+        // To be read only, it could not be saved again.
+        if file.Load(&HSTRING::from(link), STGM_READWRITE).is_err() {
             shell.SetDescription(&HSTRING::from("WhatsApp, without a browser"))?;
             shell.SetIconLocation(&HSTRING::from(exe), 0)?;
         }
@@ -744,6 +770,24 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_goes_as_far_as_it_can_and_links_are_not_followed() {
+        let (dir, other) = (Temp::new("tree"), Temp::new("linked"));
+        other.write("precious.txt", "mine");
+        for f in ["a.txt", "one/b.txt", "one/two/c.txt"] {
+            dir.write(f, "x");
+        }
+        let link = Command::new("cmd").args(["/c", "mklink", "/J"]).arg(dir.0.join("one\\link")).arg(&other.0).output().unwrap();
+        assert!(link.status.success(), "{link:?}");
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(dir.0.join("one/b.txt")).unwrap();
+        assert_eq!(remove_tree(&dir.0).unwrap_err().raw_os_error(), Some(32));
+        assert_eq!(dir.all(), ["one/", "one/b.txt"]);
+        drop(held);
+        remove_tree(&dir.0).unwrap();
+        assert!(!dir.0.exists());
+        assert_eq!(other.all(), ["precious.txt"]);
+    }
+
+    #[test]
     fn a_failure_half_way_leaves_the_old_version() {
         let (old, new) = (download("before", "1", &["a.txt"]), download("after", "2", &["a.txt", "b.txt"]));
         let to = Temp::new("half");
@@ -852,7 +896,7 @@ mod tests {
             // SAFETY: as in write_link.
             unsafe {
                 let shell: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
-                shell.cast::<IPersistFile>().unwrap().Load(&HSTRING::from(link.as_path()), STGM_READ).unwrap();
+                shell.cast::<IPersistFile>().unwrap().Load(&HSTRING::from(link.as_path()), STGM_READWRITE).unwrap();
                 shell
             }
         };

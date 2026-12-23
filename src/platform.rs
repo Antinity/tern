@@ -433,7 +433,9 @@ pub fn data_root() -> anyhow::Result<PathBuf> {
 pub fn data_dir(profile: &str) -> anyhow::Result<PathBuf> {
     let dir = data_root()?.join(profile);
     let probe = dir.join("probe.tmp");
-    let made = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&probe, [])).and_then(|()| std::fs::remove_file(&probe));
+    // Where even looking is not allowed, an existing folder seems to be in its own way. Writing says why.
+    let made = std::fs::create_dir_all(&dir).or_else(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { Ok(()) } else { Err(e) });
+    let made = made.and_then(|()| std::fs::write(&probe, [])).and_then(|()| std::fs::remove_file(&probe));
     if let Err(error) = made {
         let advice = if PORTABLE.is_some() {
             " This is the portable Tern, which keeps everything beside the program. Move its folder to a place where you can save files."

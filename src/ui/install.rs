@@ -20,7 +20,7 @@ use crate::theme::{ActiveLook, Effect};
 
 /// The uninstaller asks less.
 fn window_size(job: Job) -> [f32; 2] {
-    if job == Job::Install { [560., 400.] } else { [500., 280.] }
+    if job == Job::Install { [560., 380.] } else { [500., 264.] }
 }
 
 /// Shows the window until it is closed. The answer is the exit code: 0 if what was asked for was done.
@@ -188,9 +188,10 @@ impl Setup {
     // ---- what is on screen ----------------------------------------------------------------------
 
     fn head(&self, cx: &App) -> Div {
+        let (install, done) = (self.job == Job::Install, matches!(self.stage, Stage::Done(_)));
         let version = match &self.before {
-            Some(b) if self.job == Job::Install && b.version == VERSION => format!("Version {VERSION} is installed already"),
-            Some(b) if self.job == Job::Install => format!("Version {VERSION}, replaces {}", b.version),
+            Some(b) if install && !done && b.version == VERSION => format!("Version {VERSION} is installed already"),
+            Some(b) if install && !done => format!("Version {VERSION}, replaces {}", b.version),
             _ => format!("Version {VERSION}"),
         };
         row()
@@ -200,8 +201,9 @@ impl Setup {
             .pt(px((BAR - 26.) / 2.))
             .px(px(GUTTER))
             .gap(px(12.))
-            .child(img("app/tern.png").flex_none().size(px(44.)).object_fit(ObjectFit::Contain))
-            .child(col().gap(px(1.)).child(title("Tern", cx)).child(hint(version, cx)))
+            // The picture has a little air around it, and what is seen of it stands on the gutter.
+            .child(img("app/tern.png").flex_none().size(px(44.)).ml(px(-2.)).object_fit(ObjectFit::Contain))
+            .child(col().gap(px(1.)).child(title(if install || done { "Tern" } else { "Uninstall Tern" }, cx)).child(hint(version, cx)))
     }
 
     /// What can be chosen about the installation.
@@ -252,7 +254,7 @@ impl Setup {
         let about = if self.with_data {
             "This cannot be undone. Your phone will still list this computer: remove it there under Settings > Linked devices."
         } else {
-            "Otherwise they stay here, and Tern finds them when you install it again."
+            "Otherwise they stay, for when you install Tern again."
         };
         let label = "Also delete my messages and settings on this computer";
         section("", cx)

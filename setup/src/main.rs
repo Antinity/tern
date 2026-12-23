@@ -11,7 +11,7 @@ use std::io::{Error, ErrorKind, Result};
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::process::{Command, exit};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tern_setup::{program_end, unpack};
 use windows::Win32::Foundation::HANDLE;
@@ -37,7 +37,6 @@ fn main() {
 }
 
 fn run(args: &[OsString], quiet: bool) -> Result<i32> {
-    let started = Instant::now();
     let splash = (!quiet).then(splash::Splash::soon);
     let exe = std::fs::read(std::env::current_exe()?)?;
     let payload = program_end(&exe).map(|end| &exe[end..]).filter(|p| !p.is_empty());
@@ -46,8 +45,6 @@ fn run(args: &[OsString], quiet: bool) -> Result<i32> {
     let folder = Folder::new()?;
     unpack(payload, &folder.0)?;
     drop(exe);
-    // Only seen by whoever measures: a windows program has nowhere to write unless it is given one.
-    println!("unpacked in {} ms", started.elapsed().as_millis());
     let mut tern = Command::new(folder.0.join("tern.exe")).arg("--install").args(args).spawn()?;
     if let Some(splash) = splash {
         // SAFETY: the handle belongs to `tern`, which outlives the call.
