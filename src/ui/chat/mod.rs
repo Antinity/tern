@@ -1249,6 +1249,13 @@ impl Conversation {
             let jid = self.jid.clone();
             move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| cx.hub().read(cx).send(Command::Call { chat: jid.clone(), video })
         };
+        // What is left for the name beside the picture, the menu, the way back and three more buttons. Where that is
+        // too little to read it, the three are in the menu.
+        let across = match self.list.viewport_bounds().size.width {
+            width if width > px(0.) => width,
+            _ => px(f32::MAX),
+        };
+        let tight = across - chat_captions_width(cx) - px(if narrow { 270. } else { 230. }) < px(80.);
         // The button around the name reaches 6 px out to both sides, so that the picture itself is on the gutter.
         bar()
             .pl(px(if narrow { EDGE } else { GUTTER - 7. }) + lights_width(false, cx) * if narrow { 1. } else { 0. })
@@ -1293,14 +1300,16 @@ impl Conversation {
                         .on_click(move |_, window, cx| nav::info(Page::Chat(jid.clone()), window, cx)),
                 ),
             )
-            .when(calls, |el| {
+            .when(calls && !tight, |el| {
                 el.child(icon_button("video-call", "video-camera", "Video call").on_bar().on_click(call(true)))
                     .child(icon_button("voice-call", "phone", "Voice call").on_bar().on_click(call(false)))
             })
-            .child(icon_button("find", "magnifying-glass", "Search in this chat").keys(&keys::of::<SearchChat>(cx)).on_bar().active(self.search.is_some()).on_click(cx.listener(|this, _, window, cx| {
-                if this.search.is_some() { this.end_search(window, cx) } else { this.search(window, cx) }
-            })))
-            .child(icon_button("chat-menu", "dots-three-vertical", "Chat menu").on_bar().on_open(move |at, window, cx| chat_menu(&jid2, at, window, cx)))
+            .when(!tight, |el| {
+                el.child(icon_button("find", "magnifying-glass", "Search in this chat").keys(&keys::of::<SearchChat>(cx)).on_bar().active(self.search.is_some()).on_click(cx.listener(|this, _, window, cx| {
+                    if this.search.is_some() { this.end_search(window, cx) } else { this.search(window, cx) }
+                })))
+            })
+            .child(icon_button("chat-menu", "dots-three-vertical", "Chat menu").on_bar().on_open(move |at, window, cx| chat_menu(&jid2, at, tight.then_some(calls), window, cx)))
     }
 
     fn pinned(&self, look: &Look, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1578,7 +1587,8 @@ fn name_text(m: &Message) -> String {
     crate::store::name_mentions(&m.text, &m.detail.mentions)
 }
 
-fn chat_menu(jid: &str, at: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+/// `also` is set when the header has no room for its buttons, and says whether calling is one of them.
+fn chat_menu(jid: &str, at: Bounds<Pixels>, also: Option<bool>, window: &mut Window, cx: &mut App) {
     let Some(chat) = cx.hub().read(cx).chat(jid) else { return };
     let j = jid.to_owned();
     let with = |f: fn(String, &mut Window, &mut App)| {
@@ -1590,7 +1600,12 @@ fn chat_menu(jid: &str, at: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
     let group = chat.is_group();
     let name = chat.name.clone();
     let (j1, j2, n2) = (j.clone(), j.clone(), name.clone());
+    let call = |video: bool| send(Command::Call { chat: j.clone(), video });
     let menu = Menu::new()
+        .when(also == Some(true), |m| m.item("video-camera", "Video call", call(true)).item("phone", "Voice call", call(false)))
+        .when(also.is_some(), |m| {
+            m.item("magnifying-glass", "Search in this chat", |window, cx| window.dispatch_action(Box::new(SearchChat), cx)).keys(&keys::of::<SearchChat>(cx)).line()
+        })
         .item("info", if group { "Group info" } else { "Chat info" }, with(|j, w, cx| nav::info(Page::Chat(j), w, cx)))
         .keys(&keys::of::<ToggleInfo>(cx))
         .item("image", "Media, files and links", with(|j, w, cx| nav::info(Page::Media(j), w, cx)))
