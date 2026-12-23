@@ -88,16 +88,20 @@ impl Status {
     fn post(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ready) = self.ready(cx) else { return };
         let hub = cx.hub();
-        match ready {
-            Ready::Words(text) => hub.read(cx).send(Command::PostStatus(text)),
+        let said = match ready {
+            Ready::Words(text) => {
+                hub.read(cx).send(Command::PostStatus(text));
+                "Status posted"
+            }
             Ready::Picture { caption } => {
                 let Some(shot) = self.shot.take() else { return };
                 // It is on the screen for a few seconds; HD would only take longer to get there.
                 let upload = Upload::File { path: shot.path, caption, as_document: false, hd: false };
                 hub.read(cx).send_media(STATUS_CHAT, upload, None);
+                "Your status is on its way"
             }
-        }
-        nav::toast(nav::Toast::new("Status posted").icon("circle-dashed"), window, cx);
+        };
+        nav::toast(nav::Toast::new(said).icon("circle-dashed"), window, cx);
         cx.emit(DismissEvent)
     }
 
@@ -121,6 +125,9 @@ impl Status {
 
     /// Takes the first of these files, or says why it cannot be a status.
     fn offer(&mut self, paths: Vec<PathBuf>, pasted: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if paths.len() > 1 {
+            nav::toast(nav::Toast::new("A status is one photo or video. The first of these was taken.").icon("info"), window, cx);
+        }
         let Some(path) = paths.into_iter().next() else { return };
         self.problem = None;
         let look = cx.background_spawn({
