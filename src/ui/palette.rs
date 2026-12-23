@@ -21,7 +21,7 @@ use crate::settings::ActiveSettings;
 use crate::store::{SearchFilter, name_mentions};
 use crate::theme::ActiveLook;
 use crate::ui::fmt;
-use crate::ui::kit::*;
+use crate::ui::kit::{self, *};
 use crate::ui::nav;
 use crate::ui::sidebar::row::{first_name, line, words};
 use crate::ui::sidebar::excerpt;
@@ -155,7 +155,16 @@ impl Palette {
                 }
             }
             found.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
-            found.into_iter().take(if only { 60 } else { 12 }).map(|(_, i)| i).collect()
+            found.truncate(if only { 60 } else { 12 });
+            // The best result stays first; what is of its kind follows, or a heading would come twice.
+            let mut kinds: Vec<&str> = vec![];
+            for (_, i) in &found {
+                if !kinds.contains(&group(&i.target)) {
+                    kinds.push(group(&i.target))
+                }
+            }
+            found.sort_by_key(|(_, i)| kinds.iter().position(|k| *k == group(&i.target)));
+            found.into_iter().map(|(_, i)| i).collect()
         };
         self.items.extend(self.messages.iter().cloned().map(|m| plain(Target::Message(Box::new(m)))));
         self.at = self.at.min(self.items.len().saturating_sub(1));
@@ -263,7 +272,7 @@ impl Palette {
                     _ => String::new(),
                 };
                 let unread = (c.unread > 0).then(|| count(c.unread, c.is_muted(now()), cx).into_any_element());
-                (avatar(&c.jid, &c.name, c.avatar.as_deref(), FACE).into_any_element(), lit(&c.name), Some(about.into_any_element()), unread)
+                (avatar(&c.jid, &c.name, c.avatar.as_deref(), FACE).into_any_element(), lit(&c.name), Some(kit::words(about).into_any_element()), unread)
             }
             Target::Person(p) => {
                 said.push_str(&private(&p.name, cx));
@@ -297,11 +306,11 @@ impl Palette {
                     false => String::new(),
                 };
                 let body = if hidden { SharedString::from(private(&text, cx)).into_any_element() } else { marked(&text, query, cx).into_any_element() };
-                let below = row().min_w_0().when(!who.is_empty(), |el| el.child(div().flex_none().child(who))).child(line(body)).into_any_element();
+                let below = row().min_w_0().when(!who.is_empty(), |el| el.child(div().flex_none().child(kit::words(who)))).child(line(body)).into_any_element();
                 let when = div().relative().top(drop(13.5, 11.5)).text_size(px(11.5)).text_color(t.text3).child(fmt::row(m.ts, now(), cx.settings().clock_24h));
                 (
                     avatar(&m.chat, &chat, face.as_deref(), FACE).into_any_element(),
-                    SharedString::from(private(&chat, cx)).into_any_element(),
+                    shown(&chat, cx).into_any_element(),
                     Some(below),
                     Some(when.into_any_element()),
                 )

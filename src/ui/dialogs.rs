@@ -87,6 +87,14 @@ fn cancel<V: EventEmitter<DismissEvent>>(cx: &Context<V>) -> Button {
     button("cancel", "Cancel").on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
 }
 
+/// Below the last row of a list that runs to the end of a dialog.
+const LIST_END: f32 = 8.;
+
+/// A heading and what it is the heading of, closer to each other than to what else is there.
+fn labelled(text: impl Into<gpui::SharedString>, what: impl IntoElement, cx: &App) -> gpui::Div {
+    col().gap(px(6.)).child(heading(text, cx).line_height(px(16.))).child(what)
+}
+
 /// A multi-line field in the same frame as [`field`]. The editor's own padding is as wide as the field's.
 pub(super) fn area(state: &Entity<TextareaState>, height: f32, label: &'static str, cx: &App) -> gpui::Div {
     div()

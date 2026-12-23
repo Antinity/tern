@@ -15,7 +15,7 @@ use crate::hub::{ActiveHub, Hub, HubEvent};
 use crate::model::*;
 use crate::settings::ActiveSettings;
 use crate::theme::ActiveLook;
-use crate::ui::kit::*;
+use crate::ui::kit::{self, *};
 use crate::ui::nav::{self, Place};
 use crate::ui::sidebar::row::{frame, line, lines, when, words};
 use crate::ui::{dialogs, fmt};
@@ -162,7 +162,7 @@ impl StatusPane {
         let size = f32::from(look.row_avatar());
         let time = fmt::row(last.ts, now(), cx.settings().clock_24h);
         let (first, second, between) = lines(&look);
-        let what = private(&words(last.kind, &last.text), cx);
+        let what = shown(&words(last.kind, &last.text), cx);
         let inner = row()
             .size_full()
             .min_w_0()
@@ -177,7 +177,7 @@ impl StatusPane {
                         row()
                             .h(px(first))
                             .gap(px(8.))
-                            .child(line(name.clone()).flex_1().text_size(px(14.)).line_height(px(first)).font_weight(FontWeight::MEDIUM))
+                            .child(line(kit::words(name.clone())).flex_1().text_size(px(14.)).line_height(px(first)).font_weight(FontWeight::MEDIUM))
                             .child(when(time, t.text3)),
                     )
                     .child(
