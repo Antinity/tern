@@ -41,6 +41,9 @@ const WAITING: &str = "Waiting for this message. Open WhatsApp on your phone.";
 /// Set in the store when the session file could not be deleted while it was still open.
 const DEAD_SESSION: &str = "session_dead";
 
+/// The number of no connection, for when what one says about itself does not matter any more.
+const NOBODY: u64 = 0;
+
 /// What the library hands over, with the number of the connection it came from.
 type FromLibrary = (u64, Inbound, Arc<Client>);
 
@@ -199,7 +202,7 @@ pub async fn run(
                 Some(Command::Logout) => {
                     let client = app.client.read().clone();
                     if let Some(client) = client {
-                        let _ = tokio::time::timeout(Duration::from_secs(8), client.logout()).await;
+                        let _ = app.attend(tokio::time::timeout(Duration::from_secs(8), client.logout()), &mut lib_rx).await;
                     }
                     app.stop(bot.take(), &mut lib_rx).await;
                     app.forget_everything().await;
@@ -368,27 +371,28 @@ impl Live {
 
     /// Closes the connection. What had arrived is still stored, and the library waits for that.
     async fn stop(self: &Arc<Self>, bot: Option<BotHandle>, from: &mut UnboundedReceiver<FromLibrary>) {
-        /// No connection has this number.
-        const NONE: u64 = 0;
         self.abandon_call().await;
         self.online.store(false, Ordering::Relaxed);
         *self.client.write() = None;
-        if let Some(bot) = bot {
-            let mut end = std::pin::pin!(tokio::time::timeout(Duration::from_secs(2), bot.shutdown()));
-            loop {
-                tokio::select! {
-                    ended = &mut end => {
-                        if ended.is_err() {
-                            log::warn!("the connection did not close in time");
-                        }
-                        break;
-                    }
-                    Some(item) = from.recv() => { self.take_in(item, NONE); }
-                }
-            }
+        if let Some(bot) = bot
+            && self.attend(tokio::time::timeout(Duration::from_secs(2), bot.shutdown()), from).await.is_err()
+        {
+            log::warn!("the connection did not close in time");
         }
         while let Ok(item) = from.try_recv() {
-            self.take_in(item, NONE);
+            self.take_in(item, NOBODY);
+        }
+    }
+
+    /// Does something that ends the connection, without leaving the library waiting for its messages
+    /// to be stored: until they are, it does not finish either.
+    async fn attend<T>(self: &Arc<Self>, work: impl Future<Output = T>, from: &mut UnboundedReceiver<FromLibrary>) -> T {
+        let mut work = std::pin::pin!(work);
+        loop {
+            tokio::select! {
+                done = &mut work => return done,
+                Some(item) = from.recv() => { self.take_in(item, NOBODY); }
+            }
         }
     }
 
