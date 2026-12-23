@@ -12,6 +12,7 @@ mod who;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -19,10 +20,10 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
-    InteractiveElement, IntoElement, ListAlignment, ListOffset, ListState, ParentElement, Pixels, Render, Rgba, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas, div, point, prelude::FluentBuilder, px, size,
+    InteractiveElement, IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListState, ParentElement, Pixels, Render, Rgba, Role, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder, px,
 };
-use gpui_component::input::{InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState, MovePageDown, MovePageUp, MoveToEnd, MoveToStart};
 
 use self::bubble::{Ctx, State};
 use self::composer::{Composer, ComposerEvent};
@@ -42,6 +43,12 @@ use crate::wa::Command;
 /// How much further out than its content a highlight reaches.
 const REACH: f32 = 8.;
 const PAGE: usize = 80;
+/// More is read when only this many rows are left in the direction of scrolling.
+const AHEAD: usize = 14;
+/// How much of what is on screen a key moves; the rest stays, to find one's place by.
+const STEP: f32 = 0.86;
+/// The search looks things up once nothing was typed for this long.
+const TYPED: Duration = Duration::from_millis(120);
 /// Messages closer together than this look like one breath.
 const RUN: i64 = 5 * 60;
 const ALBUM: i64 = 2 * 60;
@@ -141,6 +148,56 @@ fn difference(old: &[String], new: &[String]) -> Option<(std::ops::Range<usize>,
     let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
     let tail = old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(|(a, b)| a == b).count();
     Some((head..old.len() - tail, new.len() - head - tail))
+}
+
+// ---- messages that can still be undone ---------------------------------------------------------
+
+/// Begins the id of a message that is not in the archive yet, because it can still be taken back.
+const HELD: &str = "held-";
+
+fn is_held(m: &Message) -> bool {
+    m.id.starts_with(HELD)
+}
+
+/// What waits for its Undo to pass in this chat, as messages on their way. `known` are the ones shown now:
+/// one that is among them stays the same.
+fn held(jid: &str, known: &[Arc<Message>], cx: &App) -> Vec<Arc<Message>> {
+    let hub = cx.hub();
+    let hub = hub.read(cx);
+    let of = |h: &crate::hub::Held| {
+        let id = format!("{HELD}{}", h.token);
+        if let Some(m) = known.iter().rev().find(|m| m.id == id) {
+            return m.clone();
+        }
+        let w = &h.written;
+        let (text, _) = composer::text::outgoing(&w.text, &composer::text::relink(&w.text, &w.people));
+        let quoted = w.quote.as_ref().and_then(|id| [jid, STATUS_CHAT].iter().find_map(|chat| hub.store.message(chat, id).ok().flatten()));
+        let detail = Detail {
+            quote: quoted.map(|m| Quote { id: m.id, sender: m.sender, sender_name: m.sender_name, from_me: m.from_me, kind: m.kind, text: m.text }),
+            mentions: w.people.iter().map(|(name, jid)| (user_of(jid).to_owned(), name.clone())).collect(),
+            ..Default::default()
+        };
+        Arc::new(Message {
+            id,
+            chat: jid.to_owned(),
+            sender: hub.me.jid.clone(),
+            sender_name: "You".into(),
+            from_me: true,
+            ts: now(),
+            kind: Kind::Text,
+            text,
+            status: Delivery::Pending,
+            starred: false,
+            pinned: false,
+            deleted: false,
+            edited: false,
+            detail,
+            reactions: vec![],
+            votes: vec![],
+            has_thumb: false,
+        })
+    };
+    hub.held.iter().filter(|h| h.written.chat == jid).map(of).collect()
 }
 
 // ---- preview ----------------------------------------------------------------------------------
@@ -329,9 +386,15 @@ pub struct Conversation {
     glide: Rc<RefCell<flow::Glide>>,
     unread: Option<(String, usize)>,
     past: Past,
+    /// An old part of the chat is shown: the archive has newer messages than the last one here.
+    below: bool,
     composer: Entity<Composer>,
+    /// Has the keyboard while messages are being selected and there is no field to write in.
+    focus: FocusHandle,
     chosen: Option<HashSet<String>>,
     search: Option<Search>,
+    /// Looks for what was typed last. A new one takes its place, and with it goes its answer.
+    finding: Option<Task<()>>,
     flash: Option<String>,
     unflash: Option<Task<()>>,
     /// Arrived while the chat was open: these play their entrance.
@@ -365,7 +428,9 @@ impl Conversation {
             log::error!("reading a chat: {error:#}");
             vec![]
         });
-        let msgs: Vec<Arc<Message>> = msgs.into_iter().map(Arc::new).collect();
+        let read = msgs.len();
+        let mut msgs: Vec<Arc<Message>> = msgs.into_iter().map(Arc::new).collect();
+        msgs.extend(held(&jid, &[], cx));
         // The line goes above the oldest unread message and stays there while the chat is open.
         let line = (unread > 0).then(|| msgs.iter().filter(|m| !m.from_me && m.kind != Kind::Notice).rev().take(unread).last()).flatten();
         let line = line.map(|m| (m.id.clone(), unread));
@@ -380,9 +445,9 @@ impl Conversation {
             let weak = weak.clone();
             move |e, _, cx| {
                 // The list is still borrowed while it reports a scroll.
-                let (weak, top) = (weak.clone(), e.visible_range.start);
+                let (weak, seen) = (weak.clone(), e.visible_range.clone());
                 cx.defer(move |cx| {
-                    weak.update(cx, |this, cx| this.scrolled(top, cx)).ok();
+                    weak.update(cx, |this, cx| this.scrolled(seen, cx)).ok();
                 });
             }
         });
@@ -406,7 +471,7 @@ impl Conversation {
             hub.read(cx).send(Command::Group(jid.clone()));
         }
         cx.set_global(Choosing(false));
-        let past = if msgs.len() < PAGE { Past::Asked } else { Past::Here };
+        let past = if read < PAGE { Past::Asked } else { Past::Here };
         if past == Past::Asked {
             hub.read(cx).send(Command::Older(jid.clone()));
         }
@@ -420,9 +485,12 @@ impl Conversation {
             glide: Rc::default(),
             unread: line,
             past,
+            below: false,
             composer,
+            focus: cx.focus_handle(),
             chosen: None,
             search: None,
+            finding: None,
             flash: None,
             unflash: None,
             fresh: HashSet::new(),
@@ -455,6 +523,12 @@ impl Conversation {
     fn heard(&mut self, _: &Entity<Hub>, event: &HubEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             HubEvent::Messages(chat) if *chat == self.jid => self.refresh(cx),
+            HubEvent::Held(token) if cx.hub().read(cx).held.iter().any(|h| h.token == *token && h.written.chat == self.jid) => self.refresh(cx),
+            // What is not read from the archive cannot be counted there.
+            HubEvent::Arrived { chat, .. } if *chat == self.jid && self.below => {
+                self.waiting += 1;
+                cx.notify();
+            }
             HubEvent::Older { chat, found } if *chat == self.jid => {
                 if *found {
                     self.past = Past::Here;
@@ -511,10 +585,11 @@ impl Conversation {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let hub = cx.hub();
         let store = hub.read(cx).store.clone();
-        let from = self.msgs.first().map(|m| m.ts);
-        let next = match from {
-            Some(ts) => store.page_from(&self.jid, ts),
-            None => store.page_before(&self.jid, None, PAGE),
+        let filed = self.msgs.iter().rev().find(|m| !is_held(m));
+        let next = match (self.msgs.first(), filed) {
+            (Some(first), Some(last)) if self.below => store.page_between(&self.jid, first.ts, last.ts),
+            (Some(first), Some(_)) => store.page_from(&self.jid, first.ts),
+            _ => store.page_before(&self.jid, None, PAGE),
         };
         let next = match next {
             Ok(next) => next,
@@ -525,7 +600,7 @@ impl Conversation {
         };
         let was_end = self.at_end();
         let known: HashMap<&str, &Arc<Message>> = self.msgs.iter().map(|m| (m.id.as_str(), m)).collect();
-        let newest = self.msgs.last().map_or(0, |m| m.ts);
+        let newest = filed.map_or(0, |m| m.ts);
         let mut arrived = vec![];
         let next: Vec<Arc<Message>> = next
             .into_iter()
@@ -540,7 +615,11 @@ impl Conversation {
                 }
             })
             .collect();
-        // My own message changes its id once the server has it; that must not look like a new one.
+        let held = if self.below { vec![] } else { held(&self.jid, &self.msgs, cx) };
+        arrived.extend(held.iter().filter(|m| !known.contains_key(m.id.as_str())).map(|m| (m.id.clone(), true)));
+        let next: Vec<_> = next.into_iter().chain(held).collect();
+        // My own message changes its id once the server has it, or once it cannot be undone any more;
+        // that must not look like a new one.
         let gone: Vec<&Arc<Message>> = self.msgs.iter().filter(|m| m.from_me && m.status == Delivery::Pending).collect();
         for (id, me) in &arrived {
             let renamed = *me && gone.iter().any(|g| next.iter().any(|n| n.id == *id && n.text == g.text && n.kind == g.kind) && !next.iter().any(|n| n.id == g.id));
@@ -558,11 +637,12 @@ impl Conversation {
         }
         self.replace(next);
         self.read_pins(cx);
-        let mine = arrived.iter().any(|a| a.1);
+        // One that was shown already does not take whoever has scrolled up back to the end.
+        let mine = arrived.iter().any(|(id, me)| *me && self.fresh.contains(id));
         let others = arrived.iter().filter(|a| !a.1).count();
         if mine {
             self.to_end(cx);
-        } else if was_end {
+        } else if was_end && !self.below {
             self.list.scroll_to_end();
         } else {
             self.waiting += others;
@@ -626,13 +706,46 @@ impl Conversation {
         cx.notify();
     }
 
-    fn scrolled(&mut self, top: usize, cx: &mut Context<Self>) {
+    /// Reads on towards the newest message when an old part of the chat is shown.
+    fn newer(&mut self, cx: &mut Context<Self>) {
+        let Some(last) = self.msgs.last().filter(|_| self.below) else { return };
+        let page = cx.hub().read(cx).store.page_after(&self.jid, Some((last.ts, &last.id)), PAGE).unwrap_or_default();
+        self.below = page.len() == PAGE;
+        // At its end the list would run along with what is added there; it has to stay with what is read.
+        if self.list.logical_scroll_top().item_ix >= self.rows.len()
+            && let Some((row, hidden)) = self.glide.borrow().top(self.list.viewport_bounds())
+        {
+            self.list.scroll_to(ListOffset { item_ix: row, offset_in_item: px(hidden) });
+        }
+        let mut all = self.msgs.clone();
+        all.extend(page.into_iter().map(Arc::new));
+        self.show(all, cx);
+        cx.notify();
+    }
+
+    /// [`Self::replace`], with what can still be undone behind the newest message.
+    fn show(&mut self, mut all: Vec<Arc<Message>>, cx: &App) {
+        if !self.below {
+            all.extend(held(&self.jid, &self.msgs, cx));
+        }
+        self.replace(all);
+    }
+
+    /// `seen` are the rows on screen.
+    fn scrolled(&mut self, seen: Range<usize>, cx: &mut Context<Self>) {
         // What the card stood beside has moved away.
         (self.who, self.who_next) = (None, None);
-        if top < 14 && self.past == Past::Here {
+        let Range { start: mut top, mut end } = seen;
+        if top < AHEAD && self.past == Past::Here {
+            let before = self.rows.len();
             self.older(cx);
+            let more = self.rows.len().saturating_sub(before);
+            (top, end) = (top + more, end + more);
         }
-        if self.at_end() {
+        if self.below && end + AHEAD > self.rows.len() {
+            self.newer(cx);
+        }
+        if self.at_end() && !self.below {
             self.waiting = 0;
         }
         let day = self.rows.iter().skip(top).find_map(|r| match r {
@@ -654,8 +767,78 @@ impl Conversation {
 
     fn to_end(&mut self, cx: &mut Context<Self>) {
         self.waiting = 0;
+        if self.below {
+            let page = cx.hub().read(cx).store.page_before(&self.jid, None, PAGE).unwrap_or_default();
+            (self.below, self.past) = (false, Past::Here);
+            self.show(page.into_iter().map(Arc::new).collect(), cx);
+        }
         self.list.scroll_to_end();
         cx.notify();
+    }
+
+    /// The first message there is on this computer.
+    fn to_start(&mut self, cx: &mut Context<Self>) {
+        if self.past == Past::Here {
+            let page = cx.hub().read(cx).store.page_after(&self.jid, None, PAGE).unwrap_or_default();
+            if page.first().is_some_and(|m| self.row_of(&m.id).is_none()) {
+                self.below = page.len() == PAGE;
+                self.show(page.into_iter().map(Arc::new).collect(), cx);
+            }
+        }
+        self.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
+        self.scrolled(0..1, cx);
+    }
+
+    /// Moves by about what is on screen.
+    fn page(&mut self, down: bool, cx: &mut Context<Self>) {
+        let view = self.list.viewport_bounds();
+        let by = view.size.height * STEP;
+        let seen = self.glide.borrow().seen(view);
+        if seen.is_empty() {
+            return;
+        }
+        if down {
+            // Rows further down may not have been measured yet, so only what is on screen is counted on.
+            let Some((row, hidden)) = self.glide.borrow().at(view.top() + by) else { return self.to_end(cx) };
+            self.list.scroll_to(ListOffset { item_ix: row, offset_in_item: px(hidden) });
+            return self.scrolled(row..row + seen.len(), cx);
+        }
+        // At the end the list counts from below its last row, not from the top of what is on screen.
+        let ends = self.list.logical_scroll_top().item_ix >= self.rows.len();
+        let by = by + if ends { view.size.height } else { px(0.) };
+        // Nor does it know the heights far above: it goes as far as it knows, and then on from there.
+        let known = if ends { self.list.max_offset_for_scrollbar().y + view.size.height } else { -self.list.scroll_px_offset_for_scrollbar().y };
+        self.list.scroll_by(-by.min(known - px(1.)).max(px(1.)));
+        let top = self.list.logical_scroll_top().item_ix;
+        self.scrolled(top..top + seen.len(), cx);
+    }
+
+    /// Keys that nothing with the keyboard has used: Page Up and Down, and Ctrl with Home or End, move the
+    /// conversation. Whoever types a letter on a message or a button means to write.
+    fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &e.keystroke;
+        match (k.key.as_str(), k.modifiers.control) {
+            ("pageup", false) => self.page(false, cx),
+            ("pagedown", false) => self.page(true, cx),
+            ("home", true) => self.to_start(cx),
+            ("end", true) => self.to_end(cx),
+            _ => {
+                let held = k.modifiers.control || k.modifiers.alt || k.modifiers.platform;
+                let letter = k.key_char.clone().filter(|c| !held && !c.trim().is_empty() && !c.contains(char::is_control));
+                let written = self.composer.read(cx).focus_handle(cx).contains_focused(window, cx)
+                    || self.search.as_ref().is_some_and(|s| s.input.read(cx).focus_handle(cx).contains_focused(window, cx));
+                let Some(letter) = letter.filter(|_| !written && self.chosen.is_none() && !self.composer.read(cx).is_closed(cx)) else { return };
+                self.focus_composer(window, cx);
+                self.insert(&letter, window, cx);
+            }
+        }
+        cx.stop_propagation();
+    }
+
+    /// Whether Ctrl+Home and Ctrl+End belong to what is being written.
+    fn is_writing(&self, window: &Window, cx: &App) -> bool {
+        let search = self.search.as_ref().is_some_and(|s| s.input.read(cx).focus_handle(cx).is_focused(window) && !s.input.read(cx).value().is_empty());
+        search || (!self.composer.read(cx).is_blank(cx) && self.composer.read(cx).focus_handle(cx).is_focused(window))
     }
 
     fn row_of(&self, id: &str) -> Option<usize> {
@@ -679,12 +862,13 @@ impl Conversation {
                 nav::toast(Toast::new("That message is not on this computer").icon("info"), window, cx);
                 return;
             };
-            let mut all = store.page_before(&self.jid, Some((m.ts, id)), 40).unwrap_or_default();
-            let from = all.last().map_or(m.ts, |x| x.ts).min(m.ts);
-            all.retain(|x| x.ts < from);
-            all.extend(store.page_from(&self.jid, from).unwrap_or_default());
-            self.past = Past::Here;
-            self.replace(all.into_iter().map(Arc::new).collect());
+            // Only what is around it: there may be a hundred thousand messages between then and now.
+            let mut all = store.page_before(&self.jid, Some((m.ts, id)), PAGE / 2).unwrap_or_default();
+            let after = store.page_after(&self.jid, Some((m.ts, id)), PAGE).unwrap_or_default();
+            (self.below, self.past) = (after.len() == PAGE, Past::Here);
+            all.push(m);
+            all.extend(after);
+            self.show(all.into_iter().map(Arc::new).collect(), cx);
         }
         let Some(i) = self.row_of(id) else { return };
         self.list.scroll_to(ListOffset { item_ix: i.saturating_sub(4), offset_in_item: px(0.) });
@@ -727,7 +911,7 @@ impl Conversation {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search in this chat"));
             let typed = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
-                    let query = input.read(cx).value().to_string();
+                    let query = input.read(cx).value().trim().to_owned();
                     this.find(query, window, cx);
                 }
                 InputEvent::PressEnter { shift, .. } => this.step(if *shift { -1 } else { 1 }, window, cx),
@@ -742,13 +926,30 @@ impl Conversation {
         cx.notify();
     }
 
+    /// Looks for `query` once the typing pauses, and goes to its newest hit.
     fn find(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
-        let query = query.trim().to_owned();
+        if query.is_empty() {
+            self.finding = None;
+            return self.found(query, vec![], window, cx);
+        }
+        let store = cx.hub().read(cx).store.clone();
         let filter = crate::store::SearchFilter { chat: Some(self.jid.clone()), ..Default::default() };
-        let mut found = if query.is_empty() { vec![] } else { cx.hub().read(cx).store.search(&query, &filter, 500).unwrap_or_default() };
-        found.sort_by_key(|m| std::cmp::Reverse(m.ts));
+        self.finding = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(TYPED).await;
+            let asked = query.clone();
+            let hits = cx.background_spawn(async move { store.search(&asked, &filter, 500) }).await;
+            let hits = hits.unwrap_or_else(|error| {
+                log::error!("searching a chat: {error:#}");
+                vec![]
+            });
+            this.update_in(cx, |this, window, cx| this.found(query, hits, window, cx)).ok();
+        }));
+    }
+
+    fn found(&mut self, query: String, mut hits: Vec<Message>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = &mut self.search else { return };
-        s.hits = found.into_iter().map(|m| m.id).collect();
+        hits.sort_by_key(|m| std::cmp::Reverse(m.ts));
+        s.hits = hits.into_iter().map(|m| m.id).collect();
         s.query = query.clone();
         s.at = 0;
         self.ctx.query = query;
@@ -767,7 +968,7 @@ impl Conversation {
     }
 
     fn end_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search = None;
+        (self.search, self.finding) = (None, None);
         self.ctx.query.clear();
         self.focus_composer(window, cx);
         cx.notify();
@@ -780,6 +981,7 @@ impl Conversation {
     /// Puts back a message that Undo kept from being sent.
     pub fn restore(&mut self, written: Written, window: &mut Window, cx: &mut Context<Self>) {
         self.composer.update(cx, |c, cx| c.restore(written, window, cx));
+        self.refresh(cx);
     }
     /// Files, a recording or a change to a message are waiting here to be sent.
     pub fn is_busy(&self, cx: &App) -> bool {
@@ -796,7 +998,7 @@ impl Conversation {
             return true;
         }
         if self.chosen.is_some() {
-            self.choose(None, cx);
+            self.choose(None, window, cx);
             return true;
         }
         if self.search.is_some() {
@@ -835,17 +1037,31 @@ impl Conversation {
         let view = cx.new(|cx| Quick { message: m.clone(), at, focus: cx.focus_handle() });
         nav::popover(view, at, window, cx);
     }
-    fn choose(&mut self, to: Option<HashSet<String>>, cx: &mut Context<Self>) {
+    /// Starts, changes or ends selecting. The bar for it takes the place of the composer, so the keyboard
+    /// moves along.
+    fn choose(&mut self, to: Option<HashSet<String>>, window: &mut Window, cx: &mut Context<Self>) {
         cx.set_global(Choosing(to.is_some()));
+        match (&self.chosen, &to) {
+            (None, Some(_)) => self.focus.focus(window, cx),
+            (Some(_), None) => self.focus_composer(window, cx),
+            _ => {}
+        }
         self.chosen = to;
         cx.notify();
     }
+    /// A message with the others of its album, which are drawn as one.
+    fn together(&self, id: &str) -> Vec<Arc<Message>> {
+        match self.row_of(id).map(|i| &self.rows[i]) {
+            Some(Row::Msg { at, count, .. }) => self.msgs[*at..at + count].to_vec(),
+            _ => vec![],
+        }
+    }
     fn toggle(&mut self, id: &str, cx: &mut Context<Self>) {
-        // An album is chosen as a whole.
-        let ids: Vec<String> = match self.row_of(id).map(|i| &self.rows[i]) {
-            Some(Row::Msg { at, count, .. }) => self.msgs[*at..at + count].iter().map(|m| m.id.clone()).collect(),
-            _ => return,
-        };
+        // An album is chosen as a whole; what is not sent yet not at all.
+        let ids: Vec<String> = self.together(id).into_iter().filter(|m| !is_held(m)).map(|m| m.id.clone()).collect();
+        if ids.is_empty() {
+            return;
+        }
         if let Some(set) = &mut self.chosen {
             let on = ids.iter().all(|i| set.contains(i));
             for id in ids {
@@ -855,7 +1071,65 @@ impl Conversation {
         cx.notify();
     }
 
+    /// Who chose this option of a poll, in words.
+    fn voters(&self, id: &str, option: &str, cx: &App) -> String {
+        let votes = self.msgs.iter().find(|m| m.id == id).map(|m| m.votes.as_slice()).unwrap_or_default();
+        media::voters(votes, option, cx)
+    }
+
+    /// The menu of a message, or of an album as a whole.
     fn menu(&mut self, m: &Arc<Message>, at: MenuAt, window: &mut Window, cx: &mut Context<Self>) {
+        if is_held(m) {
+            return self.held_menu(m, at, window, cx);
+        }
+        let all = self.together(&m.id);
+        if all.len() < 2 {
+            return self.menu_of_one(m, at, window, cx);
+        }
+        let ids: Vec<String> = all.iter().map(|m| m.id.clone()).collect();
+        let (chat, last, view) = (m.chat.clone(), m.clone(), cx.entity().downgrade());
+        let starred = all.iter().all(|m| m.starred);
+        let pictures = all.iter().all(|m| m.kind == Kind::Image);
+        let (to_forward, to_star, to_choose, mine, everybody) = (ids.clone(), ids.clone(), ids, all.clone(), all.clone());
+        let (view2, chat2) = (view.clone(), chat.clone());
+        let menu = Menu::new()
+            .label(if pictures { fmt::plural(all.len(), "photo") } else { format!("{} photos and videos", all.len()) })
+            .item("arrow-bend-up-left", "Reply", move |window, cx| {
+                view.update(cx, |v, cx| v.reply(&last, window, cx)).ok();
+            })
+            .item("share-fat", "Forward", move |window, cx| dialogs::forward(chat.clone(), to_forward.clone(), window, cx))
+            .item("star", if starred { "Remove stars" } else { "Star" }, move |_, cx| {
+                for id in &to_star {
+                    cx.hub().read(cx).send(Command::Star { chat: chat2.clone(), id: id.clone(), on: !starred });
+                }
+            })
+            .item("check-square", "Select", move |window, cx| {
+                view2.update(cx, |v, cx| v.choose(Some(to_choose.iter().cloned().collect()), window, cx)).ok();
+            })
+            .line()
+            .item("trash", "Delete for me", move |window, cx| delete(mine.clone(), false, window, cx))
+            .danger()
+            .when(all.iter().all(|m| can_revoke(m)), |menu| {
+                menu.item("trash", "Delete for everyone", move |window, cx| delete(everybody.clone(), true, window, cx)).danger()
+            });
+        nav::menu(menu, at, window, cx);
+    }
+
+    /// For a message that can still be taken back there is little else to do.
+    fn held_menu(&mut self, m: &Arc<Message>, at: MenuAt, window: &mut Window, cx: &mut Context<Self>) {
+        let (id, words, view) = (m.id.clone(), name_text(m), cx.entity().downgrade());
+        let menu = Menu::new()
+            .item("arrow-counter-clockwise", "Undo sending", move |window, cx| {
+                let token = id.trim_start_matches(HELD).parse().unwrap_or_default();
+                if let Some(written) = cx.hub().update(cx, |h, cx| h.take_back(token, cx)) {
+                    view.update(cx, |v, cx| v.restore(written, window, cx)).ok();
+                }
+            })
+            .item("copy", "Copy", move |window, cx| nav::copy(words.clone(), "Message", window, cx));
+        nav::menu(menu, at, window, cx);
+    }
+
+    fn menu_of_one(&mut self, m: &Arc<Message>, at: MenuAt, window: &mut Window, cx: &mut Context<Self>) {
         let s = cx.settings();
         let quick: Vec<SharedString> = s.quick_reactions.iter().cloned().map(Into::into).collect();
         let mine = m.reactions.iter().find(|r| r.from_me).map(|r| SharedString::from(r.emoji.clone()));
@@ -867,7 +1141,8 @@ impl Conversation {
             Some(text::Target::Url(u)) => Some(u),
             _ => None,
         });
-        let words = name_text(m);
+        // What stands for a message that cannot be read is not its text.
+        let words = if m.kind == Kind::Unsupported { String::new() } else { name_text(m) };
         let view = cx.entity().downgrade();
         let on_view = |f: fn(&mut Conversation, &Arc<Message>, &mut Window, &mut Context<Conversation>)| {
             let (view, m) = (view.clone(), m.clone());
@@ -910,10 +1185,10 @@ impl Conversation {
                 .item("star", if m.starred { "Remove star" } else { "Star" }, send(Command::Star { chat: chat.clone(), id: id.clone(), on: !m.starred }))
                 .item("push-pin", if m.pinned { "Unpin" } else { "Pin" }, send(Command::PinMessage { chat: chat.clone(), id: id.clone(), on: !m.pinned }))
             })
-            .item("check-square", "Select", on_view(|v, m, _, cx| v.choose(Some(HashSet::from([m.id.clone()])), cx)))
-            .item("alarm", "Remind me", {
+            .item("check-square", "Select", on_view(|v, m, window, cx| v.choose(Some(HashSet::from([m.id.clone()])), window, cx)))
+            .when(live, |menu| {
                 let (c, i) = (chat.clone(), id.clone());
-                move |window, cx| dialogs::remind(c.clone(), i.clone(), window, cx)
+                menu.item("alarm", "Remind me", move |window, cx| dialogs::remind(c.clone(), i.clone(), window, cx))
             })
             .item("info", "Info", move |window, cx| nav::info(Page::Message { chat: c1.clone(), id: i1.clone() }, window, cx))
             .when(file.is_some(), |menu| {
@@ -942,7 +1217,7 @@ impl Conversation {
             let name = if self.ctx.group { format!("{} is ", private(&hub.name(who), cx)) } else { String::new() };
             return (format!("{name}{does}"), true);
         }
-        if let Some(g) = hub.groups.get(&self.jid) {
+        if let Some(g) = hub.groups.get(&self.jid).filter(|g| !g.members.is_empty()) {
             let names: Vec<String> = g.members.iter().map(|m| if m.me { "You".to_owned() } else { private(m.name.split(' ').next().unwrap_or(&m.name), cx) }).collect();
             return (names.join(", "), false);
         }
@@ -955,7 +1230,13 @@ impl Conversation {
             Some(ChatKind::Group) => "Group",
             Some(ChatKind::Channel) => "Channel",
             Some(ChatKind::Broadcast) => "Broadcast list",
-            _ => return (if hub.is_me(&self.jid) { "Message yourself".into() } else { phone_if_unnamed(&self.jid, chat, cx) }, false),
+            _ if hub.is_me(&self.jid) => "Notes only you can see",
+            _ => {
+                // Not a second time when the number is all there is for a name.
+                let phone = phone_label(&self.jid);
+                let known = self.jid.ends_with("@lid") || hub.name(&self.jid) == phone;
+                return (if known { String::new() } else { private(&phone, cx) }, false);
+            }
         };
         (what.into(), false)
     }
@@ -1073,21 +1354,23 @@ impl Conversation {
         )
     }
 
-    /// A call that is going on in this chat, for as long as it does.
+    /// A call that is going on in this chat, for as long as it does: the way back to its window.
     fn call_strip(&mut self, look: &Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let hub = cx.hub();
-        let line = hub.read(cx).call.as_ref().filter(|c| c.chat == self.jid).and_then(|c| call_line(&c.phase, chrono::Utc::now().timestamp_millis()));
-        let Some((line, wait)) = line else {
+        let phase = hub.read(cx).call.as_ref().filter(|c| c.chat == self.jid).map(|c| c.phase.clone());
+        let line = phase.as_ref().filter(|p| !matches!(p, CallPhase::Ended(_))).and_then(|_| crate::ui::call::status(cx));
+        let Some(line) = line else {
             self.second = None;
             return None;
         };
-        if let Some(wait) = wait {
-            self.second = Some(cx.spawn(async move |this, cx| {
+        self.second = phase.and_then(|p| next_second(&p, chrono::Utc::now().timestamp_millis())).map(|wait| {
+            cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(wait).await;
                 this.update(cx, |_, cx| cx.notify()).ok();
-            }));
-        }
+            })
+        });
         let t = &look.t;
+        let ink = t.accent_text;
         Some(
             row()
                 .id("in-call")
@@ -1098,12 +1381,22 @@ impl Conversation {
                 .gap(px(6.))
                 .justify_center()
                 .bg(t.accent)
+                .border_1()
+                .border_color(t.accent)
                 .text_size(px(12.))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(t.accent_text)
-                .role(Role::Status)
-                .child(icon("phone-fill", 14., t.accent_text))
-                .child(line)
+                .text_color(ink)
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.92))
+                .active(|s| s.opacity(0.84))
+                .tab_index(0)
+                .focus_visible(move |s| s.border_color(ink))
+                .role(Role::Button)
+                .aria_label(format!("{line}, return to the call"))
+                .child(icon("phone-fill", 14., ink))
+                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(words(line)))
+                .child(div().flex_none().ml(px(8.)).font_weight(FontWeight::SEMIBOLD).underline().child("Return"))
+                .on_click(|_, _, cx| crate::ui::call::raise(cx))
                 .into_any_element(),
         )
     }
@@ -1210,8 +1503,8 @@ impl Conversation {
         let all_starred = !none && list.iter().all(|m| m.starred);
         let (l1, l2, l3, l4) = (list.clone(), list.clone(), list.clone(), list.clone());
         let view = cx.entity().downgrade();
-        let done = move |cx: &mut App| {
-            view.update(cx, |v, cx| v.choose(None, cx)).ok();
+        let done = move |window: &mut Window, cx: &mut App| {
+            view.update(cx, |v, cx| v.choose(None, window, cx)).ok();
         };
         let (d1, d2, d3) = (done.clone(), done.clone(), done);
         let jid = self.jid.clone();
@@ -1225,13 +1518,13 @@ impl Conversation {
             .gap(px(4.))
             .bg(t.panel)
             .child(hairline(cx).absolute().top_0().left_0())
-            .child(icon_button("choose-end", "x", "Stop selecting").keys("Esc").on_click(cx.listener(|this, _, _, cx| this.choose(None, cx))))
+            .child(icon_button("choose-end", "x", "Stop selecting").keys("Esc").on_click(cx.listener(|this, _, window, cx| this.choose(None, window, cx))))
             .child(grow().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(t.text).child(if narrow { set.len().to_string() } else { format!("{} selected", set.len()) }))
-            .child(icon_button("choose-star", if all_starred { "star-fill" } else { "star" }, if all_starred { "Remove stars" } else { "Star" }).disabled(none).on_click(move |_, _, cx| {
+            .child(icon_button("choose-star", if all_starred { "star-fill" } else { "star" }, if all_starred { "Remove stars" } else { "Star" }).disabled(none).on_click(move |_, window, cx| {
                 for m in &l1 {
                     cx.hub().read(cx).send(Command::Star { chat: m.chat.clone(), id: m.id.clone(), on: !all_starred });
                 }
-                d1(cx)
+                d1(window, cx)
             }))
             .child(icon_button("choose-copy", "copy", "Copy").disabled(none).on_click(move |_, window, cx| {
                 let many = l2.len() > 1;
@@ -1240,12 +1533,13 @@ impl Conversation {
                     if many { format!("[{}] {}: {}", fmt::moment(m.ts, now(), h24), if m.from_me { "You" } else { &m.sender_name }, name_text(m)) } else { name_text(m) }
                 });
                 nav::copy(text.collect::<Vec<_>>().join("\n"), if many { "Messages" } else { "Message" }, window, cx);
-                d2(cx)
+                d2(window, cx)
             }))
             .child(icon_button("choose-delete", "trash", "Delete").disabled(none).on_click(move |_, window, cx| delete(l3.clone(), false, window, cx)))
             .child(button("choose-forward", "Forward").primary().icon("share-fat").disabled(none).on_click(move |_, window, cx| {
-                dialogs::forward(jid.clone(), l4.iter().filter(|m| !m.deleted).map(|m| m.id.clone()).collect(), window, cx);
-                d3(cx)
+                // The dialog gives the keyboard back to where it was, so that is decided first.
+                d3(window, cx);
+                dialogs::forward(jid.clone(), l4.iter().filter(|m| !m.deleted).map(|m| m.id.clone()).collect(), window, cx)
             }))
             .into_any_element()
     }
@@ -1269,16 +1563,21 @@ impl Conversation {
                 }
             }
             Row::Day(ts) => row().w_full().justify_center().pt(px(14.)).pb(px(4.)).child(chip(fmt::day(ts, now()))).into_any_element(),
-            Row::Unread(n) => row()
-                .w_full()
-                .pt(px(14.))
-                .pb(px(4.))
-                .px(px(GUTTER))
-                .gap(px(12.))
-                .child(div().flex_1().h(px(1.)).bg(t.accent.opacity(0.35)))
-                .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(crate::theme::readable(t.accent, t.chat, 4.5)).child(fmt::plural(n, "unread message")))
-                .child(div().flex_1().h(px(1.)).bg(t.accent.opacity(0.35)))
-                .into_any_element(),
+            Row::Unread(n) => {
+                // On a chip like the days, because nobody knows what the wallpaper behind it is like.
+                let ink = crate::theme::readable(t.accent, over(t.other.opacity(0.92), t.chat), 4.5);
+                let line = || div().flex_1().h(px(1.)).bg(t.accent.opacity(0.35));
+                row()
+                    .w_full()
+                    .pt(px(14.))
+                    .pb(px(4.))
+                    .px(px(GUTTER))
+                    .gap(px(12.))
+                    .child(line())
+                    .child(chip(fmt::plural(n, "unread message")).font_weight(FontWeight::SEMIBOLD).text_color(ink))
+                    .child(line())
+                    .into_any_element()
+            }
             Row::Notice(at) => {
                 let m = &self.msgs[at];
                 row()
@@ -1318,28 +1617,16 @@ impl Conversation {
     }
 }
 
-/// What the strip about a call says and how long that stays true. Nothing while somebody is still
-/// calling, which the popup is for, or when it is over.
-fn call_line(phase: &CallPhase, now: i64) -> Option<(String, Option<Duration>)> {
-    Some(match phase {
-        CallPhase::Ringing | CallPhase::Ended(_) => return None,
-        CallPhase::Calling { rings: true } => ("Call, ringing".into(), None),
-        CallPhase::Calling { .. } | CallPhase::Connecting => ("Call, connecting".into(), None),
-        CallPhase::Reconnecting { .. } => ("Call, reconnecting".into(), None),
-        CallPhase::Active { since } => {
-            let ms = (now - since).max(0);
-            (format!("Call, {}", clock((ms / 1000) as u32)), Some(Duration::from_millis((1000 - ms % 1000) as u64)))
-        }
-    })
+/// How long the clock of a call stays right, once it runs.
+fn next_second(phase: &CallPhase, now: i64) -> Option<Duration> {
+    let CallPhase::Active { since } = phase else { return None };
+    Some(Duration::from_millis((1000 - (now - since).max(0) % 1000) as u64))
 }
 
-fn phone_if_unnamed(jid: &str, chat: Option<&Chat>, _: &App) -> String {
-    let phone = phone_label(jid);
-    if chat.is_some_and(|c| c.name == phone) || jid.ends_with("@lid") { String::new() } else { phone }
-}
-
+/// Text can be changed, and the words below a picture or video.
 fn can_edit(m: &Message) -> bool {
-    m.from_me && m.kind == Kind::Text && !m.deleted && m.status >= Delivery::Sent && now() - m.ts < EDIT_WINDOW
+    let words = m.kind == Kind::Text || (m.kind.is_visual() && !m.text.is_empty());
+    m.from_me && words && !m.deleted && m.status >= Delivery::Sent && now() - m.ts < EDIT_WINDOW
 }
 fn can_revoke(m: &Message) -> bool {
     m.from_me && !m.deleted && m.status >= Delivery::Sent && !matches!(m.kind, Kind::Call | Kind::Notice) && now() - m.ts < REVOKE_WINDOW
@@ -1353,9 +1640,9 @@ fn delete(list: Vec<Arc<Message>>, everyone: bool, window: &mut Window, cx: &mut
     let n = list.len();
     let what = if n == 1 { "message".to_owned() } else { format!("{n} messages") };
     let (title, text) = if everyone {
-        (format!("Delete {what} for everyone?"), "Everyone in this chat will see that a message was deleted.")
+        (format!("Delete {what} for everyone?"), if n == 1 { "Everyone in this chat will see that a message was deleted." } else { "Everyone in this chat will see that messages were deleted." })
     } else {
-        (format!("Delete {what} for you?"), "It disappears from your devices. Others keep their copy.")
+        (format!("Delete {what} for you?"), if n == 1 { "It disappears from your devices. Others keep their copy." } else { "They disappear from your devices. Others keep their copies." })
     };
     nav::confirm(
         title,
@@ -1455,9 +1742,10 @@ impl Render for Conversation {
         // A confirmed deletion ends selecting from outside this view.
         if self.chosen.is_some() && !is_choosing(cx) {
             self.chosen = None;
+            cx.defer_in(window, |this, window, cx| this.focus_composer(window, cx));
         }
         let t = look.t.clone();
-        let away = !self.at_end() && !self.msgs.is_empty();
+        let away = (self.below || !self.at_end()) && !self.msgs.is_empty();
         let waiting = self.waiting;
         let day = self.day;
         let messages = if self.msgs.is_empty() {
@@ -1507,6 +1795,28 @@ impl Render for Conversation {
             .size_full()
             .min_w_0()
             .bg(t.chat)
+            .track_focus(&self.focus)
+            .capture_action(cx.listener(|this, _: &MovePageUp, _, cx| {
+                cx.stop_propagation();
+                this.page(false, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &MovePageDown, _, cx| {
+                cx.stop_propagation();
+                this.page(true, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &MoveToStart, window, cx| {
+                if !this.is_writing(window, cx) {
+                    cx.stop_propagation();
+                    this.to_start(cx)
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveToEnd, window, cx| {
+                if !this.is_writing(window, cx) {
+                    cx.stop_propagation();
+                    this.to_end(cx)
+                }
+            }))
+            .on_key_down(cx.listener(Self::on_key))
             .child(self.header(&look, narrow, cx))
             .children(washes)
             .when(!strips.is_empty(), |el| {
@@ -1587,12 +1897,21 @@ mod tests {
     }
 
     #[test]
-    fn the_strip_counts_whole_seconds() {
-        let at = |ms: i64| call_line(&CallPhase::Active { since: 1_000 }, 1_000 + ms).unwrap();
-        assert_eq!(at(133_400), ("Call, 2:13".into(), Some(Duration::from_millis(600))));
-        assert_eq!(at(0).1, Some(Duration::from_millis(1000)));
-        assert_eq!(at(-50).0, "Call, 0:00");
-        assert!(call_line(&CallPhase::Ringing, 0).is_none());
+    fn the_clock_of_a_call_is_drawn_when_it_changes() {
+        let at = |ms: i64| next_second(&CallPhase::Active { since: 1_000 }, 1_000 + ms);
+        assert_eq!(at(133_400), Some(Duration::from_millis(600)));
+        assert_eq!((at(0), at(-50)), (Some(Duration::from_millis(1000)), Some(Duration::from_millis(1000))));
+        assert_eq!(next_second(&CallPhase::Connecting, 0), None);
+    }
+
+    #[test]
+    fn words_of_mine_can_be_changed_for_a_while() {
+        let mine = |kind, text: &str, ago: i64| m("1", "me", now() - ago, kind, text);
+        assert!(can_edit(&mine(Kind::Text, "x", 60)) && can_edit(&mine(Kind::Image, "x", 60)));
+        // There is nothing to change below a picture without words, and a file cannot be changed at all.
+        assert!(!can_edit(&mine(Kind::Image, "", 60)) && !can_edit(&mine(Kind::Document, "x", 60)));
+        assert!(!can_edit(&mine(Kind::Text, "x", EDIT_WINDOW + 5)));
+        assert!(!can_edit(&m("1", "a", now(), Kind::Text, "x")));
     }
 
     #[test]

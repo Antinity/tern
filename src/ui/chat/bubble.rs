@@ -25,8 +25,9 @@ use crate::ui::kit::*;
 use crate::ui::{fmt, nav};
 use crate::wa::Command;
 
-/// Longer texts are cut until asked for.
+/// Longer texts are cut until asked for: so many bytes, or so many lines.
 const LONG: usize = 1200;
+const LINES: usize = 24;
 
 /// The quick actions beside a bubble: this high, this far from it, and with the time about this wide.
 const TOOLS: f32 = 32.;
@@ -257,10 +258,22 @@ fn ticks(m: &Message, look: &Look, c: &Colors) -> Option<AnyElement> {
     })
 }
 
-/// Star, pin, timer, "Edited", time and status, and about how wide that is.
+/// How wide a time is in the small print. Figures are not equally wide in Inter.
+fn time_width(time: &str) -> f32 {
+    const FIGURES: [f32; 10] = [0.631, 0.407, 0.61, 0.618, 0.646, 0.594, 0.62, 0.566, 0.619, 0.62];
+    let em = |c: char| match c.to_digit(10) {
+        Some(d) => FIGURES[d as usize],
+        None if c == ':' || c == ' ' => 0.288,
+        // A or P, and M.
+        None => 0.79,
+    };
+    11. * time.chars().map(em).sum::<f32>()
+}
+
+/// Star, pin, timer, "Edited", time and status, and how wide that is.
 fn meta(ctx: &Ctx, m: &Arc<Message>, c: &Colors, with_ticks: bool, cx: &App) -> (Div, f32) {
     let time = fmt::time(m.ts, cx.settings().clock_24h);
-    let mut width = time.chars().map(|ch| if ch == ':' || ch == ' ' { 3.2 } else { 6.9 }).sum::<f32>() + 6.;
+    let mut width = time_width(&time);
     let mut out = row().flex_none().gap(px(3.)).h(px(15.)).text_size(px(11.)).line_height(px(15.)).text_color(c.quiet).whitespace_nowrap();
     for (on, glyph) in [(m.pinned, "push-pin-fill"), (m.starred, "star-fill"), (m.detail.ephemeral > 0, "timer")] {
         if on {
@@ -352,7 +365,8 @@ fn quote(ctx: &Ctx, m: &Arc<Message>, q: &Quote, c: &Colors, hide: bool, cx: &Ap
                         .gap(px(4.))
                         .text_color(c.quiet)
                         .children(q.kind.icon().map(|g| icon(g, 13., c.quiet)))
-                        .child(div().min_w_0().line_clamp(2).child(text::say(line, c.veil(hide)))),
+                        // Two lines of right-to-left text would stand in the wrong order.
+                        .child(div().min_w_0().map(|el| if is_rtl(&line) { el.overflow_hidden().whitespace_nowrap().text_ellipsis() } else { el.line_clamp(2) }).child(text::say(line, c.veil(hide)))),
                 ),
         )
         .children(thumb.map(|i| {
@@ -557,17 +571,29 @@ fn failure(m: &Arc<Message>, look: &Look, right: bool) -> AnyElement {
 
 // ---- the whole row ----------------------------------------------------------------------------
 
+/// The beginning of a long message. Cutting off only a little would not be worth the click.
+fn beginning(text: &str) -> Option<&str> {
+    if text.len() > LONG {
+        // Even that may be hundreds of lines.
+        let cut = text::shorten(text, LONG - 200);
+        return Some(beginning(cut).unwrap_or(cut));
+    }
+    text.match_indices('\n').nth(LINES)?;
+    text.match_indices('\n').nth(LINES - 5).map(|(end, _)| text[..end].trim_end())
+}
+
 /// Text of a message, cut when it is very long, and whether the time can stand in its last line.
 fn body(ctx: &Ctx, m: &Arc<Message>, s: &State, c: &Colors, hide: bool, reserve: f32) -> (Vec<AnyElement>, bool) {
     let look = &ctx.look;
-    let long = m.text.len() > LONG && !s.expanded && ctx.query.is_empty();
-    let shown = if long { text::shorten(&m.text, LONG - 200) } else { &m.text };
+    let start = if s.expanded || !ctx.query.is_empty() { None } else { beginning(&m.text) };
+    let (long, shown) = (start.is_some(), start.unwrap_or(&m.text));
     let ink = Ink {
         text: c.text,
         quiet: c.quiet,
         link: c.link,
         code: c.quiet.opacity(0.14),
         mark: look.t.warning.opacity(0.42),
+        chosen: c.accent.opacity(if look.dark { 0.42 } else { 0.28 }),
         size: look.a.text_size,
         veil: c.veil(hide),
     };
@@ -621,7 +647,7 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
     let sticker = m.kind == Kind::Sticker && (!gone || kept);
     let bare = huge.is_some() || sticker;
     let visual = m.kind.is_visual() && (!gone || kept);
-    let only_picture = visual && m.text.is_empty() && m.detail.quote.is_none() && !m.detail.forwarded && !gone;
+    let only_picture = visual && m.text.is_empty() && m.detail.quote.is_none() && !m.detail.forwarded && !gone && s.error.is_none();
     let named = s.first && !own && ctx.group && !flat && !bare;
     let pad = if flat || bare { 0. } else { 4. };
     // Two lines run down a bubble: boxes stand on the first, words on the second. Round corners need
@@ -632,7 +658,8 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
     let inside = a.time == TimePlace::Inside && !flat;
 
     let (when_, width) = meta(ctx, m, &c, true, cx);
-    let reserve = if inside { width + 4. } else { 0. };
+    // Something below the text takes the time with it.
+    let reserve = if inside && s.error.is_none() { width + 10. } else { 0. };
 
     // ---- what is in it
     let mut parts: Vec<AnyElement> = vec![];
@@ -676,7 +703,7 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
                 .italic()
                 .child(icon("prohibit", 14., c.quiet))
                 .child(if kept { "Deleted" } else if own { "You deleted this message" } else { "This message was deleted" })
-                .when(!kept && inside, |el| el.child(div().w(px(width)).flex_none()))
+                .when(!kept && inside, |el| el.child(div().w(px(width + 5.)).flex_none()))
                 .into_any_element(),
         );
     }
@@ -733,7 +760,21 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
         }
     }
     if let Some(error) = &s.error {
-        parts.push(line(row()).gap(px(5.)).text_size(px(12.)).text_color(c.danger).child(icon("warning-circle", 14., c.danger)).child(div().min_w_0().child(format!("Not downloaded: {error}"))).into_any_element());
+        let wide = m.detail.media.as_ref().filter(|_| m.kind.is_visual()).map(|x| media::fit(x.width, x.height).0.max(220.));
+        parts.push(
+            line(row())
+                .when_some(wide, |el, w| el.max_w(px(w)))
+                .items_start()
+                .gap(px(5.))
+                .py(px(3.))
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .text_color(c.danger)
+                .child(div().h(px(16.)).flex().items_center().child(icon("warning-circle", 14., c.danger)))
+                .child(div().min_w_0().child(format!("Not downloaded: {error}")))
+                .into_any_element(),
+        );
+        text_last = false;
     }
 
     // ---- the time
@@ -935,6 +976,7 @@ fn beside(ctx: &Ctx, m: &Arc<Message>, s: &State, bottom: f32, cx: &App) -> Opti
     }
     let flat = look.a.bubble == BubbleShape::Flat;
     let right = on_right(look, m.from_me);
+    let sent = !super::is_held(m);
     let time = (look.a.time == TimePlace::Hover && !flat).then(|| {
         div().flex_none().text_size(px(11.)).line_height(px(15.)).text_color(t.text3).whitespace_nowrap().child(fmt::time(m.ts, cx.settings().clock_24h))
     });
@@ -950,7 +992,7 @@ fn beside(ctx: &Ctx, m: &Arc<Message>, s: &State, bottom: f32, cx: &App) -> Opti
         .bg(t.popover)
         .border_1()
         .border_color(t.line)
-        .when(!m.deleted, |el| {
+        .when(!m.deleted && sent, |el| {
             el.child(button("react", "smiley", "React").on_open(move |at, window, cx| with_view(&v1, cx, |v, cx| v.quick_reactions(&m1, at, window, cx))))
                 .child(button("reply", "arrow-bend-up-left", "Reply").on_click(move |_, window, cx| with_view(&v2, cx, |v, cx| v.reply(&m2, window, cx))))
         })
@@ -1016,7 +1058,7 @@ fn outer(ctx: &Ctx, m: &Arc<Message>, s: &State, inner: Div, cx: &mut App) -> An
             v2.update(cx, |v, cx| v.menu(&m2, e.position.into(), window, cx)).ok();
         })
         .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, cx| {
-            if e.click_count == 2 && !choosing && !m3.deleted {
+            if e.click_count == 2 && !choosing && !m3.deleted && !super::is_held(&m3) {
                 match double {
                     DoubleClick::React => {
                         if let Some(first) = cx.settings().quick_reactions.first().cloned() {
@@ -1065,6 +1107,22 @@ mod tests {
         let r = |who: &str, emoji: &str, me| Reaction { sender: who.into(), sender_name: who.into(), emoji: emoji.into(), from_me: me };
         let t = tally(&[r("a", "👍", false), r("b", "😂", false), r("me", "😂", true), r("c", "", false)]);
         assert_eq!(t, [("😂".to_owned(), vec!["b".to_owned(), "You".to_owned()], true), ("👍".to_owned(), vec!["a".to_owned()], false)]);
+    }
+
+    #[test]
+    fn long_messages_begin_folded() {
+        assert_eq!(beginning("short"), None);
+        assert_eq!(beginning(&"line\n".repeat(LINES)), None);
+        let list = (1..=120).map(|n| n.to_string()).collect::<Vec<_>>().join("\n");
+        assert_eq!(beginning(&list).map(|t| t.lines().count()), Some(LINES - 4));
+        assert!(beginning(&"word ".repeat(1000)).is_some_and(|t| t.len() <= LONG));
+        assert_eq!(beginning(&"\n".repeat(5000)).map(str::len), Some(0));
+    }
+
+    #[test]
+    fn times_are_as_wide_as_their_figures() {
+        assert!((time_width("14:32") - 28.3).abs() < 0.2, "{}", time_width("14:32"));
+        assert!(time_width("10:00 PM") > time_width("10:00") + 17.);
     }
 
     #[test]

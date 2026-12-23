@@ -16,7 +16,7 @@ use crate::model::*;
 use crate::settings::ActiveSettings;
 use crate::ui::kit::*;
 use crate::ui::{fmt, nav};
-use crate::wa::Command;
+use crate::wa::{Command, Policy};
 
 /// Largest picture in a conversation.
 const MAX: (f32, f32) = (330., 380.);
@@ -132,11 +132,15 @@ fn download(m: &Arc<Message>) -> impl Fn(&mut App) + 'static {
     move |cx| cx.hub().update(cx, |h, cx| h.download(&chat, &id, cx))
 }
 
-/// Asks once for a file that belongs on screen, when the preferences allow it.
-fn fetch(ctx: &Ctx, m: &Arc<Message>, wanted: bool, cx: &mut App) {
-    if wanted && ctx.view.is_some() && path_of(m).is_none() && ctx.asked.borrow_mut().insert(m.id.clone()) {
-        let get = download(m);
-        cx.defer(get);
+/// Asks once for a file that belongs on screen, when the preferences allow it for its kind and size.
+fn fetch(ctx: &Ctx, m: &Arc<Message>, cx: &mut App) {
+    if ctx.view.is_none() || path_of(m).is_some() || ctx.asked.borrow().contains(&m.id) {
+        return;
+    }
+    let size = m.detail.media.as_ref().map_or(0, |x| x.size);
+    if Policy::of(cx.settings()).downloads(m.kind, size) {
+        ctx.asked.borrow_mut().insert(m.id.clone());
+        cx.defer(download(m));
     }
 }
 
@@ -221,8 +225,7 @@ fn see(ctx: &Ctx, m: &Arc<Message>) -> impl Fn(&gpui::ClickEvent, &mut Window, &
 pub fn visual(ctx: &Ctx, m: &Arc<Message>, radius: f32, hide: bool, cx: &mut App) -> AnyElement {
     let media = m.detail.media.clone().unwrap_or_default();
     let (w, h) = fit(media.width, media.height);
-    let s = cx.settings();
-    fetch(ctx, m, if m.kind == Kind::Image { s.auto_images } else { s.auto_video }, cx);
+    fetch(ctx, m, cx);
     div()
         .id(SharedString::from(format!("pic-{}", m.id)))
         .relative()
@@ -248,10 +251,11 @@ pub fn album(ctx: &Ctx, list: &[Arc<Message>], radius: f32, hide: bool, cx: &mut
     const GAP: f32 = 3.;
     let half = (W - GAP) / 2.;
     let more = list.len().saturating_sub(4);
-    let auto = cx.settings().auto_images;
     let mut cell = |i: usize, w: f32, h: f32| {
         let m = &list[i];
-        fetch(ctx, m, auto && m.kind == Kind::Image, cx);
+        fetch(ctx, m, cx);
+        // A picture has a menu of its own; the last one, which stands for more, and the frame have that of all.
+        let (view, one) = (ctx.view.clone().filter(|_| i < 3 || more == 0), m.clone());
         div()
             .id(SharedString::from(format!("pic-{}", m.id)))
             .relative()
@@ -278,6 +282,14 @@ pub fn album(ctx: &Ctx, list: &[Arc<Message>], radius: f32, hide: bool, cx: &mut
             })
             .when(!hide && !(i == 3 && more > 0) && (m.kind != Kind::Image || path_of(m).is_none()), |el| el.children(state_on_picture(m, cx)))
             .on_click(see(ctx, m))
+            .when_some(view, |el, view| {
+                el.on_mouse_down(MouseButton::Right, move |e: &MouseDownEvent, window, cx| {
+                    if !crate::ui::chat::is_choosing(cx) {
+                        cx.stop_propagation();
+                        view.update(cx, |v, cx| v.menu_of_one(&one, e.position.into(), window, cx)).ok();
+                    }
+                })
+            })
     };
     let body = if list.len() == 3 {
         row()
@@ -292,7 +304,7 @@ pub fn album(ctx: &Ctx, list: &[Arc<Message>], radius: f32, hide: bool, cx: &mut
 }
 
 pub fn sticker(ctx: &Ctx, m: &Arc<Message>, hide: bool, cx: &mut App) -> AnyElement {
-    fetch(ctx, m, cx.settings().auto_images, cx);
+    fetch(ctx, m, cx);
     let t = &ctx.look.t;
     let blank = ctx.thumb(&m.chat, &m.id, m.has_thumb, cx);
     let file = path_of(m).map(PathBuf::from);
@@ -397,7 +409,7 @@ fn wave(m: &Arc<Message>, media: &Media, share: Option<f32>, c: &Colors) -> AnyE
 }
 
 pub fn voice(ctx: &Ctx, m: &Arc<Message>, c: &Colors, cx: &mut App) -> AnyElement {
-    fetch(ctx, m, cx.settings().auto_voice, cx);
+    fetch(ctx, m, cx);
     let media = m.detail.media.clone().unwrap_or_default();
     let state = if ctx.view.is_some() { cx.hub().read(cx).voice(&m.chat, &m.id) } else { None };
     let speed = cx.settings().voice_speed;
@@ -505,7 +517,7 @@ fn file_icon(ext: &str) -> &'static str {
 
 pub fn document(ctx: &Ctx, m: &Arc<Message>, c: &Colors, hide: bool, cx: &mut App) -> AnyElement {
     let media = m.detail.media.clone().unwrap_or_default();
-    fetch(ctx, m, cx.settings().auto_documents && media.size <= cx.settings().auto_limit_mb as u64 * 1_000_000, cx);
+    fetch(ctx, m, cx);
     let name = if media.file_name.is_empty() { "Document".into() } else { media.file_name.clone() };
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).filter(|e| e.len() <= 5).unwrap_or_default();
     let glyph = file_icon(&ext);
@@ -690,8 +702,10 @@ pub fn call(m: &Message, c: &Colors) -> AnyElement {
 /// One quiet line for what cannot be shown here.
 pub fn explained(m: &Message, c: &Colors) -> AnyElement {
     let (glyph, line) = match m.kind {
-        Kind::ViewOnce => ("timer", "View-once message. It can only be opened on your phone."),
-        _ => ("question", "This kind of message is not supported yet. Open it on your phone."),
+        Kind::ViewOnce => ("timer", "View-once message. It can only be opened on your phone.".to_owned()),
+        // What cannot be read yet says so itself, until its content takes the place of this row.
+        _ if !m.text.is_empty() => ("hourglass-medium", m.text.clone()),
+        _ => ("question", "This kind of message is not supported yet. Open it on your phone.".to_owned()),
     };
     row()
         .gap(px(8.))
@@ -702,6 +716,12 @@ pub fn explained(m: &Message, c: &Colors) -> AnyElement {
 }
 
 // ---- polls ------------------------------------------------------------------------------------
+
+/// Who chose an option, in words.
+pub fn voters(votes: &[Vote], option: &str, cx: &App) -> String {
+    let who: Vec<_> = votes.iter().filter(|v| v.options.iter().any(|o| o == option)).map(|v| private(&v.voter_name, cx)).collect();
+    if who.is_empty() { "No votes yet".into() } else { who.join(", ") }
+}
 
 /// What my vote becomes after pressing `option`.
 pub fn vote(mine: &[String], option: &str, selectable: u32) -> Vec<String> {
@@ -728,9 +748,9 @@ pub fn poll(ctx: &Ctx, m: &Arc<Message>, c: &Colors, hide: bool, mut window: Opt
         .iter()
         .enumerate()
         .map(|(i, option)| {
-            let who: Vec<&str> = m.votes.iter().filter(|v| v.options.contains(option)).map(|v| v.voter_name.as_str()).collect();
+            let count = m.votes.iter().filter(|v| v.options.contains(option)).count();
             let on = mine.contains(option);
-            let share = if voters == 0 { 0. } else { who.len() as f32 / voters as f32 };
+            let share = if voters == 0 { 0. } else { count as f32 / voters as f32 };
             let share = match &mut window {
                 Some(window) => gpui_base::spring(
                     SharedString::from(format!("poll-{}-{i}", m.id)),
@@ -741,7 +761,11 @@ pub fn poll(ctx: &Ctx, m: &Arc<Message>, c: &Colors, hide: bool, mut window: Opt
                 ),
                 None => share,
             };
-            let names = if who.is_empty() { "No votes yet".to_owned() } else { who.join(", ") };
+            // Read when it is drawn, because one votes with the pointer on it.
+            let names = {
+                let (view, id, option) = (ctx.view.clone(), m.id.clone(), option.clone());
+                move |cx: &App| view.as_ref().and_then(|v| v.upgrade()).map(|v| v.read(cx).voters(&id, &option, cx)).unwrap_or_default().into()
+            };
             let (msg, choice) = (m.clone(), vote(&mine, option, p.selectable));
             let live = ctx.view.is_some();
             col()
@@ -755,14 +779,14 @@ pub fn poll(ctx: &Ctx, m: &Arc<Message>, c: &Colors, hide: bool, mut window: Opt
                 .hover(|s| s.bg(c.quiet.opacity(0.1)))
                 .tab_index(0)
                 .role(if many { Role::CheckBox } else { Role::RadioButton })
-                .aria_label(format!("{option}, {}", fmt::plural(who.len(), "vote")))
-                .tooltip(tip(names, None))
+                .aria_label(format!("{option}, {}", fmt::plural(count, "vote")))
+                .tooltip(tip_of(names, None))
                 .child(
                     row()
                         .gap(px(8.))
                         .child(icon(if on { "check-circle-fill" } else if many { "square" } else { "circle-dashed" }, 18., if on { c.accent } else { c.quiet }))
                         .child(grow().text_color(c.text).child(text::say(option.clone(), c.veil(hide))))
-                        .child(div().text_size(px(12.)).text_color(c.quiet).child(who.len().to_string())),
+                        .child(div().text_size(px(12.)).text_color(c.quiet).child(count.to_string())),
                 )
                 .child(
                     div().ml(px(26.)).h(px(5.)).rounded(px(3.)).bg(c.quiet.opacity(0.2)).child(
