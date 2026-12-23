@@ -56,6 +56,8 @@ pub struct Band {
     on: bool,
     /// What was selected when it began; `None` when nothing was being selected.
     before: Option<HashSet<String>>,
+    /// Of the messages it covers the one nearest to the pointer.
+    end: Option<String>,
     /// Where the bubbles are that have been on screen since, by the key of their row.
     places: HashMap<String, Place>,
     /// When the conversation was last moved by it.
@@ -182,6 +184,7 @@ impl Conversation {
             at: e.position,
             on: false,
             before: self.chosen.clone(),
+            end: None,
             places: HashMap::new(),
             moved: Instant::now(),
             foot: window.viewport_size().height - self.ctx.drawn.borrow().view.bottom(),
@@ -193,7 +196,7 @@ impl Conversation {
         let Some(band) = &mut self.band else {
             // The rows do not feel the pointer below the sheet, but it still uncovers them in discreet mode.
             if self.chosen.is_some() {
-                let hover = Some(e.position.y).filter(|_| above).and_then(|y| self.message_at(y)).map(|m| m.id.clone());
+                let hover = above.then_some(e.position.y).and_then(|y| self.message_at(y)).map(|m| m.id.clone());
                 if self.hover != hover {
                     self.hover = hover;
                     cx.notify();
@@ -236,6 +239,7 @@ impl Conversation {
     fn end_band(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sweep(way(window));
         let Some(band) = self.band.take().filter(|b| b.on) else { return };
+        self.turned = band.end.or(self.turned.take());
         // A box on the bare paper was no wish to select anything.
         if band.before.is_none() && self.chosen.as_ref().is_some_and(HashSet::is_empty) {
             self.choose(None, window, cx);
@@ -302,10 +306,9 @@ impl Conversation {
             let to = Spot { row, y, x: band.at.x.into() };
             let rows = pick::touched(from, to, |row| band.places.get(self.keys.get(row)?).copied());
             let covered: Vec<_> = rows.into_iter().map(|row| self.choosable(row)).filter(|ids| !ids.is_empty()).collect();
-            // Shift+click goes on from the end that was drawn last.
             let up = (to.row, to.y) < (from.row, from.y);
-            let last = if up { covered.first() } else { covered.last() };
-            self.turned = last.and_then(|ids| ids.last()).cloned().or(self.turned.take());
+            let end = if up { covered.first() } else { covered.last() };
+            band.end = end.and_then(|ids| ids.last()).cloned();
             self.chosen = Some(way.over(band.before.as_ref().unwrap_or(&HashSet::new()), &covered));
         }
         self.band = Some(band);
