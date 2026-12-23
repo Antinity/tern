@@ -67,6 +67,8 @@ pub struct Shell {
     starred: Option<Entity<StarredPane>>,
     pub settings: Option<Entity<SettingsPane>>,
     pub chat: Option<Entity<Conversation>>,
+    /// The chat whose place says that it has a window of its own, when there is no conversation here.
+    away: Option<String>,
     /// Conversations that were left with files, a recording or a change waiting to be sent.
     aside: Vec<Entity<Conversation>>,
     info: Option<Entity<Info>>,
@@ -124,7 +126,7 @@ impl Shell {
             }),
         ];
         let lock = cx.settings().lock_code.is_some().then(|| cx.new(|cx| Lock::new(window, cx)));
-        hub.update(cx, |h, _| h.locked = lock.is_some());
+        hub.update(cx, |h, cx| h.set_locked_up(lock.is_some(), cx));
         // Locks after a while without input, checked often enough to feel exact.
         cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -132,7 +134,8 @@ impl Shell {
                 let alive = this.update_in(cx, |this, window, cx| {
                     let s = cx.settings();
                     let after = Duration::from_secs(s.lock_after as u64 * 60);
-                    if s.lock_code.is_some() && s.lock_after > 0 && this.last_input.elapsed() >= after {
+                    let last = popout::last_used().map_or(this.last_input, |used| used.max(this.last_input));
+                    if s.lock_code.is_some() && s.lock_after > 0 && last.elapsed() >= after {
                         this.lock_now(window, cx);
                     }
                 });
@@ -151,6 +154,7 @@ impl Shell {
             starred: None,
             settings: None,
             chat: None,
+            away: None,
             aside: vec![],
             info: None,
             panel: None,
@@ -175,6 +179,9 @@ impl Shell {
         match event {
             HubEvent::Connection => self.check_pairing(window, cx),
             HubEvent::OpenChat(jid) => self.open_chat(jid, None, window, cx),
+            // The window of a chat says it itself when it is the one in use.
+            HubEvent::Notice(_) | HubEvent::Error(_) if popout::is_active(cx) => {}
+            HubEvent::Held(token) if hub.read(cx).held.iter().any(|h| h.token == *token && popout::has(&h.written.chat, cx)) => {}
             HubEvent::Notice(text) => nav::toast(Toast::new(text.clone()).icon("info"), window, cx),
             HubEvent::Error(text) => nav::toast(Toast::error(text.clone()), window, cx),
             HubEvent::Held(token) => {
@@ -217,6 +224,10 @@ impl Shell {
 
     /// The hub marks messages read only while this window is in front, unlocked, with the chat open.
     fn sync_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Which chat is seen is said by the window that is in front, and that may be the one of a chat.
+        if !window.is_window_active() && popout::is_active(cx) {
+            return;
+        }
         let behind = is_narrow(window) && self.list_in_front;
         let visible = window.is_window_active() && self.lock.is_none() && self.pane != Pane::Settings && !behind;
         let open = self.chat.as_ref().filter(|_| visible).map(|c| c.read(cx).jid().to_owned());
@@ -264,6 +275,13 @@ impl Shell {
             self.pane = Pane::Chats;
         }
         self.list_in_front = false;
+        if popout::has(jid, cx) {
+            if at.is_some() {
+                popout::raise(jid, at, None, cx);
+            }
+            return self.say_where(jid, window, cx);
+        }
+        self.away = None;
         match self.chat.clone().filter(|c| c.read(cx).jid() == jid) {
             Some(chat) => {
                 self.uncover(cx);
@@ -295,6 +313,87 @@ impl Shell {
         cx.notify();
     }
 
+    // ---- chats with a window of their own -------------------------------------------------------
+
+    /// The chat that has the place of the conversation, be it here or in a window of its own.
+    pub fn here(&self, cx: &App) -> Option<String> {
+        self.chat.as_ref().map(|c| c.read(cx).jid().to_owned()).or_else(|| self.away.clone())
+    }
+
+    fn say_where(&mut self, jid: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_aside(cx);
+        self.info = None;
+        self.away = Some(jid.to_owned());
+        self.focus.focus(window, cx);
+        self.sync_open(window, cx);
+        cx.notify();
+    }
+
+    /// Gives a chat to a window of its own. False when something waits in it that cannot come along.
+    pub fn lend(&mut self, jid: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let is = |c: &&Entity<Conversation>| c.read(cx).jid() == jid;
+        let shown = self.chat.as_ref().filter(is).cloned();
+        let known = shown.clone().or_else(|| self.aside.iter().find(is).cloned());
+        if let Some(chat) = known {
+            if chat.read(cx).is_busy(cx) {
+                nav::toast(Toast::new("Send or remove what is waiting in this chat first").icon("info").slot("window"), window, cx);
+                return false;
+            }
+            chat.update(cx, |c, cx| c.hand_over(cx));
+        }
+        if shown.is_some() {
+            self.chat = None;
+            self.say_where(jid, window, cx);
+        }
+        true
+    }
+
+    /// The window of a chat has closed. Where this one said so, there is the conversation again.
+    pub fn returned(&mut self, jid: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.away.as_deref() == Some(jid) {
+            self.away = None;
+            match self.lock.is_some() || self.pane == Pane::Settings {
+                // Not now, and not over something else either.
+                true => cx.notify(),
+                false => {
+                    let behind = self.list_in_front;
+                    self.open_chat(jid, None, window, cx);
+                    self.list_in_front = behind;
+                }
+            }
+        }
+    }
+
+    /// What stands in the place of a conversation that is in another window.
+    fn elsewhere(&self, jid: &str, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
+        let t = &cx.look().t;
+        let name = private(&cx.hub().read(cx).name(jid), cx);
+        let (go, fetch) = (jid.to_owned(), jid.to_owned());
+        let back = icon_button("back", "caret-left", "Back to chats").on_bar().on_click(|_, window, cx| nav::leave_chat(window, cx));
+        col()
+            .size_full()
+            .bg(t.chat)
+            .child(bar().pl(px(EDGE) + lights_width(false, cx)).when(narrow, |el| el.child(back)))
+            .child(
+                col()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(14.))
+                    .px(px(GUTTER))
+                    .pb(px(BAR))
+                    .child(icon("arrow-square-out", 44., t.text3))
+                    .child(div().text_center().text_size(px(16.)).line_height(px(22.)).font_weight(FontWeight::SEMIBOLD).child(words(format!("{name} is in its own window"))))
+                    .child(
+                        row()
+                            .gap(px(8.))
+                            .child(button("fetch", "Bring it back").on_click(move |_, _, cx| popout::fetch(&fetch, cx)))
+                            .child(button("go", "Show the window").primary().on_click(move |_, _, cx| _ = popout::raise(&go, None, None, cx))),
+                    ),
+            )
+            .into_any_element()
+    }
+
     /// Closes a panel that is in the way of the conversation, before something is shown there.
     pub fn uncover(&mut self, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.covered) {
@@ -312,6 +411,7 @@ impl Shell {
 
     pub fn close_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_aside(cx);
+        self.away = None;
         self.info = None;
         self.focus.focus(window, cx);
         self.sync_open(window, cx);
@@ -372,14 +472,14 @@ impl Shell {
         }
         self.layers.update(cx, |l, cx| l.close_all(window, cx));
         self.lock = Some(cx.new(|cx| Lock::new(window, cx)));
-        cx.hub().update(cx, |h, _| h.locked = true);
+        cx.hub().update(cx, |h, cx| h.set_locked_up(true, cx));
         self.sync_open(window, cx);
         cx.notify();
     }
 
     pub fn unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.lock = None;
-        cx.hub().update(cx, |h, _| h.locked = false);
+        cx.hub().update(cx, |h, cx| h.set_locked_up(false, cx));
         self.last_input = Instant::now();
         match self.chat.clone().filter(|_| self.pane != Pane::Settings) {
             Some(chat) => chat.update(cx, |c, cx| c.focus_composer(window, cx)),
@@ -392,6 +492,18 @@ impl Shell {
         cx.notify();
     }
 
+    /// Puts words into the message field of a chat, or where that finds them once the chat is shown.
+    pub fn write(&mut self, jid: &str, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(chat) = self.chat.clone().filter(|c| c.read(cx).jid() == jid) {
+            return chat.update(cx, |c, cx| c.insert(text, window, cx));
+        }
+        cx.hub().update(cx, |h, cx| {
+            let Some(chat) = h.chat(jid) else { return };
+            let all = if chat.draft.trim().is_empty() { text.to_owned() } else { format!("{}\n{text}", chat.draft) };
+            h.set_draft(jid, &all, chat.draft_quote.as_deref(), cx)
+        });
+    }
+
     fn current(&self, cx: &App) -> Option<std::sync::Arc<Chat>> {
         let jid = self.chat.as_ref()?.read(cx).jid().to_owned();
         cx.hub().read(cx).chat(&jid)
@@ -402,7 +514,7 @@ impl Shell {
         if list.is_empty() {
             return;
         }
-        let now = self.chat.as_ref().and_then(|c| list.iter().position(|j| j == c.read(cx).jid()));
+        let now = self.here(cx).and_then(|here| list.iter().position(|j| *j == here));
         let next = now.map_or(0, |i| (i as isize + by).rem_euclid(list.len() as isize) as usize);
         let jid = list[next].clone();
         self.open_chat(&jid, None, window, cx);
@@ -514,7 +626,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = self.pane == Pane::Settings;
         let narrow = is_narrow(window);
-        let list_in_front = self.list_in_front || self.chat.is_none();
+        let list_in_front = self.list_in_front || (self.chat.is_none() && self.away.is_none());
         let motion = cx.look().a.motion.panel;
         let info = self.info.clone().filter(|_| !settings);
         if info.is_some() {
@@ -573,6 +685,8 @@ impl Render for Shell {
             self.settings.clone().map_or_else(|| div().into_any_element(), |s| s.into_any_element())
         } else if let Some(chat) = &self.chat {
             chat.clone().into_any_element()
+        } else if let Some(jid) = self.away.clone() {
+            self.elsewhere(&jid, narrow, cx)
         } else {
             self.welcome(cx).into_any_element()
         };
@@ -743,6 +857,9 @@ pub fn is_narrow(window: &Window) -> bool {
 /// Closing hides to the tray when that is wanted, so messages keep arriving. Every way of closing the
 /// window comes here: its buttons, Alt+F4 and the taskbar.
 pub fn close_window(window: &mut Window, cx: &mut App) {
+    if popout::is_one(window, cx) {
+        return window.defer(cx, popout::close);
+    }
     match crate::platform::handle(window).filter(|_| cx.settings().close_to_tray) {
         Some(handle) => cx.spawn(async move |_| crate::platform::hide(handle)).detach(),
         None => cx.quit(),
@@ -755,6 +872,14 @@ pub fn bring_back(window: &mut Window, cx: &mut App) {
         cx.spawn(async move |_| crate::platform::show(handle)).detach();
     }
     window.activate_window();
+}
+
+/// [`bring_back`], or away into the tray when it is in front already.
+pub fn show_or_hide(window: &mut Window, cx: &mut App) {
+    match crate::platform::handle(window).filter(|_| crate::platform::is_in_front(window)) {
+        Some(handle) => cx.spawn(async move |_| crate::platform::hide(handle)).detach(),
+        None => bring_back(window, cx),
+    }
 }
 
 /// Slack's rail is dark in a light theme. What stands on such a rail is drawn in white.

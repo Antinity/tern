@@ -16,7 +16,7 @@ use gpui::{
 use gpui_base::GlobalState;
 
 use super::pick::{self, Place, Spot, Way};
-use super::{Choosing, Conversation, Row, delete, is_held, name_text};
+use super::{Conversation, Row, delete, is_held, name_text, set_choosing};
 use crate::hub::ActiveHub;
 use crate::model::*;
 use crate::motion;
@@ -78,7 +78,7 @@ impl Conversation {
     /// Starts, changes or ends selecting. The bar for it takes the place of the composer, so the keyboard
     /// moves along.
     pub(super) fn choose(&mut self, to: Option<HashSet<String>>, window: &mut Window, cx: &mut Context<Self>) {
-        cx.set_global(Choosing(to.is_some()));
+        set_choosing(&self.jid, to.is_some(), cx);
         match (&self.chosen, &to) {
             (None, Some(_)) => self.focus.focus(window, cx),
             (Some(_), None) => self.focus_composer(window, cx),

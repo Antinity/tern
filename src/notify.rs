@@ -1,14 +1,19 @@
-//! Which messages are worth interrupting someone for, and telling Windows about them.
+//! Which messages are worth interrupting someone for, telling Windows about them, and doing what is asked of them there.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use gpui::{App, SystemNotification, SystemNotificationAction};
+use gpui::{AnyWindowHandle, App, Global, SystemNotification, SystemNotificationAction, Window};
 
-use crate::hub::{ActiveHub, HubEvent};
+use crate::hub::{ActiveHub, Hub, HubEvent};
 use crate::model::*;
-use crate::settings::{ActiveSettings, Settings};
+use crate::platform::APP_ID;
+use crate::settings::{ActiveSettings, Settings, SettingsGlobal};
 use crate::store::name_mentions;
+use crate::toast::{Said, Toast, Toasts, Verb, short};
+use crate::ui::sidebar::row::clean;
+use crate::ui::{dialogs, fmt, nav, popout, shell};
+use crate::wa::Command;
 
 /// Everything the decision depends on.
 pub struct Facts<'a> {
@@ -80,22 +85,92 @@ fn should_notify_reaction(s: &Settings, chat: &Chat, now: i64, hour: u32) -> boo
         }
 }
 
+// ---- what Windows shows of ours -------------------------------------------------------------------
+
+/// How many messages of a chat one notification has room for.
+const LINES: usize = 3;
+
+struct Notices {
+    toasts: Toasts,
+    /// What was done with them, until somebody listens.
+    said: Option<async_channel::Receiver<Said>>,
+    /// Those that are on the screen or in the list Windows keeps, by what they are about.
+    told: HashMap<String, Told>,
+    /// Answers that are on their way: their chat, what they say, and since when. Tern is hidden as a rule, and
+    /// nobody would see there that one could not be sent.
+    answers: Vec<(String, String, i64)>,
+}
+impl Global for Notices {}
+
+struct Told {
+    chat: String,
+    what: What,
+    /// It says who and what, which nobody may read any more once Tern is locked.
+    open: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum What {
+    /// The newest messages by their ids, as they are read there. `counted` when the chat says they are unread, so
+    /// that they have been read once it does not.
+    Messages { list: Vec<(String, String)>, counted: bool },
+    Reaction { id: String, who: String, emoji: String },
+    /// `here` when the chat was open already, so that opening it does not count as having seen the reminder.
+    Reminder { id: String, text: String, here: bool },
+    /// An answer that could not be sent.
+    Failed { id: String, text: String },
+}
+
+impl What {
+    /// Where a click leads.
+    fn id(&self) -> &str {
+        match self {
+            What::Messages { list, .. } => list.last().map(|(id, _)| id.as_str()).unwrap_or_default(),
+            What::Reaction { id, .. } | What::Reminder { id, .. } | What::Failed { id, .. } => id,
+        }
+    }
+}
+
 pub fn install(cx: &mut App) {
     let hub = cx.hub();
+    let (tell, said) = async_channel::unbounded();
+    let root = hub.read(cx).root.clone();
+    // Every account has a folder of its own, and is told apart by it.
+    let toasts = Toasts::start(&APP_ID, &root.to_string_lossy(), root.join("toasts"), tell);
+    cx.set_global(Notices { toasts, said: Some(said), told: HashMap::new(), answers: vec![] });
     cx.subscribe(&hub, |_, event, cx| match event {
         HubEvent::Arrived { chat, id, mentions_me } => arrived(chat, id, *mentions_me, cx),
         HubEvent::Reacted { chat, id, who, emoji } => reacted(chat, id, who, emoji, cx),
+        HubEvent::Messages(chat) => follow_answers(chat, cx),
         _ => {}
+    })
+    .detach();
+    cx.observe(&hub, |_, cx| settle(cx)).detach();
+    cx.observe_global::<SettingsGlobal>(settle).detach();
+    cx.on_app_quit(|cx| {
+        cx.global::<Notices>().toasts.clear();
+        async {}
     })
     .detach();
 }
 
-/// The tag carries where a click should lead.
-fn tag(chat: &str, id: &str) -> String {
-    format!("{chat}\n{id}")
-}
-pub fn parse_tag(tag: &str) -> Option<(&str, &str)> {
-    tag.split_once('\n')
+/// Does what is asked of notifications from now on. `window` is the main one.
+pub fn listen(window: &Window, cx: &mut App) {
+    let main = window.window_handle();
+    let Some(said) = cx.global_mut::<Notices>().said.take() else { return };
+    cx.spawn(async move |cx| {
+        while let Ok(said) = said.recv().await {
+            cx.update(|cx| heard(said, main, cx));
+        }
+    })
+    .detach();
+    // From those that went the way of the toolkit.
+    cx.on_system_notification_response(move |r, cx| {
+        let Some(told) = cx.global::<Notices>().told.get(&*r.tag) else { return };
+        let (chat, id) = (told.chat.clone(), told.what.id().to_owned());
+        let verb = Verb::of(r.action_id.as_deref().unwrap_or_default());
+        heard(Said::Did { about: r.tag.to_string(), chat, id, verb, text: String::new() }, main, cx);
+    });
 }
 
 /// Whether a notification may not say who it is about and what was said.
@@ -127,16 +202,36 @@ pub fn worth(chat_jid: &str, id: &str, mentions_me: bool, cx: &App) -> Option<(A
     (!m.deleted && should_notify(cx.settings(), &facts)).then_some((chat, m))
 }
 
+/// What a message says in one line of a notification.
+fn line(m: &Message, group: bool) -> String {
+    let said = clean(&name_mentions(&m.text, &m.detail.mentions)).trim().to_owned();
+    let said = if said.is_empty() { m.kind.label().to_owned() } else { said };
+    if group { format!("{}: {said}", short(&m.sender_name, 40)) } else { said }
+}
+
 fn arrived(chat_jid: &str, id: &str, mentions_me: bool, cx: &mut App) {
     let Some((chat, m)) = worth(chat_jid, id, mentions_me, cx) else { return };
-    let hidden = hides(chat_jid, cx);
-    let what = if m.text.is_empty() { m.kind.label().to_owned() } else { name_mentions(&m.text, &m.detail.mentions) };
-    let (title, body) = match (hidden, chat.is_group()) {
-        (true, _) => ("Tern".to_owned(), "New message".to_owned()),
-        (false, true) => (chat.name.clone(), format!("{}: {what}", m.sender_name)),
-        (false, false) => (chat.name.clone(), what),
+    let about = format!("chat {chat_jid}");
+    let before = match cx.try_global::<Notices>().and_then(|n| n.told.get(&about)).map(|t| &t.what) {
+        Some(What::Messages { list, .. }) => list.clone(),
+        _ => vec![],
     };
-    show(tag(chat_jid, id), title, body, !hidden, cx);
+    let list = joined(before, (m.id.clone(), line(&m, chat.is_group())), chat.unread as usize);
+    show(about, chat_jid, What::Messages { list, counted: chat.unread > 0 }, false, cx);
+    sound(cx);
+}
+
+/// The messages a notification tells of when one more has come and `unread` have not been read. The older ones
+/// get one line each, so that the newest is always seen.
+fn joined(mut list: Vec<(String, String)>, new: (String, String), unread: usize) -> Vec<(String, String)> {
+    list.retain(|(id, _)| *id != new.0);
+    let room = LINES.min(unread.max(1)) - 1;
+    list.drain(..list.len().saturating_sub(room));
+    for (_, text) in &mut list {
+        *text = short(&text.replace('\n', " "), 42);
+    }
+    list.push((new.0, short(&new.1, 200)));
+    list
 }
 
 fn reacted(chat_jid: &str, id: &str, who: &str, emoji: &str, cx: &mut App) {
@@ -149,21 +244,270 @@ fn reacted(chat_jid: &str, id: &str, who: &str, emoji: &str, cx: &mut App) {
     if emoji.is_empty() || h.open_chat() == Some(chat_jid) || !should_notify_reaction(s, &chat, now, hour) {
         return;
     }
-    let hidden = hides(chat_jid, cx);
-    let (title, body) =
-        if hidden { ("Tern".to_owned(), "New reaction".to_owned()) } else { (h.name(who), format!("Reacted {emoji} to your message")) };
-    show(tag(chat_jid, id), title, body, false, cx);
+    let what = What::Reaction { id: id.to_owned(), who: who.to_owned(), emoji: emoji.to_owned() };
+    show(format!("reaction {chat_jid}"), chat_jid, what, false, cx);
+    sound(cx);
 }
 
-fn show(tag: String, title: String, body: String, answer: bool, cx: &App) {
-    let body: String = body.chars().take(220).collect();
-    let actions = if answer {
-        vec![SystemNotificationAction { id: "read".into(), label: "Mark as read".into() }]
-    } else {
-        vec![]
-    };
-    cx.show_system_notification(SystemNotification { tag: tag.into(), title: title.into(), body: body.into(), actions });
+/// Says that it is time for something that was put off until now.
+pub fn remind(chat: &str, id: &str, text: &str, cx: &mut App) {
+    let here = cx.hub().read(cx).open_chat() == Some(chat);
+    let what = What::Reminder { id: id.to_owned(), text: text.to_owned(), here };
+    show(format!("reminder {chat} {id}"), chat, what, false, cx);
+}
+
+/// What a real one looks like, from somebody made up. What is done with it changes nothing.
+pub fn sample(cx: &mut App) {
+    let said = "This is what a message looks like".to_owned();
+    show("sample".into(), "", What::Messages { list: vec![(String::new(), said)], counted: false }, false, cx);
     sound(cx);
+}
+
+/// Gives one to Windows. `quiet` for one that takes the place of another without showing itself again.
+fn show(about: String, chat: &str, what: What, quiet: bool, cx: &mut App) {
+    if !cx.has_global::<Notices>() {
+        return;
+    }
+    let told = Told { chat: chat.to_owned(), open: !hides(chat, cx), what };
+    let toast = Toast { quiet, ..compose(&about, &told, cx) };
+    let notices = cx.global_mut::<Notices>();
+    notices.told.insert(about, told);
+    notices.toasts.show(toast);
+}
+
+/// What a notification says and what can be done with it, as things are now.
+fn compose(about: &str, told: &Told, cx: &App) -> Toast {
+    let hub = cx.hub();
+    let hub = hub.read(cx);
+    let chat = hub.chat(&told.chat);
+    let base = Toast { about: about.to_owned(), chat: told.chat.clone(), id: told.what.id().to_owned(), title: "Tern".into(), ..Default::default() };
+    // Whoever stands before a locked Tern can neither read here nor put anything off.
+    let later = if hub.locked { vec![] } else { vec![(Verb::Done, "Done"), (Verb::Later, "In an hour")] };
+    if !told.open {
+        let line = match &told.what {
+            What::Messages { list, .. } if list.len() > 1 => "New messages",
+            What::Messages { .. } => "New message",
+            What::Reaction { .. } => "New reaction",
+            What::Failed { .. } => "Your answer was not sent",
+            What::Reminder { .. } => return Toast { title: "Reminder".into(), lines: vec!["About a message".into()], stays: !later.is_empty(), buttons: later, ..base },
+        };
+        return Toast { lines: vec![line.into()], ..base };
+    }
+    let name = short(&if about == "sample" { "Maya".to_owned() } else { hub.name(&told.chat) }, 80);
+    let face = |chat: Option<&Arc<Chat>>| chat.and_then(|c| c.avatar.clone()).map(Into::into);
+    match &told.what {
+        What::Messages { list, .. } => {
+            let unread = chat.as_ref().map_or(0, |c| c.unread as usize);
+            let photo = hub.store.message(&told.chat, told.what.id()).ok().flatten().filter(|m| m.has_thumb && m.kind.is_visual());
+            Toast {
+                title: name,
+                lines: list.iter().map(|(_, text)| text.clone()).collect(),
+                note: if unread > list.len() { fmt::plural(unread, "new message") } else { String::new() },
+                face: face(chat.as_ref()),
+                photo: photo.and_then(|m| hub.store.thumb(&m.chat, &m.id).ok().flatten()),
+                field: can_answer(&told.chat, hub),
+                buttons: vec![(Verb::Read, "Mark as read")],
+                ..base
+            }
+        }
+        What::Reaction { who, emoji, .. } => {
+            let person = hub.store.contact(who).ok().flatten().and_then(|p| p.avatar).map(Into::into);
+            Toast { title: short(&hub.name(who), 80), lines: vec![format!("Reacted {} to your message", short(emoji, 4))], face: person.or_else(|| face(chat.as_ref())), ..base }
+        }
+        What::Failed { text, .. } => {
+            let line = short(&text.replace('\n', " "), 120);
+            Toast { title: format!("Not sent to {name}"), lines: vec![line], face: face(chat.as_ref()), ..base }
+        }
+        What::Reminder { text, .. } => {
+            let line = short(&text.replace('\n', " "), 120);
+            Toast { title: format!("Reminder: {name}"), lines: vec![line], face: face(chat.as_ref()), stays: true, buttons: later, ..base }
+        }
+    }
+}
+
+/// Whether I may write in this chat. What is not known about a group does not speak against it.
+fn can_answer(chat: &str, hub: &Hub) -> bool {
+    match ChatKind::of(chat) {
+        ChatKind::Direct => !hub.blocked.contains(chat),
+        ChatKind::Group => hub.groups.get(chat).is_none_or(|g| may_write(g, |jid| hub.is_me(jid))),
+        _ => false,
+    }
+}
+fn may_write(g: &GroupInfo, is_me: impl Fn(&str) -> bool) -> bool {
+    let inside = g.members.is_empty() || g.members.iter().any(|m| m.me || is_me(&m.jid));
+    !g.left && inside && (!g.announce || g.i_am_admin)
+}
+
+/// Takes away what has been read, here or on the phone, and what may not be said any more.
+fn settle(cx: &mut App) {
+    // This runs whenever anything changes, and mostly there is nothing.
+    if cx.try_global::<Notices>().is_none_or(|n| n.told.is_empty()) {
+        return;
+    }
+    let hub = cx.hub();
+    let (mut read, mut cover) = (vec![], vec![]);
+    for (about, told) in &cx.global::<Notices>().told {
+        let h = hub.read(cx);
+        let seen = !told.chat.is_empty() && h.open_chat() == Some(&told.chat);
+        let done = match told.what {
+            What::Messages { counted, .. } => seen || (counted && h.chat(&told.chat).is_none_or(|c| c.unread == 0 && !c.marked_unread)),
+            What::Reaction { .. } | What::Failed { .. } => seen,
+            What::Reminder { here, .. } => seen && !here,
+        };
+        if done {
+            read.push(about.clone())
+        } else if told.open && hides(&told.chat, cx) {
+            cover.push(about.clone())
+        }
+    }
+    for about in read {
+        forget(&about, cx);
+    }
+    for about in cover {
+        if let Some(told) = cx.global_mut::<Notices>().told.remove(&about) {
+            show(about, &told.chat, told.what, true, cx);
+        }
+    }
+}
+
+/// Looks at an answer until it has gone out, and says so when it could not.
+fn follow_answers(chat: &str, cx: &mut App) {
+    if cx.global::<Notices>().answers.iter().all(|(to, ..)| to != chat) {
+        return;
+    }
+    let page = cx.hub().read(cx).store.page_before(chat, None, 30).unwrap_or_default();
+    let mut failed = vec![];
+    cx.global_mut::<Notices>().answers.retain(|(to, text, since)| to != chat || match outcome(&page, text, *since) {
+        Some((id, Delivery::Failed)) => {
+            failed.push(What::Failed { id: id.to_owned(), text: text.clone() });
+            false
+        }
+        Some((_, status)) => status == Delivery::Pending,
+        None => true,
+    });
+    for what in failed {
+        show(format!("failed {chat} {}", what.id()), chat, what, false, cx);
+    }
+}
+
+/// What became of the text I sent at that time.
+fn outcome<'a>(page: &'a [Message], text: &str, since: i64) -> Option<(&'a str, Delivery)> {
+    // The clocks of this computer and of WhatsApp are not quite the same.
+    let mine = page.iter().rev().find(|m| m.from_me && m.text == text && m.ts >= since - 60);
+    mine.map(|m| (m.id.as_str(), m.status))
+}
+
+fn forget(about: &str, cx: &mut App) -> Option<Told> {
+    let notices = cx.global_mut::<Notices>();
+    let told = notices.told.remove(about);
+    notices.toasts.hide(about);
+    cx.dismiss_system_notification(about).detach();
+    told
+}
+
+// ---- what is done with them -----------------------------------------------------------------------
+
+#[derive(Debug, PartialEq)]
+enum Deed {
+    Open,
+    Send(String),
+    /// Something was written that may not go out from here. It is kept and the chat is shown.
+    Keep(String),
+    Read,
+    Later,
+    Nothing,
+}
+
+/// What comes of a button. Tern may have been locked, or the chat closed to me, since the notification was made.
+fn deed(verb: Verb, text: &str, hidden: bool, locked: bool, can_answer: bool) -> Deed {
+    let text = text.trim();
+    match verb {
+        Verb::Open => Deed::Open,
+        Verb::Reply if text.is_empty() => Deed::Open,
+        Verb::Reply if hidden || !can_answer => Deed::Keep(text.to_owned()),
+        Verb::Reply => Deed::Send(text.to_owned()),
+        Verb::Done => Deed::Nothing,
+        Verb::Read | Verb::Later if locked => Deed::Open,
+        Verb::Read => Deed::Read,
+        Verb::Later => Deed::Later,
+    }
+}
+
+fn heard(said: Said, main: AnyWindowHandle, cx: &mut App) {
+    let (about, chat, id, verb, text) = match said {
+        Said::Did { about, chat, id, verb, text } => (about, chat, id, verb, text),
+        Said::Gone { about, id } => {
+            // Another one about the same may have come after it.
+            if cx.global::<Notices>().told.get(&about).is_some_and(|t| t.what.id() == id) {
+                forget(&about, cx);
+            }
+            return;
+        }
+        Said::Failed(toast) => return plainly(toast, cx),
+    };
+    // Another one about the same may wait behind it, with something in it that nobody has seen yet.
+    let newest = cx.global::<Notices>().told.get(&about).is_some_and(|t| t.what.id() == id);
+    let told = if newest { forget(&about, cx) } else { None };
+    if chat.is_empty() {
+        return;
+    }
+    let hub = cx.hub();
+    let (locked, can_answer) = (hub.read(cx).locked, can_answer(&chat, hub.read(cx)));
+    match deed(verb, &text, hides(&chat, cx), locked, can_answer) {
+        Deed::Nothing => {}
+        Deed::Read => {
+            if newest {
+                hub.read(cx).send(Command::MarkRead(chat))
+            }
+        }
+        Deed::Send(text) => {
+            // In a group others may have written meanwhile, and nobody would know what it answers.
+            let quote = (ChatKind::of(&chat) == ChatKind::Group).then_some(id);
+            let preview = cx.settings().link_previews;
+            let answers = &mut cx.global_mut::<Notices>().answers;
+            answers.retain(|(.., since)| now() - since < 86_400);
+            answers.push((chat.clone(), text.clone(), now()));
+            hub.update(cx, |h, cx| {
+                h.send(Command::Send { chat: chat.clone(), text, quote, mentions: vec![], preview });
+                if newest {
+                    h.mark_read(&chat, cx)
+                }
+            });
+        }
+        Deed::Later => {
+            if let Some(Told { what: What::Reminder { text, .. }, .. }) = told {
+                dialogs::remind_again(&chat, &id, &text, cx)
+            }
+        }
+        Deed::Open => open(chat, id, None, main, cx),
+        Deed::Keep(text) => open(chat, id, Some(text), main, cx),
+    }
+}
+
+/// Brings Tern to the front with a message in sight. `written` is put where it can still be sent.
+fn open(chat: String, id: String, written: Option<String>, main: AnyWindowHandle, cx: &mut App) {
+    if popout::raise(&chat, Some(id.clone()), written.clone(), cx) {
+        return;
+    }
+    main.update(cx, |_, window, cx| {
+        shell::bring_back(window, cx);
+        if let Some(text) = written {
+            nav::write(chat.clone(), text, window, cx);
+        }
+        nav::open_message(chat, id, window, cx);
+    })
+    .ok();
+}
+
+/// The same without a picture and a field, by way of the toolkit.
+fn plainly(toast: Toast, cx: &App) {
+    let action = |(verb, label): &(Verb, &'static str)| SystemNotificationAction { id: verb.word().into(), label: (*label).into() };
+    cx.show_system_notification(SystemNotification {
+        tag: toast.about.into(),
+        title: toast.title.into(),
+        body: toast.lines.join("\n").into(),
+        actions: toast.buttons.iter().map(action).collect(),
+    });
 }
 
 /// GPUI asks Windows for notifications without a sound, so it is Tern's own. Nobody in a call wants to hear it.
@@ -269,6 +613,90 @@ mod tests {
         assert!(must_hide(&s, false, true) && must_hide(&s, true, false));
         assert!(must_hide(&Settings { notify_preview: false, ..Default::default() }, false, false));
         assert!(must_hide(&Settings { discreet: true, ..Default::default() }, false, false));
+    }
+
+    #[test]
+    fn an_answer_goes_out_only_where_it_may() {
+        let reply = |text: &str, hidden, locked, may| deed(Verb::Reply, text, hidden, locked, may);
+        assert_eq!(reply(" on my way \n", false, false, true), Deed::Send("on my way".into()));
+        // Written while Tern was still open: it is not lost, and it is not sent.
+        assert_eq!(reply("on my way", true, true, true), Deed::Keep("on my way".into()));
+        assert_eq!(reply("on my way", true, false, true), Deed::Keep("on my way".into()));
+        assert_eq!(reply("on my way", false, false, false), Deed::Keep("on my way".into()));
+        assert_eq!((reply(" \n", false, false, true), reply("", true, true, true)), (Deed::Open, Deed::Open));
+        assert_eq!((deed(Verb::Read, "", false, false, true), deed(Verb::Later, "", true, false, true)), (Deed::Read, Deed::Later));
+        // A locked Tern asks for the passcode before anything is done.
+        assert_eq!((deed(Verb::Read, "", true, true, true), deed(Verb::Later, "", true, true, true)), (Deed::Open, Deed::Open));
+        assert_eq!((deed(Verb::Done, "", true, true, true), deed(Verb::Open, "x", false, false, true)), (Deed::Nothing, Deed::Open));
+    }
+
+    #[test]
+    fn an_answer_is_followed_by_what_it_says() {
+        let m = |id: &str, from_me: bool, ts: i64, text: &str, status: Delivery| Message {
+            id: id.into(),
+            chat: "1@g.us".into(),
+            sender: "a".into(),
+            sender_name: "Lena".into(),
+            from_me,
+            ts,
+            kind: Kind::Text,
+            text: text.into(),
+            status,
+            starred: false,
+            pinned: false,
+            deleted: false,
+            edited: false,
+            detail: Detail::default(),
+            reactions: vec![],
+            votes: vec![],
+            has_thumb: false,
+        };
+        let page = [
+            m("1", true, 100, "ok", Delivery::Failed),
+            m("2", false, 1000, "ok", Delivery::Delivered),
+            m("3", true, 1001, "ok", Delivery::Pending),
+            m("4", true, 1002, "later", Delivery::Failed),
+        ];
+        assert_eq!(outcome(&page, "ok", 1000), Some(("3", Delivery::Pending)), "not one from before, nor what others say");
+        assert_eq!(outcome(&page, "later", 1000), Some(("4", Delivery::Failed)));
+        assert_eq!((outcome(&page[..2], "ok", 1000), outcome(&page, "no", 1000)), (None, None));
+    }
+
+    #[test]
+    fn groups_that_only_listen_have_no_field() {
+        let me = |is_me| Member { jid: "1@s.whatsapp.net".into(), name: "Me".into(), admin: false, owner: false, me: is_me };
+        let group = GroupInfo {
+            jid: "1@g.us".into(),
+            subject: "Climbers".into(),
+            description: String::new(),
+            created: 0,
+            members: vec![me(true)],
+            announce: false,
+            locked: false,
+            i_am_admin: false,
+            ephemeral: 0,
+            left: false,
+        };
+        let may = |g: &GroupInfo| may_write(g, |_| false);
+        assert!(may(&group) && may(&GroupInfo { members: vec![], ..group.clone() }));
+        assert!(!may(&GroupInfo { announce: true, ..group.clone() }) && may(&GroupInfo { announce: true, i_am_admin: true, ..group.clone() }));
+        assert!(!may(&GroupInfo { left: true, ..group.clone() }) && !may(&GroupInfo { members: vec![me(false)], ..group }));
+    }
+
+    #[test]
+    fn messages_of_a_chat_are_told_together_and_the_newest_is_always_seen() {
+        let new = |n: usize| (n.to_string(), format!("Lena: message\nnumber {n}, {}", "and so on ".repeat(30)));
+        let mut list = vec![];
+        for n in 1..=5 {
+            list = joined(list, new(n), n);
+        }
+        assert_eq!(list.iter().map(|m| m.0.as_str()).collect::<Vec<_>>(), ["3", "4", "5"]);
+        assert!(list[..2].iter().all(|m| m.1.chars().count() <= 43 && !m.1.contains('\n')) && list[2].1.chars().count() > 150);
+        // What was read on the phone meanwhile is not told again, and the same message not twice.
+        assert_eq!(joined(list.clone(), new(6), 1).len(), 1);
+        assert_eq!(joined(list.clone(), new(5), 5).iter().filter(|m| m.0 == "5").count(), 1);
+        // One that nobody counts, such as in a chat that is marked as read by hand.
+        assert_eq!(joined(vec![], new(7), 0).len(), 1);
     }
 
     #[test]

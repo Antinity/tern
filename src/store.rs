@@ -2361,7 +2361,7 @@ mod tests {
         assert_eq!(s.trim_channels(5, None).unwrap().0, Vec::<String>::new());
         // Unfollowing takes everything along, and nothing else.
         s.set_avatar(MUSEUM, Some("C:/a/museum.jpg"), Some("7")).unwrap();
-        assert_eq!(s.avatar_id(MUSEUM).unwrap().as_deref(), Some("7"));
+        assert_eq!(s.face(MUSEUM).unwrap().id.as_deref(), Some("7"));
         let (files, picture) = s.unfollow(MUSEUM).unwrap();
         assert_eq!((files.len(), picture.as_deref()), (6, Some("C:/a/museum.jpg")));
         assert_eq!(s.channels("").unwrap().iter().map(|c| c.chat.jid.as_str()).collect::<Vec<_>>(), [quiet]);

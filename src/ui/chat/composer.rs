@@ -100,6 +100,8 @@ pub struct Composer {
     held: bool,
     /// The emoji popover that is open, if any.
     picking: Option<Subscription>,
+    /// The draft belongs to another window from now on.
+    handed_over: bool,
     _subs: Vec<Subscription>,
 }
 impl EventEmitter<ComposerEvent> for Composer {}
@@ -138,7 +140,9 @@ impl Composer {
                 _ => {}
             }),
             cx.on_release(|this, cx| {
-                this.save_draft(cx);
+                if !this.handed_over {
+                    this.save_draft(cx);
+                }
                 let panes = this.below.borrow_mut().drain();
                 panes.into_iter().for_each(|image| cx.drop_image(image, None));
                 if this.typing.is_some() {
@@ -165,6 +169,7 @@ impl Composer {
             hold: None,
             held: false,
             picking: None,
+            handed_over: false,
             _subs: subs,
         };
         if !draft.is_empty() {
@@ -413,6 +418,13 @@ impl Composer {
             }
         }
         cx.notify();
+    }
+
+    /// Saves the draft for the same chat in another window, and leaves it alone afterwards: this one may live a
+    /// little longer than the other has been there.
+    pub fn hand_over(&mut self, cx: &mut Context<Self>) {
+        self.save_draft(cx);
+        self.handed_over = true;
     }
 
     fn save_draft(&mut self, cx: &mut App) {

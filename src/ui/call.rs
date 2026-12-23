@@ -81,7 +81,7 @@ fn in_main(cx: &mut App, f: impl FnOnce(&mut Window, &mut App) + 'static) {
 }
 
 /// The driver that takes pictures never shows a window and makes no sound.
-fn off_screen() -> bool {
+pub(super) fn off_screen() -> bool {
     #[cfg(feature = "shots")]
     return crate::shots::playing();
     #[cfg(not(feature = "shots"))]

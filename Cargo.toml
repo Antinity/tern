@@ -74,6 +74,7 @@ symphonia = { version = "0.5.5", default-features = false, features = ["aac", "i
 tray-icon = { version = "0.28", default-features = false }
 raw-window-handle = "0.6"
 windows = { version = "0.62", features = [
+    "Data_Xml_Dom",
     "Foundation",
     "Foundation_Collections",
     "Globalization",
@@ -87,6 +88,7 @@ windows = { version = "0.62", features = [
     "Win32_Media_DxMediaObjects",
     "Win32_Media_KernelStreaming",
     "Storage_Streams",
+    "UI_Notifications",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Dwm",

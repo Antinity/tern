@@ -16,6 +16,7 @@ pub mod nav;
 pub mod onboarding;
 pub mod palette;
 pub mod picker;
+pub mod popout;
 pub mod profile;
 pub mod settings;
 pub mod shell;

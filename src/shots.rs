@@ -18,8 +18,8 @@
 //!
 //! Commands for the pointer can end in `ctrl` or `shift`, which are then held: `click 300 200 shift`.
 //!
-//! `call` in front of a command for the pointer, the keys or a picture means the window of the call:
-//! `callshot name`, `callclick x y`, `callkey escape`.
+//! `call` in front of a command for the pointer, the keys or a picture means the window of the call, or that of a
+//! chat when there is one: `callshot name`, `callclick x y`, `callkey escape`.
 //!
 //! Coordinates are window pixels at scale 1, as seen in the saved picture.
 
@@ -93,8 +93,8 @@ fn press(window: &mut Window, cx: &mut gpui::App, p: Point<Pixels>, button: Mous
 fn pull(window: &mut Window, cx: &mut gpui::App, p: Point<Pixels>, modifiers: Modifiers) {
     window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: p, pressed_button: Some(MouseButton::Left), modifiers }), cx);
 }
-fn release(window: &mut Window, cx: &mut gpui::App, p: Point<Pixels>, button: MouseButton, modifiers: Modifiers) {
-    window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position: p, modifiers, click_count: 1 }), cx);
+fn release(window: &mut Window, cx: &mut gpui::App, p: Point<Pixels>, button: MouseButton, click_count: usize, modifiers: Modifiers) {
+    window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position: p, modifiers, click_count }), cx);
 }
 
 async fn run(main: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncApp) -> anyhow::Result<()> {
@@ -257,7 +257,7 @@ async fn run(main: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncApp)
                 let times = if command == "dclick" { 2 } else { 1 };
                 window.update(cx, |_, w, cx| press(w, cx, p, button, times, modifiers))?;
                 frames(main, 32, cx).await?;
-                window.update(cx, |_, w, cx| release(w, cx, p, button, modifiers))?;
+                window.update(cx, |_, w, cx| release(w, cx, p, button, times, modifiers))?;
             }
             "drag" | "hold" => {
                 let v = at(&words)?;
@@ -270,7 +270,7 @@ async fn run(main: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncApp)
                     frames(main, 16, cx).await?;
                 }
                 if command == "drag" {
-                    window.update(cx, |_, w, cx| release(w, cx, b, MouseButton::Left, modifiers))?;
+                    window.update(cx, |_, w, cx| release(w, cx, b, MouseButton::Left, 1, modifiers))?;
                 }
             }
             "pull" | "drop" => {
@@ -278,7 +278,7 @@ async fn run(main: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncApp)
                 let p = point(px(v[0]), px(v[1]));
                 window.update(cx, |_, w, cx| pull(w, cx, p, modifiers))?;
                 if command == "drop" {
-                    window.update(cx, |_, w, cx| release(w, cx, p, MouseButton::Left, modifiers))?;
+                    window.update(cx, |_, w, cx| release(w, cx, p, MouseButton::Left, 1, modifiers))?;
                 }
             }
             "keys" => {

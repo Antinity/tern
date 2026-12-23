@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use super::pick::{Fate, fates};
-use super::{Choosing, is_choosing};
+use super::set_choosing;
 use crate::hub::ActiveHub;
 use crate::model::*;
 use crate::theme::ActiveLook;
@@ -59,8 +59,8 @@ impl Delete {
             let (chat, id) = (m.chat.clone(), m.id.clone());
             cx.hub().read(cx).send(if *back && fate.takes_back() { Command::Revoke { chat, id } } else { Command::DeleteForMe { chat, id } });
         }
-        if is_choosing(cx) {
-            cx.set_global(Choosing(false));
+        if let Some((_, m)) = self.list.first() {
+            set_choosing(&m.chat, false, cx);
         }
         cx.emit(DismissEvent);
     }

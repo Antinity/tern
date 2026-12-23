@@ -16,7 +16,7 @@ use crate::theme::{ActiveLook, Density, ListStyle, Look, Ticks, readable};
 use crate::ui::info::Page;
 use crate::ui::kit::*;
 use crate::ui::nav::{self, Menu, Toast};
-use crate::ui::{dialogs, fmt};
+use crate::ui::{dialogs, fmt, popout};
 use crate::wa::Command;
 
 /// The first line of a message as plain text: a list has no room for bold or code.
@@ -128,9 +128,10 @@ impl Render for Ghost {
 fn leave(jid: &str, window: &mut Window, cx: &mut App) {
     let jid = jid.to_owned();
     nav::shell(window, cx, move |s, window, cx| {
-        if s.chat.as_ref().is_some_and(|c| c.read(cx).jid() == jid) {
+        if s.here(cx).as_deref() == Some(&jid) {
             s.close_chat(window, cx);
         }
+        popout::shut_chat(&jid, cx);
     });
 }
 
@@ -199,7 +200,10 @@ pub fn chat_menu(chat: &Arc<Chat>, cx: &App) -> Menu {
 
     let (open, info, mute, fav, lock, wipe, gone, away) = (id(), id(), id(), id(), id(), id(), id(), id());
     let (favorite, locked) = (chat.favorite, chat.locked);
-    let menu = Menu::new().item("chat-circle", "Open", move |w, cx| nav::open_chat(open.clone(), w, cx));
+    let own = id();
+    let menu = Menu::new()
+        .item("chat-circle", "Open", move |w, cx| nav::open_chat(open.clone(), w, cx))
+        .item("arrow-square-out", "Open in its own window", move |w, cx| popout::open(own.clone(), w, cx));
     let menu = if unread {
         menu.item("envelope-open", "Mark as read", send(Command::MarkRead(id())))
     } else {
@@ -504,9 +508,14 @@ impl Sidebar {
             .role(Role::ListItem)
             .aria_label(said)
             .aria_selected(selected)
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
                 this.at = None;
-                nav::open_chat(jid.clone(), window, cx)
+                // The first of the two clicks leaves the main window as it is.
+                match (e.modifiers().control, e.click_count()) {
+                    (false, _) => nav::open_chat(jid.clone(), window, cx),
+                    (true, 2) => popout::open(jid.clone(), window, cx),
+                    _ => {}
+                }
             }))
             .on_mouse_down(MouseButton::Right, move |e: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();

@@ -78,7 +78,7 @@ impl Focusable for Viewer {
 
 /// Shows one picture that is not part of a chat, like a profile photo.
 pub fn picture(path: PathBuf, title: String, window: &mut Window, cx: &mut App) {
-    nav::shell(window, cx, move |s, window, cx| {
+    nav::layers(window, cx, move |l, window, cx| {
         let message = Message {
             id: String::new(),
             chat: String::new(),
@@ -99,7 +99,7 @@ pub fn picture(path: PathBuf, title: String, window: &mut Window, cx: &mut App) 
             has_thumb: false,
         };
         let view = cx.new(|cx| Viewer::with(String::new(), vec![message], 0, Some(title.into()), window, cx));
-        s.layers.update(cx, |l, cx| l.push(Place::Full, view, window, cx));
+        l.push(Place::Full, view, window, cx);
     });
 }
 
@@ -594,7 +594,8 @@ fn tool(id: &'static str, glyph: &'static str, label: &'static str, keys: Option
 }
 
 impl Viewer {
-    fn bar(&self, t: &Tokens, cx: &mut Context<Self>) -> AnyElement {
+    /// In a window without `room` for all of them, what the wheel and the keys do as well has no button.
+    fn bar(&self, room: bool, t: &Tokens, cx: &mut Context<Self>) -> AnyElement {
         let m = self.now();
         let loose = self.loose.is_some();
         let hub = cx.hub();
@@ -628,12 +629,12 @@ impl Viewer {
                         el.child(div().text_size(px(12.)).line_height(px(16.)).text_color(t.text2).overflow_hidden().whitespace_nowrap().text_ellipsis().child(words(about)))
                     }),
             )
-            .when(picture, |el| {
+            .when(picture && room, |el| {
                 el.child(tool("out", "minus", "Zoom out", Some("-"), 32., t).on_click(cx.listener(|this, _, _, cx| this.zoom_to(this.scale() / 1.25, point(0., 0.), cx))))
                     .child(div().w(px(42.)).flex_none().text_center().text_size(px(12.)).text_color(t.text2).child(format!("{scale}%")))
                     .child(tool("in", "plus", "Zoom in", Some("+"), 32., t).on_click(cx.listener(|this, _, _, cx| this.zoom_to(this.scale() * 1.25, point(0., 0.), cx))))
-                    .child(tool("turn", "arrow-clockwise", "Rotate", Some("R"), 32., t).on_click(cx.listener(|this, _, window, cx| this.rotate(window, cx))))
             })
+            .when(picture, |el| el.child(tool("turn", "arrow-clockwise", "Rotate", Some("R"), 32., t).on_click(cx.listener(|this, _, window, cx| this.rotate(window, cx)))))
             .when(!loose && m.is_some(), |el| {
                 el.child(
                     tool("star", if starred { "star-fill" } else { "star" }, if starred { "Remove star" } else { "Star" }, Some("S"), 32., t)
@@ -858,7 +859,7 @@ impl Render for Viewer {
         let room = self.room.clone();
         let zoomed = self.zoom.is_some();
         let (first, last) = (self.at == 0, self.at + 1 >= self.items.len());
-        let bar = self.bar(&t, cx);
+        let bar = self.bar(window.viewport_size().width >= px(600.), &t, cx);
         let middle = self.middle(&t, cx);
         let controls = self.controls(&t, cx);
         let strip = self.strip(&t, cx);

@@ -225,12 +225,20 @@ pub fn beside_the_clock(cx: &App) -> Option<RgbaImage> {
     picture(now(cx), side, cx.global::<Icons>().own.as_deref()).map(|p| fit(p, side))
 }
 
-/// Tells Windows which icon the program has, now and whenever another one is chosen. Only the main window
-/// needs one: that of a call is neither on the taskbar nor among the windows Alt+Tab shows.
+/// Tells Windows which icon the program has, now and whenever another one is chosen. The window of a call needs
+/// none: it is neither on the taskbar nor among the windows Alt+Tab shows.
 pub fn follow(window: &Window, cx: &mut App) {
     cx.global_mut::<Icons>().window = platform::handle(window);
     tell(cx);
     cx.observe_global::<SettingsGlobal>(tell).detach();
+}
+
+/// The same once more, for a window that has just been opened.
+pub fn again(cx: &mut App) {
+    if cx.try_global::<Icons>().is_some_and(|i| i.window.is_some()) {
+        cx.global_mut::<Icons>().told = None;
+        tell(cx);
+    }
 }
 
 fn tell(cx: &mut App) {
@@ -258,6 +266,9 @@ fn tell(cx: &mut App) {
         let [Some(small), Some(large)] = made else { return log::warn!("Windows did not take the icon") };
         // Windows calls into the window here, so the app must not be in the middle of an update.
         platform::wear(window, &small, &large);
+        for other in cx.update(crate::ui::popout::handles) {
+            platform::wear(other, &small, &large);
+        }
         cx.update(|cx| {
             if let Some(picture) = beside_the_clock(cx) {
                 crate::tray::set_icon(picture, cx);

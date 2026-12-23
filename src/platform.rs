@@ -12,15 +12,20 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
 };
-use windows::Win32::System::Threading::{CreateEventW, CreateMutexW, INFINITE, SetEvent, WaitForSingleObject};
+use windows::Win32::System::Threading::{CreateEventW, CreateMutexW, GetCurrentThreadId, INFINITE, SetEvent, WaitForSingleObject};
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, UnregisterHotKey, VIRTUAL_KEY, VK_APPS, VK_BACK,
+    VK_BROWSER_BACK, VK_BROWSER_FORWARD, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_HOME, VK_INSERT, VK_LEFT, VK_NEXT, VK_PRIOR,
+    VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP, VkKeyScanW,
+};
 use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIconFromResourceEx, DestroyIcon, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx, HICON, HWND_NOTOPMOST,
-    HWND_TOPMOST, ICON_BIG, ICON_SMALL, IsIconic, IsWindowVisible, LR_DEFAULTCOLOR, SM_CXICON, SM_CXSMICON, SPI_GETCLIENTAREAANIMATION,
-    SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SYSTEM_METRICS_INDEX, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    SendMessageW, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, SystemParametersInfoW,
-    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_SETICON,
+    CreateIconFromResourceEx, DestroyIcon, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx, GetForegroundWindow, GetMessageW, HICON,
+    HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IsIconic, IsWindowVisible, LR_DEFAULTCOLOR, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
+    SM_CXICON, SM_CXSMICON, SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SYSTEM_METRICS_INDEX, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowPos,
+    ShowWindow, SystemParametersInfoW, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_HOTKEY, WM_SETICON,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -82,6 +87,12 @@ pub fn show(handle: isize) {
 pub fn is_visible(window: &Window) -> bool {
     // SAFETY: as above.
     hwnd(window).is_some_and(|h| unsafe { IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() })
+}
+
+/// Whether this is the window that has the keyboard.
+pub fn is_in_front(window: &Window) -> bool {
+    // SAFETY: only asks.
+    hwnd(window).is_some_and(|h| unsafe { GetForegroundWindow() } == h)
 }
 
 /// Makes the window invisible to screenshots and screen sharing.
@@ -250,13 +261,133 @@ pub fn wear(handle: isize, small: &Icon, large: &Icon) {
     }
 }
 
-/// The picture beside the name on our notifications, for all profiles. The toolkit puts the name there.
+/// The picture beside the name on our notifications, for all profiles.
 pub fn set_notification_icon(file: &std::path::Path) -> windows::core::Result<()> {
+    about_notifications(w!("IconUri"), &HSTRING::from(file))
+}
+
+/// The name on our notifications. Without it Windows shows none at all from a Tern that was not installed.
+pub fn name_notifications() {
+    if let Err(error) = about_notifications(w!("DisplayName"), &HSTRING::from(PRODUCT.as_str())) {
+        log::warn!("the name on notifications: {error}");
+    }
+}
+
+fn about_notifications(what: PCWSTR, text: &HSTRING) -> windows::core::Result<()> {
     let app = HSTRING::from(format!("Software\\Classes\\AppUserModelId\\{}", *APP_ID));
-    let path = HSTRING::from(file);
-    let bytes = (path.len() as u32 + 1) * 2;
+    let bytes = (text.len() as u32 + 1) * 2;
     // SAFETY: the string is null-terminated and `bytes` counts the terminator.
-    unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &app, w!("IconUri"), REG_SZ.0, Some(path.as_ptr() as *const _), bytes) }.ok()
+    unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &app, what, REG_SZ.0, Some(text.as_ptr() as *const _), bytes) }.ok()
+}
+
+// ---- keys for the whole computer ----------------------------------------------------------------
+
+/// Keys as Windows wants them: which of Ctrl, Alt and Shift are held, and the number of the key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Chord {
+    held: HOT_KEY_MODIFIERS,
+    key: u32,
+}
+
+impl Chord {
+    /// `key` is a name as GPUI has it, "f5" or "j". `None` for a sign that this keyboard cannot type.
+    pub fn new(control: bool, alt: bool, shift: bool, key: &str) -> Option<Self> {
+        let named = match key {
+            "space" => VK_SPACE,
+            "tab" => VK_TAB,
+            "enter" => VK_RETURN,
+            "escape" => VK_ESCAPE,
+            "backspace" => VK_BACK,
+            "insert" => VK_INSERT,
+            "delete" => VK_DELETE,
+            "home" => VK_HOME,
+            "end" => VK_END,
+            "pageup" => VK_PRIOR,
+            "pagedown" => VK_NEXT,
+            "up" => VK_UP,
+            "down" => VK_DOWN,
+            "left" => VK_LEFT,
+            "right" => VK_RIGHT,
+            "back" => VK_BROWSER_BACK,
+            "forward" => VK_BROWSER_FORWARD,
+            "menu" => VK_APPS,
+            _ => VIRTUAL_KEY(0),
+        };
+        let number = key.strip_prefix('f').and_then(|n| n.parse::<u16>().ok()).filter(|n| (1..=24).contains(n));
+        let mut letters = key.encode_utf16();
+        let (code, typed_with_shift) = match (named.0, number, letters.next(), letters.next()) {
+            (0, Some(n), ..) => (VK_F1.0 + n - 1, false),
+            (0, None, Some(sign), None) => {
+                // SAFETY: only asks the keyboard in use where a sign is.
+                let at = unsafe { VkKeyScanW(sign) };
+                // Below are the key and above it what it takes, of which only Shift can be had here.
+                let (code, takes) = (at as u16 & 0xff, at >> 8);
+                if !matches!(takes, 0 | 1) {
+                    return None;
+                }
+                (code, takes == 1)
+            }
+            (0, ..) => return None,
+            (code, ..) => (code, false),
+        };
+        let mut held = HOT_KEY_MODIFIERS(0);
+        for (on, one) in [(control, MOD_CONTROL), (alt, MOD_ALT), (shift || typed_with_shift, MOD_SHIFT)] {
+            if on {
+                held |= one;
+            }
+        }
+        Some(Self { held, key: code as u32 })
+    }
+}
+
+/// Listens for keys that are pressed anywhere, also in another program.
+pub struct Everywhere {
+    thread: u32,
+}
+
+/// Asks the thread that listens for other keys.
+const LISTEN_FOR: u32 = WM_APP + 1;
+
+impl Everywhere {
+    /// `pressed` is called on another thread, and so is `answered` after every [`Self::listen_for`]: whether the
+    /// keys could be had. They cannot when another program has them.
+    pub fn start(pressed: impl Fn() + Send + 'static, answered: impl Fn(bool) + Send + 'static) -> Option<Self> {
+        let (tell, told) = std::sync::mpsc::channel();
+        let listen = move || {
+            let mut message = MSG::default();
+            // SAFETY: the message outlives every call. The first one only makes the queue that others are put in, and
+            // keys belong to the thread that asked for them, which is always this one.
+            unsafe {
+                let _ = PeekMessageW(&mut message, None, WM_APP, WM_APP, PM_NOREMOVE);
+                let _ = tell.send(GetCurrentThreadId());
+                let mut has = false;
+                while GetMessageW(&mut message, None, 0, 0).as_bool() {
+                    match message.message {
+                        WM_HOTKEY => pressed(),
+                        LISTEN_FOR => {
+                            if std::mem::take(&mut has) {
+                                let _ = UnregisterHotKey(None, 1);
+                            }
+                            let (held, key) = (HOT_KEY_MODIFIERS(message.wParam.0 as u32), message.lParam.0 as u32);
+                            // Held a little longer, it must not show and hide Tern in turns.
+                            has = key != 0 && RegisterHotKey(None, 1, held | MOD_NOREPEAT, key).is_ok();
+                            answered(has || key == 0);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        };
+        std::thread::Builder::new().name("keys".into()).spawn(listen).ok()?;
+        Some(Self { thread: told.recv().ok()? })
+    }
+
+    /// Other keys from now on, or none. The ones before are free for others again.
+    pub fn listen_for(&self, keys: Option<Chord>) {
+        let (held, key) = keys.map_or((0, 0), |c| (c.held.0, c.key));
+        // SAFETY: the thread lives as long as the program, and the message is made of two numbers.
+        let _ = unsafe { PostThreadMessageW(self.thread, LISTEN_FOR, WPARAM(held as usize), LPARAM(key as isize)) };
+    }
 }
 
 // ---- starting with Windows ----------------------------------------------------------------------
@@ -490,6 +621,44 @@ mod tests {
             assert!(image.pixels().any(|p| p.0 == [255, 255, 255, 255]), "{n} has no digits");
             assert_eq!(image.get_pixel(0, 0).0[3], 0, "corners are clear");
         }
+    }
+
+    #[test]
+    fn keys_for_the_whole_computer_are_told_in_the_numbers_of_windows() {
+        let chord = |keys: &str| {
+            let (held, key) = keys.rsplit_once('-').unwrap_or(("", keys));
+            Chord::new(held.contains("ctrl"), held.contains("alt"), held.contains("shift"), key).map(|c| (c.held.0, c.key))
+        };
+        let (alt, ctrl, shift) = (MOD_ALT.0, MOD_CONTROL.0, MOD_SHIFT.0);
+        assert_eq!(chord("ctrl-alt-j"), Some((ctrl | alt, 0x4a)));
+        assert_eq!(chord("alt-shift-space"), Some((alt | shift, 0x20)));
+        assert_eq!((chord("ctrl-f1"), chord("f24"), chord("ctrl-pageup")), (Some((ctrl, 0x70)), Some((0, 0x87)), Some((ctrl, 0x21))));
+        // Not the letter F, nor a key that does not exist.
+        assert_eq!(chord("ctrl-alt-f"), Some((ctrl | alt, 0x46)));
+        assert_eq!((chord("f25"), chord("f0"), chord("nonsense"), chord(""), chord("ctrl-alt-今")), (None, None, None, None, None));
+    }
+
+    #[test]
+    fn a_chord_is_given_back_and_a_taken_one_is_refused() {
+        let (tell, told) = std::sync::mpsc::channel();
+        let listen = || {
+            let tell = tell.clone();
+            Everywhere::start(|| {}, move |had| tell.send(had).unwrap()).unwrap()
+        };
+        let wait = || told.recv_timeout(Duration::from_secs(5)).unwrap();
+        // Nobody presses this one, and nobody else asks for it.
+        let keys = Chord::new(true, true, true, "f23");
+        let (one, other) = (listen(), listen());
+        one.listen_for(keys);
+        assert!(wait());
+        other.listen_for(keys);
+        assert!(!wait(), "the first one has it");
+        one.listen_for(None);
+        assert!(wait());
+        other.listen_for(keys);
+        assert!(wait(), "it was given back");
+        other.listen_for(None);
+        assert!(wait());
     }
 
     #[test]

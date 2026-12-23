@@ -4,14 +4,14 @@
 //! radius, rows 10, cards 12, dialogs 16. Every interactive widget has hover, press, keyboard focus
 //! and disabled states and says what it is to a screen reader.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, AnyView, App, AppContext, Bounds, ClickEvent, Context, Div, ElementId, Entity, FontWeight, Hsla,
+    AnyElement, AnyView, AnyWindowHandle, App, AppContext, Bounds, ClickEvent, Context, Div, ElementId, Entity, FontWeight, Hsla,
     InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, Render,
     RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledImage, Svg, Toggled, Window, canvas,
     div, img, prelude::FluentBuilder, px, svg,
@@ -331,10 +331,21 @@ pub fn find_all(text: &str, query: &str) -> Vec<Range<usize>> {
 // ---- tooltips ---------------------------------------------------------------------------------
 
 thread_local! {
-    /// A menu, dialog or picker is open above the window.
-    pub static COVERED: Cell<bool> = const { Cell::new(false) };
+    /// The windows above which a menu, dialog or picker is open.
+    static COVERED: RefCell<Vec<AnyWindowHandle>> = const { RefCell::new(vec![]) };
     /// What is being laid out belongs to such a layer.
     pub static ABOVE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Says whether something is open above this window.
+pub fn cover(window: &Window, on: bool) {
+    let here = window.window_handle();
+    COVERED.with_borrow_mut(|all| {
+        all.retain(|w| *w != here);
+        if on {
+            all.push(here)
+        }
+    });
 }
 
 struct Tip {
@@ -343,8 +354,8 @@ struct Tip {
     above: bool,
 }
 impl Render for Tip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if COVERED.get() && !self.above {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.above && COVERED.with_borrow(|all| all.contains(&window.window_handle())) {
             return div();
         }
         let t = cx.look().t.clone();

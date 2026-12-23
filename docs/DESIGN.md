@@ -81,6 +81,17 @@ A call lives in a small window of its own (`ui/call`), in front of everything an
 focus when somebody calls, stays inside the screen, remembers its place and folds to a pill. The conversation
 shows a strip that leads back to it.
 
+## Windows of a chat
+
+A chat can have a window of its own (`ui/popout`), which is never smaller than the main one can be made. It is open
+in one place at a time, and the main window says where. Go through `nav` for everything that opens: `nav::layers` finds
+the window it was asked in, `nav::shell` always means the main one, and `nav::in_front` brings that forward as well.
+
+## Notifications
+
+`notify` decides and words them, `toast` hands them to Windows. A chat has one, with its last messages in it, and it
+goes when they are read, here or on the phone. What may not be seen has no name, no text and no field (`must_hide`).
+
 ## The wallpaper
 
 `scripts/doodles.py` draws the doodles and packs them into `assets/wallpaper/doodles.svg`; change them there. The
