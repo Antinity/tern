@@ -182,6 +182,7 @@ fn run() -> anyhow::Result<()> {
         })
         .detach();
     });
+    settings::save_now();
     // The windows are gone; the backend still stores what arrived last and closes the connection. Its
     // end of the channel goes away with it.
     while !matches!(ended.try_recv(), Err(async_channel::TryRecvError::Closed)) {

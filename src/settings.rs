@@ -1,8 +1,10 @@
 //! Preferences, saved as JSON beside the archive.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use gpui::{App, Global};
+use gpui::{App, AppContext, Global};
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::theme::{Appearance, choice};
@@ -120,20 +122,39 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// Reads the file; a damaged one is set aside rather than overwritten.
+    /// Reads the file; one that cannot be read is set aside rather than overwritten.
     pub fn load(path: &Path) -> Self {
-        let Ok(text) = std::fs::read_to_string(path) else { return Self::default() };
-        serde_json::from_str(&text).unwrap_or_else(|error| {
-            log::warn!("settings could not be read: {error}");
-            let _ = std::fs::rename(path, path.with_extension("damaged.json"));
-            Self::default()
-        })
+        let mut read = std::fs::read(path);
+        // A backup or a virus scanner may hold it for a moment.
+        for _ in 0..10 {
+            if !read.as_ref().is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            read = std::fs::read(path);
+        }
+        let error = match read {
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(settings) => return settings,
+                Err(error) => error.to_string(),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Self::default(),
+            Err(error) => error.to_string(),
+        };
+        log::warn!("settings could not be read: {error}");
+        let _ = std::fs::rename(path, path.with_extension("damaged.json"));
+        Self::default()
     }
 
     /// Writes to a neighbour and renames, so a crash never leaves half a file.
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
         let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(&serde_json::to_vec_pretty(self)?)?;
+        // Windows may put the new name on the disk before the content, and a power cut in between
+        // leaves a file full of zeros.
+        file.sync_all()?;
+        drop(file);
         std::fs::rename(&tmp, path)?;
         Ok(())
     }
@@ -172,13 +193,27 @@ pub fn change(cx: &mut App, edit: impl FnOnce(&mut Settings)) {
     if g.value == before {
         return;
     }
-    if let Err(error) = g.value.save(&g.path) {
-        log::error!("settings could not be saved: {error}");
-    }
-    if g.value.appearance != before.appearance {
+    *UNSAVED.lock() = Some((g.value.clone(), g.path.clone()));
+    let restyle = g.value.appearance != before.appearance;
+    // A slider changes something with every step, and a disk may take its time.
+    cx.background_spawn(async { save_now() }).detach();
+    if restyle {
         crate::ui::apply_look(cx);
     }
     cx.refresh_windows();
+}
+
+/// The newest settings, until they are on the disk.
+static UNSAVED: Mutex<Option<(Settings, PathBuf)>> = Mutex::new(None);
+
+/// Writes what [`change`] left to be written. Also called at the very end.
+pub fn save_now() {
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _turn = WRITING.lock();
+    let Some((settings, path)) = UNSAVED.lock().take() else { return };
+    if let Err(error) = settings.save(&path) {
+        log::error!("settings could not be saved: {error}");
+    }
 }
 
 // ---- passcodes ----------------------------------------------------------------------------
@@ -240,6 +275,10 @@ mod tests {
         assert!(dir.join("settings.damaged.json").exists());
         Settings { undo_send: 5, ..Default::default() }.save(&p).unwrap();
         assert_eq!(Settings::load(&p).undo_send, 5);
+        // Not even text, as after a bad sector.
+        std::fs::write(&p, [0xff, 0xfe, 0x00, 0x9f]).unwrap();
+        assert_eq!(Settings::load(&p), Settings::default());
+        assert_eq!(std::fs::read(dir.join("settings.damaged.json")).unwrap(), [0xff, 0xfe, 0x00, 0x9f]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
