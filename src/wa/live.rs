@@ -5,6 +5,7 @@
 //! it finds is written to the store too, and an event tells the interface to look again.
 
 mod actions;
+mod calls;
 mod history;
 mod incoming;
 mod media;
@@ -69,8 +70,10 @@ impl InboundDurabilityHook for Commit {
 struct State {
     qr: Option<String>,
     code: Option<String>,
-    /// Ringing calls: who rang and who created the call, as the server names them.
-    calls: HashMap<String, Ring>,
+    /// The call that is shown.
+    call: Option<calls::Running>,
+    /// Calls that came during another one and ring on the phone only, by their id.
+    elsewhere: HashMap<String, CallEntry>,
     /// Chats waiting for older messages from the phone, with the request's serial.
     older: HashMap<String, u64>,
     serial: u64,
@@ -81,12 +84,6 @@ struct State {
     fatal: bool,
     /// There is a session that WhatsApp knows, rather than one that waits for its code to be scanned.
     linked: bool,
-}
-
-struct Ring {
-    from: Jid,
-    creator: Jid,
-    entry: CallEntry,
 }
 
 struct Live {
@@ -373,6 +370,7 @@ impl Live {
     async fn stop(self: &Arc<Self>, bot: Option<BotHandle>, from: &mut UnboundedReceiver<FromLibrary>) {
         /// No connection has this number.
         const NONE: u64 = 0;
+        self.abandon_call().await;
         self.online.store(false, Ordering::Relaxed);
         *self.client.write() = None;
         if let Some(bot) = bot {

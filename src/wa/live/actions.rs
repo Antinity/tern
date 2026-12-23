@@ -41,6 +41,7 @@ impl Live {
             // The loop handles these, because they replace the connection.
             Command::PairWithPhone(_) | Command::Reconnect | Command::Logout | Command::Shutdown => {}
             Command::Policy(policy) => {
+                crate::call::prefer(policy.calls.clone());
                 let before = std::mem::replace(&mut *self.policy.write(), policy.clone());
                 if before.appear_online != policy.appear_online && let Ok(client) = self.client() {
                     self.show_presence(&client).await;
@@ -322,19 +323,11 @@ impl Live {
                     .say("The privacy setting could not be changed. Try again in a moment.")?;
                 Box::pin(self.act(Command::LoadPrivacy)).await?;
             }
-            Command::Call { .. } | Command::AnswerCall { .. } | Command::HangUp(_) | Command::MuteCall { .. } | Command::CameraCall { .. } => {}
-            Command::RejectCall(id) => {
-                let ring = self.state.lock().calls.remove(&id);
-                self.emit(Out::CallGone(id.clone()));
-                if let Some(ring) = ring {
-                    self.keep(self.store.log_call(&CallEntry { missed: false, ..ring.entry }));
-                    self.client()?
-                        .voip()
-                        .reject_call(&id, &ring.from, &ring.creator)
-                        .await
-                        .say("The call could not be declined. It may already have ended.")?;
-                }
-            }
+            Command::Call { chat, video } => self.place_call(chat, video).await?,
+            Command::AnswerCall { id, video } => self.answer_call(id, video).await?,
+            Command::RejectCall(id) | Command::HangUp(id) => self.end_call(id).await?,
+            Command::MuteCall { id, on } => self.mute_call(id, on).await?,
+            Command::CameraCall { id, on } => self.camera_call(id, on).await?,
         }
         Ok(())
     }

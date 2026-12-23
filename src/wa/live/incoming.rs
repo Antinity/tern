@@ -2,7 +2,7 @@
 
 use whatsapp_rust::ChatActivity;
 use whatsapp_rust::PresenceStatus;
-use whatsapp_rust::types::call::{CallAction, IncomingCall};
+use whatsapp_rust::types::call::ElsewhereOutcome;
 use whatsapp_rust::types::events::{GroupUpdate, Receipt, ServerAck, TempBanReason, UnavailableType, UndecryptableMessage};
 use whatsapp_rust::types::message::{MessageInfo, MessageSource};
 use whatsapp_rust::types::presence::ReceiptType;
@@ -13,9 +13,6 @@ use super::notice::Change;
 use super::*;
 use crate::store::{Flag, NewMessage};
 use crate::wa::convert::{self, Parsed};
-
-/// How long a call rings when the server never says that it ended.
-const RING: Duration = Duration::from_secs(60);
 
 /// Who wrote what where, in the forms the store uses.
 struct Origin {
@@ -225,9 +222,12 @@ impl Live {
             // ---- calls --------------------------------------------------------------------
             Event::IncomingCall(call) => self.on_call(call),
             Event::MissedCall(call) => {
-                self.log_missed(&call.from, &call.call_id, call.timestamp.as_secs());
+                self.call_missed(&call.from, &call.call_id, call.timestamp.as_secs());
             }
-            Event::CallEndedElsewhere(call) => self.stop_ringing(&call.call_id, false),
+            Event::CallEndedElsewhere(call) => {
+                let declined = matches!(call.outcome, ElsewhereOutcome::Rejected);
+                self.call_dealt_with(&call.from, &call.call_id, call.timestamp.as_secs(), declined);
+            }
             _ => {}
         }
         After::Nothing
@@ -605,58 +605,6 @@ impl Live {
                 log::debug!("{error}");
             }
         });
-    }
-
-    // ---- calls ----------------------------------------------------------------------------
-
-    fn on_call(self: &Arc<Self>, call: &IncomingCall) {
-        let id = call.action.call_id().to_owned();
-        let (video, pn, group) = match &call.action {
-            CallAction::Offer { is_video, caller_pn, group_jid, .. } => (*is_video, caller_pn.as_ref(), group_jid.as_ref()),
-            CallAction::Terminate { .. } => return self.stop_ringing(&id, true),
-            CallAction::Reject { .. } => return self.stop_ringing(&id, false),
-            _ => return,
-        };
-        let creator = call.action.call_creator().clone();
-        self.learn(&creator, pn);
-        let from = self.canonical(&creator);
-        if from == self.me() {
-            return;
-        }
-        let chat = group.map(|g| self.canonical(g)).unwrap_or_else(|| from.clone());
-        let ts = call.timestamp.map_or_else(now, |t| t.as_secs());
-        let entry = CallEntry { id: id.clone(), chat, ts, video, from_me: false, missed: true };
-        // Filed as missed until it is answered or declined, so a crash cannot lose it.
-        self.keep(self.store.log_call(&entry));
-        if call.offline || call.is_stale_offer() {
-            return;
-        }
-        let name = call.notify.clone().filter(|_| self.store.contact(&from).ok().flatten().is_none()).unwrap_or_else(|| self.name(&from));
-        let shown = Call::incoming(id.clone(), entry.chat.clone(), name, video);
-        let ring = Ring { from: call.from.clone(), creator, entry };
-        if self.state.lock().calls.insert(id.clone(), ring).is_some() {
-            return;
-        }
-        self.emit(Out::Call(shown));
-        let app = self.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(RING).await;
-            app.stop_ringing(&id, true);
-        });
-    }
-
-    fn stop_ringing(&self, id: &str, missed: bool) {
-        let Some(ring) = self.state.lock().calls.remove(id) else { return };
-        self.keep(self.store.log_call(&CallEntry { missed, ..ring.entry }));
-        self.emit(Out::CallGone(id.to_owned()));
-    }
-
-    fn log_missed(&self, from: &Jid, id: &str, ts: i64) {
-        if self.state.lock().calls.contains_key(id) {
-            return self.stop_ringing(id, true);
-        }
-        let entry = CallEntry { id: id.to_owned(), chat: self.canonical(from), ts, video: false, from_me: false, missed: true };
-        self.keep(self.store.log_call(&entry));
     }
 }
 

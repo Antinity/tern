@@ -25,6 +25,7 @@ pub struct Policy {
     pub auto_video: bool,
     pub auto_documents: bool,
     pub auto_limit: u64,
+    pub calls: crate::call::Preferences,
 }
 
 impl Policy {
@@ -40,6 +41,12 @@ impl Policy {
             auto_video: s.auto_video,
             auto_documents: s.auto_documents,
             auto_limit: s.auto_limit_mb as u64 * 1_000_000,
+            calls: crate::call::Preferences {
+                microphone: s.microphone.clone(),
+                speaker: s.speaker.clone(),
+                camera: s.camera.clone(),
+                ringtone: s.ringtone,
+            },
         }
     }
 
@@ -216,6 +223,7 @@ impl Events {
 
 /// Starts the backend on its own thread.
 pub fn start(paths: Arc<Paths>, store: Arc<Store>, policy: Policy, demo: bool) -> (Backend, async_channel::Receiver<Event>) {
+    crate::call::prefer(policy.calls.clone());
     let (tx, rx) = unbounded_channel();
     let (etx, erx) = async_channel::unbounded();
     let events = Events(etx);
