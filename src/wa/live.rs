@@ -97,6 +97,8 @@ struct Live {
     online: AtomicBool,
     /// The archive refused a read or a write since this was last looked at.
     trouble: AtomicBool,
+    /// Names could be looked up at the last try.
+    network: AtomicBool,
     me: RwLock<Me>,
     state: Mutex<State>,
     /// Files are prepared one at a time, in the order they were attached.
@@ -160,6 +162,7 @@ pub async fn run(
         client: RwLock::new(None),
         online: AtomicBool::new(false),
         trouble: AtomicBool::new(false),
+        network: AtomicBool::new(true),
         me: RwLock::new(me.clone()),
         state: Mutex::default(),
         prepare: Default::default(),
@@ -181,6 +184,7 @@ pub async fn run(
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut ticks = 0u32;
     let mut unreachable = 0u32;
+    let mut last = now();
     loop {
         tokio::select! {
             command = rx.recv() => match command {
@@ -229,6 +233,14 @@ pub async fn run(
                 unreachable = if waiting { unreachable + 1 } else { 0 };
                 if unreachable == 4 {
                     app.emit(Out::Connection(Connection::Offline("WhatsApp cannot be reached. Trying again…".into())));
+                }
+                // The clock runs on while the computer sleeps; no connection survives that, and
+                // without a word it takes a minute to notice.
+                let slept = now() - std::mem::replace(&mut last, now()) > 60;
+                if slept && app.has_session() {
+                    tokio::spawn(app.clone().reconnect_now());
+                } else if waiting {
+                    tokio::spawn(app.clone().look_for_network());
                 }
             }
         }
@@ -414,6 +426,22 @@ impl Live {
         self.clear_session().await;
         self.emit(Out::Me(Me::default()));
         self.emit(Out::Chats);
+    }
+
+    /// Between two attempts the library waits up to a quarter of an hour. That is pointless once
+    /// there is a network again, which shows in names that can be looked up after they could not.
+    async fn look_for_network(self: Arc<Self>) {
+        let there = tokio::net::lookup_host(("web.whatsapp.com", 443)).await.is_ok();
+        if !self.network.swap(there, Ordering::Relaxed) && there {
+            self.reconnect_now().await;
+        }
+    }
+
+    async fn reconnect_now(self: Arc<Self>) {
+        let client = self.client.read().clone();
+        if let Some(client) = client {
+            client.reconnect_immediately().await;
+        }
     }
 
     async fn pair(&self, phone: &str) -> Result<()> {

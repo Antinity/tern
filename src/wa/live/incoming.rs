@@ -87,6 +87,12 @@ impl Live {
             }
             Event::ConnectFailure(failure) => {
                 log::warn!("the server refused the connection: {:?}", failure.reason);
+                if !failure.reason.should_reconnect() {
+                    // The library gives up for good after these.
+                    self.state.lock().fatal = true;
+                    offline("WhatsApp refused the connection. Reconnect to try again.");
+                    return After::Stop;
+                }
                 if self.has_session() && !self.state.lock().fatal {
                     offline("WhatsApp refused the connection. Trying again…");
                 }

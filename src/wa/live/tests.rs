@@ -51,6 +51,7 @@ async fn fixture(name: &str) -> Fixture {
         client: RwLock::new(None),
         online: AtomicBool::new(false),
         trouble: AtomicBool::new(false),
+        network: AtomicBool::new(true),
         me: RwLock::new(Me { jid: ME.into(), ..Default::default() }),
         state: Mutex::default(),
         prepare: Default::default(),
