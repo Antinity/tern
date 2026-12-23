@@ -20,7 +20,7 @@ use whatsapp_rust::wacore::voip_control::signaling_plan::peer_selected_codec_fro
 use super::*;
 use crate::call::audio::{Line, Opus, Ports};
 use crate::call::video::{self, Camera, Feed};
-use crate::call::{self, FRAME, Sound};
+use crate::call::{self, Sound};
 
 /// How long a call rings here when the server never says that it ended.
 const RING: Duration = Duration::from_secs(60);
@@ -901,6 +901,7 @@ fn quietly<E: std::fmt::Display>(what: &str, result: std::result::Result<(), E>)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::call::FRAME;
 
     const MAYA: &str = "15550000002@s.whatsapp.net";
 

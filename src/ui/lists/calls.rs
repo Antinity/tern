@@ -333,7 +333,7 @@ fn step(rows: &[Row], from: Option<usize>, by: isize) -> Option<usize> {
 }
 
 impl Render for CallsPane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let missed = self.missed_only;
         self.ready = self.focus.is_focused(window) && window.last_input_was_keyboard();
         let body = if self.failed {

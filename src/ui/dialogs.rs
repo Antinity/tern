@@ -6,7 +6,7 @@ mod later;
 mod manage;
 
 use gpui::{
-    AnyElement, App, AppContext, Context, DismissEvent, Entity, EventEmitter, IntoElement, ParentElement, Styled, Window, div, px,
+    AnyElement, App, Context, DismissEvent, Entity, EventEmitter, IntoElement, ParentElement, Styled, Window, div, px,
 };
 use gpui_component::input::{Position, Textarea, TextareaState};
 
