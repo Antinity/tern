@@ -1,18 +1,115 @@
 //! Dialogs that make or change one thing.
 
-use gpui::{App, Window};
+mod choose;
+mod compose;
+mod later;
+mod manage;
 
-pub fn new_chat(_: &mut Window, _: &mut App) {}
-pub fn new_group(_: &mut Window, _: &mut App) {}
+use gpui::{AnyElement, App, Context, DismissEvent, Entity, EventEmitter, IntoElement, ParentElement, Styled, Window, div, px};
+use gpui_component::input::{Textarea, TextareaState};
+
+pub use later::install_reminders;
+
+use super::kit::*;
+use super::nav;
+use crate::theme::ActiveLook;
+use choose::{Choose, Job};
+
+/// Every dialog closes by saying so, and hands the keyboard to its first field.
+macro_rules! dialog_view {
+    ($t:ty, $field:ident) => {
+        impl gpui::EventEmitter<gpui::DismissEvent> for $t {}
+        impl gpui::Focusable for $t {
+            fn focus_handle(&self, cx: &gpui::App) -> gpui::FocusHandle {
+                gpui::Focusable::focus_handle(self.$field.read(cx), cx)
+            }
+        }
+    };
+    ($t:ty) => {
+        impl gpui::EventEmitter<gpui::DismissEvent> for $t {}
+        impl gpui::Focusable for $t {
+            fn focus_handle(&self, _: &gpui::App) -> gpui::FocusHandle {
+                self.focus.clone()
+            }
+        }
+    };
+}
+pub(super) use dialog_view;
+
+pub fn new_chat(window: &mut Window, cx: &mut App) {
+    Choose::open(Job::NewChat, window, cx)
+}
+pub fn new_group(window: &mut Window, cx: &mut App) {
+    Choose::open(Job::NewGroup, window, cx)
+}
 /// Picks chats to forward these messages to.
-pub fn forward(_chat: String, _ids: Vec<String>, _: &mut Window, _: &mut App) {}
-pub fn poll(_chat: String, _: &mut Window, _: &mut App) {}
-pub fn contact(_chat: String, _: &mut Window, _: &mut App) {}
-pub fn location(_chat: String, _: &mut Window, _: &mut App) {}
+pub fn forward(chat: String, ids: Vec<String>, window: &mut Window, cx: &mut App) {
+    Choose::open(Job::Forward { chat, ids }, window, cx)
+}
+pub fn contact(chat: String, window: &mut Window, cx: &mut App) {
+    Choose::open(Job::Contact { chat }, window, cx)
+}
+/// Picks people to add to a group I administer.
+pub fn add_members(group: String, window: &mut Window, cx: &mut App) {
+    Choose::open(Job::Members { group }, window, cx)
+}
+/// Joins a group from a pasted link.
+pub fn join_group(window: &mut Window, cx: &mut App) {
+    nav::dialog(manage::join(window, cx), window, cx)
+}
+pub fn poll(chat: String, window: &mut Window, cx: &mut App) {
+    nav::dialog(compose::poll(chat, window, cx), window, cx)
+}
+pub fn location(chat: String, window: &mut Window, cx: &mut App) {
+    nav::dialog(compose::location(chat, window, cx), window, cx)
+}
+pub fn new_status(window: &mut Window, cx: &mut App) {
+    nav::dialog(compose::status(window, cx), window, cx)
+}
 /// Sends `text` later; asks for the time.
-pub fn schedule(_chat: String, _text: String, _: &mut Window, _: &mut App) {}
+pub fn schedule(chat: String, text: String, window: &mut Window, cx: &mut App) {
+    nav::dialog(later::schedule(chat, text, window, cx), window, cx)
+}
 /// Reminds about a message at a chosen time.
-pub fn remind(_chat: String, _id: String, _: &mut Window, _: &mut App) {}
-pub fn mute(_chat: String, _: &mut Window, _: &mut App) {}
-pub fn folders(_chat: Option<String>, _: &mut Window, _: &mut App) {}
-pub fn new_status(_: &mut Window, _: &mut App) {}
+pub fn remind(chat: String, id: String, window: &mut Window, cx: &mut App) {
+    nav::dialog(later::remind(chat, id, window, cx), window, cx)
+}
+pub fn mute(chat: String, window: &mut Window, cx: &mut App) {
+    nav::dialog(manage::mute(chat, cx), window, cx)
+}
+/// The folders one chat is in, or all folders when no chat is given.
+pub fn folders(chat: Option<String>, window: &mut Window, cx: &mut App) {
+    nav::dialog(manage::folders(chat, window, cx), window, cx)
+}
+
+/// The button that leaves a dialog without doing anything.
+fn cancel<V: EventEmitter<DismissEvent>>(cx: &Context<V>) -> Button {
+    button("cancel", "Cancel").on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
+}
+
+/// A multi-line field in the same frame as [`field`].
+pub(super) fn area(state: &Entity<TextareaState>, height: f32, label: &'static str, cx: &App) -> gpui::Div {
+    div()
+        .w_full()
+        .h(px(height))
+        .px(px(6.))
+        .py(px(4.))
+        .rounded(px(9.))
+        .bg(cx.look().t.field)
+        .text_size(px(13.))
+        .child(Textarea::new(state).appearance(false).bordered(false).h(px(height - 8.)).aria_label(label))
+}
+
+/// Why something cannot go ahead, right where it was typed.
+fn problem(text: impl Into<gpui::SharedString>, cx: &App) -> AnyElement {
+    let t = &cx.look().t;
+    row()
+        .items_start()
+        .gap(px(6.))
+        .text_size(px(12.))
+        .line_height(px(17.))
+        .text_color(t.danger)
+        .child(div().pt(px(1.)).child(icon("warning-circle", 15., t.danger)))
+        .child(grow().child(text.into()))
+        .into_any_element()
+}
