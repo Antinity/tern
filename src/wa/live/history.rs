@@ -77,13 +77,12 @@ pub async fn importer(app: Arc<Live>, mut queue: UnboundedReceiver<(u64, Arc<Eve
         }
         let done = chunk.progress() == Some(100);
         let (worker, event) = (app.clone(), event.clone());
-        let result = tokio::task::spawn_blocking(move || match &*event {
-            Event::HistorySync(chunk) => {
+        let result = tokio::task::spawn_blocking(move || -> Result<()> {
+            if let Event::HistorySync(chunk) = &*event {
                 worker.import(chunk, epoch)?;
                 let _ = std::fs::remove_file(place(&worker.paths.root.join(SPOOL), chunk.sync_type(), chunk.compressed_bytes()));
-                Ok(())
             }
-            _ => Ok(()),
+            Ok(())
         })
         .await;
         match result {
