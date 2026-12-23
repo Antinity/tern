@@ -169,7 +169,7 @@ pub fn section_card(window: &mut Window, cx: &mut App) -> AnyElement {
         .row(setting(
             "Reduce motion",
             "Nothing moves; things simply appear",
-            segmented("motion-reduce", ReduceMotion::ALL.iter().map(|r| r.label()), reduce, |i, _, cx| {
+            segmented("motion-reduce", ["System", "Always", "Never"], reduce, |i, _, cx| {
                 change(cx, |s| s.appearance.motion.reduce = ReduceMotion::ALL[i])
             }),
             cx,
