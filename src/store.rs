@@ -1092,17 +1092,29 @@ impl Tx<'_> {
         let had: bool = self.0.query_row("SELECT EXISTS(SELECT 1 FROM chats WHERE jid = ?1)", [lid], |r| r.get(0))?;
         if had {
             self.exec(
-                "INSERT INTO chats(jid, name, last_ts, unread, mentions, pinned, archived, muted_until, ephemeral) \
-                 SELECT ?2, name, last_ts, unread, mentions, pinned, archived, muted_until, ephemeral FROM chats WHERE jid = ?1 \
-                 ON CONFLICT(jid) DO UPDATE SET last_ts = MAX(last_ts, excluded.last_ts), unread = unread + excluded.unread",
+                "INSERT INTO chats(jid, name, last_ts, unread, marked_unread, mentions, pinned, archived, muted_until, \
+                   locked, favorite, draft, note, ephemeral, appearance, alert) \
+                 SELECT ?2, name, last_ts, unread, marked_unread, mentions, pinned, archived, muted_until, \
+                   locked, favorite, draft, note, ephemeral, appearance, alert FROM chats WHERE jid = ?1 \
+                 ON CONFLICT(jid) DO UPDATE SET last_ts = MAX(last_ts, excluded.last_ts), unread = unread + excluded.unread, \
+                   marked_unread = MAX(marked_unread, excluded.marked_unread), mentions = mentions + excluded.mentions, \
+                   locked = MAX(locked, excluded.locked), favorite = MAX(favorite, excluded.favorite), \
+                   draft = CASE WHEN draft = '' THEN excluded.draft ELSE draft END, \
+                   note = CASE WHEN note = '' THEN excluded.note ELSE note END, \
+                   appearance = COALESCE(appearance, excluded.appearance), \
+                   alert = CASE WHEN alert = 'Default' THEN excluded.alert ELSE alert END",
                 params![lid, pn],
             )?;
-            for t in ["messages", "reactions", "votes", "receipts", "edits"] {
+            for t in ["messages", "reactions", "votes", "receipts", "edits", "folder_chats"] {
                 self.exec(&format!("UPDATE OR IGNORE {t} SET chat = ?2 WHERE chat = ?1"), params![lid, pn])?;
                 self.exec(&format!("DELETE FROM {t} WHERE chat = ?1"), [lid])?;
             }
+            for t in ["scheduled", "reminders"] {
+                self.exec(&format!("UPDATE {t} SET chat = ?2 WHERE chat = ?1"), params![lid, pn])?;
+            }
             self.exec("DELETE FROM chats WHERE jid = ?1", [lid])?;
         }
+        self.exec("UPDATE calls SET chat = ?2 WHERE chat = ?1", params![lid, pn])?;
         // A big group teaches hundreds of these at once. The second condition is the one of the
         // indexes that hold only the hidden ids, so none of them reads the whole archive.
         for (table, person) in [("messages", "sender"), ("reactions", "sender"), ("votes", "voter"), ("receipts", "who")] {
@@ -1254,6 +1266,29 @@ mod tests {
         assert_eq!(s.page_before(A, None, 10).unwrap().len(), 2);
         assert!(s.chat("", lid).unwrap().is_none());
         assert_eq!(s.chat("", A).unwrap().unwrap().unread, 2);
+    }
+
+    #[test]
+    fn a_learned_number_keeps_what_was_set_on_the_chat() {
+        for known in [false, true] {
+            let s = store();
+            let lid = "999@lid";
+            s.insert(&msg(lid, "1", 5, "from lid"), true, false).unwrap();
+            if known {
+                s.insert(&msg(A, "2", 6, "from pn"), true, false).unwrap();
+            }
+            s.set_flag(lid, Flag::Locked, true).unwrap();
+            s.set_draft(lid, "half a sentence").unwrap();
+            s.set_alert(lid, AlertRule::Never).unwrap();
+            let folder = s.add_folder("Work").unwrap();
+            s.set_in_folder(folder, lid, true).unwrap();
+            s.schedule(lid, "later", 10).unwrap();
+            s.learn_alias(lid, A).unwrap();
+            let chat = s.chat("", A).unwrap().unwrap();
+            assert!(chat.locked, "a locked chat must not come into the open");
+            assert_eq!((chat.draft.as_str(), chat.alert, chat.folders), ("half a sentence", AlertRule::Never, vec![folder]));
+            assert_eq!(s.scheduled().unwrap()[0].chat, A);
+        }
     }
 
     #[test]
