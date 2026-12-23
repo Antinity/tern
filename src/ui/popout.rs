@@ -106,6 +106,12 @@ pub fn is_active(cx: &App) -> bool {
     cx.try_global::<Windows>().is_some_and(|w| w.all.iter().any(|one| one.there.as_ref().is_some_and(|(w, _)| *w == active)))
 }
 
+/// Whether one of them holds files, a recording or a change that would be lost with it.
+pub fn has_unsent(cx: &App) -> bool {
+    let all = cx.try_global::<Windows>().map(|w| w.all.iter()).into_iter().flatten();
+    all.filter_map(|one| one.there.as_ref()?.1.upgrade()).any(|v| v.read(cx).chat.read(cx).is_busy(cx))
+}
+
 /// All of them, as Windows knows them.
 pub fn handles(cx: &mut App) -> Vec<isize> {
     let all: Vec<_> = cx.try_global::<Windows>().map(|w| w.all.iter().filter_map(|one| one.there.as_ref().map(|t| t.0)).collect()).unwrap_or_default();

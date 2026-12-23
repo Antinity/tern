@@ -101,6 +101,7 @@ pub struct Settings {
     #[serde(deserialize_with = "share")]
     pub ringtone_volume: f32,
 
+    pub look_for_updates: bool,
     pub close_to_tray: bool,
     pub start_hidden: bool,
     pub on_top: bool,
@@ -159,6 +160,7 @@ impl Default for Settings {
             ringtone_sound: Ringtone::Marimba,
             ringtone_file: None,
             ringtone_volume: 1.,
+            look_for_updates: true,
             close_to_tray: true,
             start_hidden: false,
             on_top: false,

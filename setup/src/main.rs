@@ -1,7 +1,8 @@
 //! `Tern-Setup-<version>.exe`: unpacks the Tern it carries into a folder of its own among the temporary
 //! files, lets that Tern install itself (`tern.exe --install`), and clears up.
 //!
-//! `--quiet` and `--dir <folder>` are passed on, and so is the exit code: 0 when Tern is installed.
+//! `--quiet`, `--dir <folder>` and `--update <report>` are passed on, and so is the exit code: 0 when Tern is
+//! installed. The last one is how a Tern that has fetched this brings itself up to date (`src/update.rs`).
 #![windows_subsystem = "windows"]
 
 mod splash;
@@ -27,6 +28,10 @@ fn main() {
         Err(error) => {
             let text = plain(&error);
             eprintln!("{text}");
+            // The Tern that started this reads there what went wrong.
+            if let Some(report) = args.iter().skip_while(|a| *a != "--update").nth(1) {
+                let _ = std::fs::write(report, &text);
+            }
             if !quiet {
                 // SAFETY: the texts live until the box is closed.
                 unsafe { MessageBoxW(None, &HSTRING::from(text), w!("Tern could not be installed"), MB_ICONERROR) };

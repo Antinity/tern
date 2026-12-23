@@ -431,7 +431,8 @@ impl SettingsPane {
             .on_click(cx.listener(|this, _, window, cx| this.show(Section::Account, window, cx)))
     }
 
-    fn list(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    /// `strip` is what lies below the sections, above the bottom bar.
+    fn list(&self, narrow: bool, strip: Option<AnyElement>, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.look().t.clone();
         let searching = !Self::text(&self.fields.search, cx).is_empty();
         // In a narrow window the bar is below the page as well, and the list is like the one beside a rail.
@@ -503,6 +504,7 @@ impl SettingsPane {
                     .when(bottom, |el| el.child(in_sight(self.me_row(cx))))
                     .children(rows),
             )
+            .children(strip)
             .children(bottom_bar(cx).filter(|_| !narrow))
     }
 
@@ -563,12 +565,16 @@ impl Render for SettingsPane {
         let narrow = icons_only(window, cx);
         let query = Self::text(&self.fields.search, cx);
         let groups = if query.is_empty() { self.page(window, cx) } else { self.results(&query, cx) };
+        // Beside a rail, icons alone leave it to the rail. Where the bottom bar has the whole width it does too.
+        let width = if narrow { f32::from(window.viewport_size().width) } else { list_width(narrow, cx) };
+        let strip = if narrow && look.a.nav != NavStyle::Bottom { None } else { crate::ui::update::strip(width, window, cx) };
+        let (beside, below) = if narrow { (None, strip) } else { (strip, None) };
         let columns = row()
             .items_start()
             .w_full()
             .flex_1()
             .min_h_0()
-            .child(self.list(narrow, cx))
+            .child(self.list(narrow, beside, cx))
             .child(div().flex_none().w(px(1.)).h_full().bg(t.line))
             .child(
                 col()
@@ -598,6 +604,7 @@ impl Render for SettingsPane {
                 }
             }))
             .child(columns)
+            .children(below)
             // As below the list of chats, which has a narrow window to itself.
             .children(bottom_bar(cx).filter(|_| narrow))
     }
@@ -605,7 +612,7 @@ impl Render for SettingsPane {
 
 /// Whether the list of sections shows only icons. The bottom bar needs a list as wide as the one of the
 /// chats, until that one fills the window.
-fn icons_only(window: &Window, cx: &App) -> bool {
+pub fn icons_only(window: &Window, cx: &App) -> bool {
     match cx.look().a.nav {
         NavStyle::Bottom => is_narrow(window),
         _ => window.viewport_size().width < px(NARROW),

@@ -20,6 +20,7 @@ mod store;
 mod theme;
 mod toast;
 mod ui;
+mod update;
 mod video;
 mod wa;
 
@@ -34,6 +35,7 @@ use crate::install::Job;
 use crate::settings::{Settings, SettingsGlobal};
 use crate::store::Store;
 use crate::ui::shell::Shell;
+use crate::update::ActiveUpdater;
 use crate::wa::{Command, Paths, Policy};
 
 #[derive(Clone, Debug, Default)]
@@ -50,6 +52,8 @@ struct Args {
     quiet: bool,
     /// Where to install it.
     dir: Option<PathBuf>,
+    /// To take the place of the Tern in that folder and open it again; this file says what went wrong.
+    update: Option<PathBuf>,
     /// The folder whose last file the uninstaller leaves to a copy of itself.
     sweep: Option<PathBuf>,
 }
@@ -76,13 +80,21 @@ impl Args {
                 "--quiet" => out.quiet = true,
                 // Windows takes the backslash in "C:\Some folder\" to say that the quote belongs to the name.
                 "--dir" => out.dir = Some(args.next().context("--dir needs a folder")?.trim_end_matches('"').into()),
+                "--update" => out.update = Some(args.next().context("--update needs a file for its report")?.into()),
                 "--sweep" => out.sweep = Some(args.next().context("--sweep needs a folder")?.into()),
                 other => anyhow::bail!("unknown option {other}"),
             }
         }
         anyhow::ensure!(out.dir.is_none() || out.job == Some(Job::Install), "--dir only goes with --install");
         anyhow::ensure!(!out.quiet || out.job.is_some(), "--quiet only goes with --install or --uninstall");
+        anyhow::ensure!(out.update.is_none() || (out.quiet && out.dir.is_some()), "--update only goes with --install --quiet --dir <folder>");
         Ok(out)
+    }
+
+    /// The words that start this Tern again, except for whether its window shows.
+    fn again(&self) -> Vec<String> {
+        let profile = self.profile.iter().flat_map(|name| ["--profile".to_owned(), name.clone()]);
+        self.demo.then(|| "--demo".to_owned()).into_iter().chain(profile).collect()
     }
 }
 
@@ -107,6 +119,9 @@ fn run() -> anyhow::Result<()> {
     if let Some(dir) = &args.sweep {
         install::sweep(dir);
         return Ok(());
+    }
+    if let (Some(report), Some(dir)) = (&args.update, &args.dir) {
+        std::process::exit(install::update(dir, report));
     }
     if let Some(job) = args.job {
         std::process::exit(if args.quiet { install::quietly(job, args.dir) } else { ui::install::show(job, args.dir, args.shots) });
@@ -136,6 +151,7 @@ fn run() -> anyhow::Result<()> {
     } else {
         let dir = platform::data_dir(&profile)?;
         journal::keep(&dir);
+        install::forget_note(&dir);
         dir
     };
     let paths = Arc::new(Paths { root: root.clone() });
@@ -167,6 +183,7 @@ fn run() -> anyhow::Result<()> {
         ui::init(cx);
 
         let hub = Hub::install(store, backend, events, root.clone(), args.demo, cx);
+        update::install(&root, args.again(), args.demo, scripted, cx);
         if !scripted {
             notify::install(cx);
         }
@@ -282,6 +299,8 @@ mod tray {
     enum Ask {
         Show,
         Quit,
+        /// For an installer, which may open Tern again.
+        MakeRoom,
     }
 
     struct Tray {
@@ -323,7 +342,7 @@ mod tray {
         if let Some(i) = &instance {
             let sender = tx.clone();
             i.on_quit(move || {
-                let _ = sender.try_send(Ask::Quit);
+                let _ = sender.try_send(Ask::MakeRoom);
             });
             i.on_show(move || {
                 let _ = tx.try_send(Ask::Show);
@@ -349,6 +368,10 @@ mod tray {
                     let done = cx.update(|window, cx| match ask {
                         Ask::Show => ui::shell::bring_back(window, cx),
                         Ask::Quit => cx.quit(),
+                        Ask::MakeRoom => {
+                            cx.updater().read(cx).leave_note(platform::is_visible(window));
+                            cx.quit()
+                        }
                     });
                     if done.is_err() {
                         break;
@@ -403,6 +426,20 @@ mod tests {
         assert!(args.job == Some(Job::Install) && args.quiet);
         assert_eq!(args.dir, Some("C:\\Apps\\Tern\\".into()));
         assert!(parse("--uninstall --dir C:\\Apps").is_err() && parse("--quiet").is_err() && parse("--install --dir").is_err());
+        // As the setup hands it on.
+        let args = parse("--install --quiet --dir C:\\Apps\\Tern --update C:\\x.txt").unwrap();
+        assert_eq!((args.dir, args.update), (Some("C:\\Apps\\Tern".into()), Some("C:\\x.txt".into())));
+        for line in ["--update x", "--install --update x", "--install --quiet --update x", "--install --quiet --dir C:\\Apps --update"] {
+            assert!(parse(line).is_err(), "{line}");
+        }
+    }
+
+    #[test]
+    fn tern_is_opened_again_as_it_was() {
+        for line in ["", "--demo", "--profile work", "--demo --profile work"] {
+            assert_eq!(parse(line).unwrap().again().join(" "), line);
+        }
+        assert_eq!(parse("--hidden --profile work").unwrap().again(), ["--profile", "work"]);
     }
 
     #[test]

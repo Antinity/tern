@@ -6,7 +6,8 @@ everything else is quiet. Customisation changes the character of the app, never 
 ## Foundations
 
 * **Colour** comes only from `cx.look().t` (`Tokens`), never a literal. One accent, spent on: the
-  primary action, selection, unread, own voice progress. Red (`t.danger`) only destroys or fails.
+  primary action, selection, unread, own voice progress. Red (`t.danger`) only destroys or fails. Yellow
+  (`t.sun`) is a new version of Tern and nothing else.
   `t.text` / `t.text2` / `t.text3` are primary / secondary / metadata.
 * **Type.** Inter only. 13 px interface, `look.a.text_size` for messages (14 default), 11 to 12 px
   metadata, 20 px bold pane titles. Emphasis is weight, never another family. Line height is set

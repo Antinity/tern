@@ -21,6 +21,7 @@ pub mod profile;
 pub mod settings;
 pub mod shell;
 pub mod sidebar;
+pub mod update;
 pub mod viewer;
 pub mod zoom;
 

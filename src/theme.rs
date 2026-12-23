@@ -329,6 +329,10 @@ pub struct Tokens {
     pub read: Hsla,
     pub danger: Hsla,
     pub warning: Hsla,
+    /// The strip that offers a new version, and the ink on it: the same in every palette, so that people know it.
+    pub sun: Hsla,
+    pub sun_text: Hsla,
+    pub sun_text2: Hsla,
     pub shade: Hsla,
 }
 
@@ -465,6 +469,9 @@ fn seed(p: Palette, dark: bool) -> Seed {
     }
 }
 
+const SUN: u32 = 0xffca45;
+const SUN_INK: u32 = 0x2b1f04;
+
 impl Tokens {
     fn new(p: Palette, dark: bool, accent: Option<u32>) -> Self {
         let s = seed(p, dark);
@@ -523,6 +530,9 @@ impl Tokens {
             read: readable(c(0x34b7f1), own, 3.0),
             danger: if dark { c(0xff6961) } else { c(0xd12f2f) },
             warning: if dark { c(0xf5b84c) } else { c(0xa86400) },
+            sun: c(SUN),
+            sun_text: c(SUN_INK),
+            sun_text2: faint(c(SUN_INK), c(SUN), 0.74, 5.),
             shade: ca(if dark { 0x00000099 } else { 0x0000005c }),
         }
     }
@@ -648,6 +658,22 @@ mod tests {
                 ] {
                     let r = contrast(flat(fg, bg), bg);
                     assert!(r >= min, "{p:?} dark={dark} {what}: {r:.2} < {min}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_strip_of_a_new_version_is_legible_and_always_the_same() {
+        let of = |t: &Tokens| [t.sun, t.sun_text, t.sun_text2];
+        let first = of(&Tokens::new(Palette::WhatsApp, false, None));
+        for &p in Palette::ALL {
+            for (dark, accent) in [(false, None), (true, None), (true, Some(0xd63c3c))] {
+                let t = Tokens::new(p, dark, accent);
+                assert_eq!(of(&t), first, "{p:?} dark={dark}");
+                for (what, ink, on) in [("text", t.sun_text, t.sun), ("text2", flat(t.sun_text2, t.sun), t.sun), ("a button", t.sun, t.sun_text)] {
+                    let r = contrast(ink, on);
+                    assert!(r >= 4.5, "{what}: {r:.2}");
                 }
             }
         }
