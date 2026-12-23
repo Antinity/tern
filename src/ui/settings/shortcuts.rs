@@ -1,6 +1,6 @@
 //! Every key that does something, on one page, and other keys for those who want them.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Context, Div, FocusHandle, FontWeight, InteractiveElement, IntoElement, Keystroke, Modifiers, ModifiersChangedEvent, ParentElement,
@@ -16,6 +16,10 @@ use crate::ui::nav::{self, Toast};
 
 /// In less room than this, what is said about keys goes below them.
 const BESIDE: f32 = 600.;
+
+/// A key that is held comes again after at most a second, and then more often. After more than that, it was
+/// pressed anew.
+const REPEATS: Duration = Duration::from_millis(1200);
 
 /// The groups from top to bottom.
 const GROUPS: [&str; 11] = ["Find", "Chats", "Writing", "Selecting messages", "Lists and menus", "Pictures and videos", "Status", "Calls", "View", "Privacy", "App"];
@@ -91,6 +95,11 @@ impl Keys {
     pub fn stop(&mut self) {
         self.waiting = None;
     }
+    fn let_go(&mut self) {
+        if self.waiting.as_ref().is_some_and(|w| matches!(w.came, Came::Over(_))) {
+            self.stop()
+        }
+    }
 }
 
 /// The shortcut that takes what is pressed next.
@@ -109,6 +118,8 @@ enum Came {
     Refused(String),
     /// Keys of another shortcut.
     Taken(String, usize),
+    /// The last answer. Its keys are still down, and when they came last.
+    Over(Instant),
 }
 
 impl SettingsPane {
@@ -124,44 +135,56 @@ impl SettingsPane {
         // Before anything else gets to see them, so that nothing else happens.
         let every = cx.intercept_keystrokes(move |e, window, cx| {
             // The window of a call keeps its keys, and so does a lock that has come down meanwhile.
-            if here.is_focused(window) {
-                cx.stop_propagation();
-                this.update(cx, |this, cx| this.pressed(&e.keystroke, cx)).ok();
+            if here.is_focused(window) && this.update(cx, |this, cx| this.pressed(&e.keystroke, cx)).unwrap_or(false) {
+                cx.stop_propagation()
             }
         });
         self.keys.waiting = Some(Waiting { at, held: Modifiers::default(), came: Came::Nothing, _subs: [left, every] });
         cx.notify();
     }
 
-    fn pressed(&mut self, k: &Keystroke, cx: &mut Context<Self>) {
-        let Some(waiting) = &mut self.keys.waiting else { return };
+    /// Whether a key was meant for the shortcut that waits, which is every key while there is one.
+    fn pressed(&mut self, k: &Keystroke, cx: &mut Context<Self>) -> bool {
+        let Some(waiting) = &mut self.keys.waiting else { return false };
         let (at, alone) = (waiting.at, !k.modifiers.modified());
-        match (k.key.as_str(), &waiting.came) {
-            // Only Ctrl, Alt or Shift, let go of again.
-            _ if k.is_modifier_key() => {}
-            ("escape", _) if alone => self.keys.stop(),
-            ("backspace", _) if alone => self.use_keys(at, "", cx),
-            ("enter", Came::Taken(keys, _)) if alone => {
-                let keys = keys.clone();
-                self.use_keys(at, &keys, cx)
-            }
-            _ => match keys::refusal(k) {
-                Some(why) => waiting.came = Came::Refused(why),
-                None => self.offer_keys(at, keys::written(k), cx),
-            },
-        }
         cx.notify();
+        let answer = match (k.key.as_str(), &mut waiting.came) {
+            (_, Came::Over(last)) if last.elapsed() < REPEATS => {
+                *last = Instant::now();
+                return true;
+            }
+            (_, Came::Over(_)) => {
+                self.keys.stop();
+                return false;
+            }
+            // Only Ctrl, Alt or Shift, let go of again.
+            _ if k.is_modifier_key() => return true,
+            ("escape", _) if alone => None,
+            ("backspace", _) if alone => Some(String::new()),
+            ("enter", Came::Taken(keys, _)) if alone => Some(std::mem::take(keys)),
+            (_, came) => {
+                let keys = keys::written(k);
+                match (keys::refusal(k), keys::owner(&keys, at, cx)) {
+                    (Some(why), _) => *came = Came::Refused(why),
+                    (None, Some(by)) => *came = Came::Taken(keys, by),
+                    (None, None) => {
+                        *came = Came::Over(Instant::now());
+                        self.use_keys(at, &keys, cx)
+                    }
+                }
+                return true;
+            }
+        };
+        // Held a little longer, these keys come again. They must not do yet what they were just given to, nor
+        // may Escape go on to close the page.
+        waiting.came = Came::Over(Instant::now());
+        if let Some(keys) = answer {
+            self.use_keys(at, &keys, cx)
+        }
+        true
     }
 
-    /// Uses keys that are free, and asks before it takes them from another shortcut.
-    fn offer_keys(&mut self, at: usize, keys: String, cx: &mut Context<Self>) {
-        match (keys::owner(&keys, at, cx), &mut self.keys.waiting) {
-            (Some(by), Some(waiting)) => waiting.came = Came::Taken(keys, by),
-            _ => self.use_keys(at, &keys, cx),
-        }
-    }
     fn use_keys(&mut self, at: usize, keys: &str, cx: &mut Context<Self>) {
-        self.keys.stop();
         change(cx, |s| keys::give(&mut s.keys, at, keys));
         cx.notify();
     }
@@ -170,25 +193,25 @@ impl SettingsPane {
         self.keys.stop();
         // The button that was pressed is about to go; the keyboard goes on from the keys beside it.
         self.keys.focus[at].focus(window, cx);
-        if keys::owner(keys, at, cx).is_some() {
-            self.wait_for_keys(at, window, cx);
+        let Some(by) = keys::owner(keys, at, cx) else { return self.use_keys(at, keys, cx) };
+        self.wait_for_keys(at, window, cx);
+        if let Some(waiting) = &mut self.keys.waiting {
+            waiting.came = Came::Taken(keys.to_owned(), by)
         }
-        self.offer_keys(at, keys.to_owned(), cx);
     }
 
     /// A shortcut and its keys, which can be changed.
     fn shortcut(&self, at: usize, beside: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.look().t.clone();
         let (k, now) = (&KEYS[at], keys::shown(at, cx));
-        let waiting = self.keys.waiting.as_ref().filter(|w| w.at == at);
+        let waiting = self.keys.waiting.as_ref().filter(|w| w.at == at && !matches!(w.came, Came::Over(_)));
         let note = |text: String, bad: bool| {
             let line = hint(text.clone(), cx).when(bad, |el| el.text_color(t.danger));
             div().id(("said", at)).min_w_0().role(Role::Status).aria_label(text).child(line)
         };
         // What stands before the keys, and what the keys are called for those who do not see them.
         let (said, name) = match waiting.map(|w| &w.came) {
-            None if now.is_empty() => (None, format!("{}: no keys", k.label)),
-            None => (None, format!("{}: {}", k.label, keys::label(now))),
+            None | Some(Came::Over(_)) => (None, format!("{}: {}", k.label, if now.is_empty() { "no keys".into() } else { keys::label(now) })),
             Some(Came::Nothing) => {
                 let one = |key: &'static str, what: &'static str| row().gap(px(6.)).child(keycap(key, cx)).child(hint(what, cx));
                 let said = row().gap(px(12.)).child(one("Esc", "to cancel")).child(one("Backspace", "to clear"));
@@ -201,7 +224,10 @@ impl SettingsPane {
                 let text = format!("{} belongs to “{}”.", keys::label(keys), KEYS[*by].label);
                 let name = format!("{text} Enter uses the keys here instead, Escape leaves them there.");
                 let chosen = keys.clone();
-                let take = button("use-here", "Use here").primary().small().on_click(cx.listener(move |this, _, _, cx| this.use_keys(at, &chosen, cx)));
+                let take = button("use-here", "Use here").primary().small().on_click(cx.listener(move |this, _, _, cx| {
+                    this.keys.stop();
+                    this.use_keys(at, &chosen, cx)
+                }));
                 // A press on the button must not take the keyboard from the keys, which would end the question.
                 let take = div().flex_none().capture_any_mouse_down(|_, window, _| window.prevent_default()).child(take);
                 (Some(row().min_w_0().gap(px(12.)).child(note(text, false)).child(take).into_any_element()), name)
@@ -246,6 +272,7 @@ impl SettingsPane {
                     cx.notify()
                 }
             }))
+            .on_key_up(cx.listener(|this, _, _, _| this.keys.let_go()))
             .on_click(cx.listener(move |this, _, window, cx| this.wait_for_keys(at, window, cx)));
         let back = (waiting.is_none() && now != k.keys[0]).then(|| {
             icon_button(("reset", at), "arrow-counter-clockwise", format!("Back to {}", keys::label(k.keys[0])))
