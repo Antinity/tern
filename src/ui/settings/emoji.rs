@@ -1,7 +1,7 @@
 //! Whose emoji are drawn: a tile for each set, and where the ones that are not here come from.
 
 use gpui::{
-    AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, SharedString,
+    AnyElement, App, Context, IntoElement, ParentElement, PathPromptOptions, SharedString,
     StatefulInteractiveElement, Styled, Window, canvas, div, prelude::FluentBuilder, px,
 };
 
