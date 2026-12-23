@@ -1,0 +1,239 @@
+//! The contract between the interface and whatever is talking to WhatsApp.
+
+pub mod convert;
+pub mod demo;
+pub mod live;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+use crate::model::*;
+use crate::store::Store;
+
+/// What the backend may do on its own, from the preferences.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Policy {
+    pub keep_deleted: bool,
+    pub send_read: bool,
+    pub send_typing: bool,
+    pub appear_online: bool,
+    pub link_previews: bool,
+    pub auto_images: bool,
+    pub auto_voice: bool,
+    pub auto_video: bool,
+    pub auto_documents: bool,
+    pub auto_limit: u64,
+}
+
+impl Policy {
+    pub fn of(s: &crate::settings::Settings) -> Self {
+        Self {
+            keep_deleted: s.keep_deleted,
+            send_read: s.send_read,
+            send_typing: s.send_typing,
+            appear_online: s.appear_online,
+            link_previews: s.link_previews,
+            auto_images: s.auto_images,
+            auto_voice: s.auto_voice,
+            auto_video: s.auto_video,
+            auto_documents: s.auto_documents,
+            auto_limit: s.auto_limit_mb as u64 * 1_000_000,
+        }
+    }
+
+    pub fn downloads(&self, kind: Kind, size: u64) -> bool {
+        size <= self.auto_limit
+            && match kind {
+                Kind::Image | Kind::Sticker => self.auto_images,
+                Kind::Voice | Kind::Audio => self.auto_voice,
+                Kind::Video | Kind::Gif => self.auto_video,
+                Kind::Document => self.auto_documents,
+                _ => false,
+            }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Upload {
+    /// Send as a photo or video when the type allows it.
+    File { path: PathBuf, caption: String, as_document: bool },
+    Image { bytes: Vec<u8>, caption: String },
+    Voice { ogg: Vec<u8>, seconds: u32, waveform: Vec<u8> },
+    Sticker { path: PathBuf },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemberChange {
+    Add,
+    Remove,
+    Promote,
+    Demote,
+}
+
+#[derive(Clone, Debug)]
+pub enum GroupChange {
+    Subject(String),
+    Description(String),
+    Announce(bool),
+    Locked(bool),
+    Members(MemberChange, Vec<String>),
+    Photo(PathBuf),
+}
+
+#[derive(Clone, Debug)]
+pub enum Command {
+    Policy(Policy),
+    PairWithPhone(String),
+    Reconnect,
+    Logout,
+    /// The conversation on screen; presence and pictures follow it.
+    Open(String),
+    MarkRead(String),
+    MarkUnread(String),
+    Send { chat: String, text: String, quote: Option<String>, mentions: Vec<String>, preview: bool },
+    SendMedia { chat: String, upload: Upload, quote: Option<String> },
+    SendPoll { chat: String, question: String, options: Vec<String>, multiple: bool },
+    SendContact { chat: String, name: String, phone: String },
+    SendLocation { chat: String, lat: f64, lon: f64, name: String },
+    Retry { chat: String, id: String },
+    Edit { chat: String, id: String, text: String },
+    Revoke { chat: String, id: String },
+    DeleteForMe { chat: String, id: String },
+    React { chat: String, id: String, emoji: String },
+    Star { chat: String, id: String, on: bool },
+    PinMessage { chat: String, id: String, on: bool },
+    Vote { chat: String, id: String, options: Vec<String> },
+    Forward { from: String, ids: Vec<String>, to: Vec<String> },
+    Typing { chat: String, activity: Activity },
+    Played { chat: String, id: String },
+    PinChat { chat: String, on: bool },
+    Archive { chat: String, on: bool },
+    Mute { chat: String, until: i64 },
+    Clear { chat: String },
+    DeleteChat { chat: String },
+    Ephemeral { chat: String, seconds: u32 },
+    Download { chat: String, id: String },
+    Older(String),
+    Group(String),
+    ChangeGroup { group: String, change: GroupChange },
+    CreateGroup { subject: String, members: Vec<String> },
+    LeaveGroup(String),
+    InviteLink { group: String, reset: bool },
+    JoinGroup(String),
+    Block { jid: String, on: bool },
+    /// Looks a phone number up and answers with [`Event::Number`].
+    FindNumber(String),
+    PostStatus(String),
+    SetName(String),
+    SetAbout(String),
+    SetPhoto(Option<PathBuf>),
+    LoadPrivacy,
+    SetPrivacy { category: String, value: String },
+    RejectCall(String),
+    Shutdown,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    Connection(Connection),
+    Me(Me),
+    /// The chat list as a whole may have changed.
+    Chats,
+    /// Messages of one chat changed: new, edited, delivered, downloaded.
+    Messages(String),
+    /// A live message arrived; the interface decides whether to announce it.
+    Arrived { chat: String, id: String, mentions_me: bool },
+    Reacted { chat: String, id: String, who: String, emoji: String },
+    Activity { chat: String, who: String, activity: Activity },
+    Presence { jid: String, presence: Presence },
+    Group(GroupInfo),
+    InviteLink { group: String, link: String },
+    Number { query: String, jid: Option<String> },
+    Privacy(Vec<(String, String)>),
+    Syncing(Option<u32>),
+    /// The phone answered a request for older messages.
+    Older { chat: String, found: bool },
+    OpenChat(String),
+    Ringing { id: String, from: String, name: String, video: bool },
+    RingEnded(String),
+    DownloadFailed { chat: String, id: String, error: String },
+    Notice(String),
+    Error(String),
+}
+
+#[derive(Clone)]
+pub struct Backend(UnboundedSender<Command>);
+
+impl Backend {
+    pub fn send(&self, command: Command) {
+        // The worker only goes away while the app is closing.
+        let _ = self.0.send(command);
+    }
+}
+
+pub struct Paths {
+    pub root: PathBuf,
+}
+
+impl Paths {
+    pub fn archive(&self) -> PathBuf {
+        self.root.join("archive.db")
+    }
+    pub fn session(&self) -> PathBuf {
+        self.root.join("session.db")
+    }
+    pub fn settings(&self) -> PathBuf {
+        self.root.join("settings.json")
+    }
+    pub fn media(&self) -> PathBuf {
+        self.root.join("media")
+    }
+    pub fn avatars(&self) -> PathBuf {
+        self.root.join("avatars")
+    }
+}
+
+#[derive(Clone)]
+pub struct Events(async_channel::Sender<Event>);
+
+impl Events {
+    pub fn emit(&self, event: Event) {
+        let _ = self.0.try_send(event);
+    }
+}
+
+/// Starts the backend on its own thread.
+pub fn start(paths: Arc<Paths>, store: Arc<Store>, policy: Policy, demo: bool) -> (Backend, async_channel::Receiver<Event>) {
+    let (tx, rx) = unbounded_channel();
+    let (etx, erx) = async_channel::unbounded();
+    let events = Events(etx);
+    let commands = tx.clone();
+    std::thread::Builder::new()
+        .name("backend".into())
+        .spawn(move || {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .thread_name("tern-net")
+                .enable_all()
+                .build()
+                .expect("starting the network runtime");
+            rt.block_on(async {
+                if demo {
+                    demo::run(store, events, rx).await
+                } else {
+                    let failed = events.clone();
+                    if let Err(error) = live::run(paths, store, policy, events, commands, rx).await {
+                        log::error!("backend stopped: {error:#}");
+                        failed.emit(Event::Connection(Connection::Offline(format!("{error:#}"))));
+                    }
+                }
+            });
+            rt.shutdown_timeout(std::time::Duration::from_secs(2));
+        })
+        .expect("starting the backend thread");
+    (Backend(tx), erx)
+}
+
+pub type Commands = UnboundedReceiver<Command>;

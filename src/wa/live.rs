@@ -1,0 +1,1 @@
+pub async fn run(_: std::sync::Arc<super::Paths>, _: std::sync::Arc<crate::store::Store>, _: super::Policy, _: super::Events, _: tokio::sync::mpsc::UnboundedSender<super::Command>, _: super::Commands) -> anyhow::Result<()> {Ok(())}
