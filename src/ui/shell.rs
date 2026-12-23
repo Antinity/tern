@@ -566,7 +566,7 @@ impl Render for Shell {
             .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.last_input = Instant::now()))
             .capture_key_down(cx.listener(|this, _, _, _| this.last_input = Instant::now()))
-            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+            .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
                 this.last_input = Instant::now();
                 // The button may have been let go over something that kept it to itself.
                 if this.resizing && e.pressed_button != Some(MouseButton::Left) {
