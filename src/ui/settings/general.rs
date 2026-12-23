@@ -273,7 +273,7 @@ impl SettingsPane {
             .row(toggle(
                 "hd",
                 "Photos in HD",
-                "Large photos keep up to 4096 pixels instead of 1600, and take longer to send. You can also choose when you attach one.",
+                "Large photos keep up to 4096 pixels instead of 1600, and take longer to send",
                 s.hd_photos,
                 |s, on| s.hd_photos = on,
                 cx,

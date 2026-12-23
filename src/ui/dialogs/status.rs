@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, AppContext, ClipboardItem, Context, DismissEvent, Entity, ExternalPaths, Focusable, Image, ImageFormat,
-    InteractiveElement, IntoElement, ObjectFit, ParentElement, PathPromptOptions, Render, SharedString, Styled, StyledImage, Subscription, Task,
+    InteractiveElement, IntoElement, KeyDownEvent, ObjectFit, ParentElement, PathPromptOptions, Render, SharedString, Styled, StyledImage, Subscription, Task,
     Window, div, img, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{IndentInline, InputEvent, OutdentInline, Textarea, TextareaState};
@@ -144,6 +144,7 @@ impl Status {
                         let picture = look.picture.map(|jpeg| Arc::new(Image::from_bytes(ImageFormat::Jpeg, jpeg)));
                         this.shot = Some(Shot { path, pasted, kind: look.kind, seconds: look.seconds, picture });
                         this.text.update(cx, |s, cx| s.set_placeholder("Add a caption", window, cx));
+                        this.focus_handle(cx).focus(window, cx);
                     }
                     Err(error) => {
                         this.problem = Some(error.to_string().into());
@@ -293,6 +294,13 @@ impl Render for Status {
         div()
             .id("new-status")
             .rounded(px(16.))
+            // The text says so itself; this is for when one of the buttons has the keyboard.
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                if e.keystroke.key == "enter" && e.keystroke.modifiers.control && !this.focus_handle(cx).is_focused(window) {
+                    cx.stop_propagation();
+                    this.post(window, cx)
+                }
+            }))
             // Tab leads on from the text, to the picture and the buttons; it never types anything.
             .capture_action(cx.listener(|_, _: &IndentInline, window, cx| {
                 cx.stop_propagation();
