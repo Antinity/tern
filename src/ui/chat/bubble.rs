@@ -312,7 +312,10 @@ pub fn summary(kind: Kind, text: &str) -> String {
 fn quote(ctx: &Ctx, m: &Arc<Message>, q: &Quote, c: &Colors, hide: bool, cx: &App) -> AnyElement {
     let own = q.from_me;
     let who = if own { "You".to_owned() } else if q.sender_name.is_empty() { "Unknown".into() } else { q.sender_name.clone() };
-    let tint = if own { c.link } else { ctx.look.person(&q.sender, c.fill) };
+    let person = ctx.look.person(&q.sender, c.fill);
+    // No darker shade of a hue can be read on a strong fill.
+    let strong = contrast(c.text, c.fill) < 6.;
+    let tint = if own { c.link } else if strong { c.text } else { person };
     let line = summary(q.kind, &q.text);
     let (view, id) = (ctx.view.clone(), q.id.clone());
     let thumb = if q.kind.is_visual() { ctx.thumb(&m.chat, &q.id, true, cx) } else { None };
@@ -716,7 +719,7 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
             let (lines, one_line) = body(ctx, m, s, &c, hide, reserve);
             hangs = one_line;
             // A letter or two are narrower than the narrowest bubble and stand in its middle.
-            let tiny = !inside && m.text.chars().nth(3).is_none();
+            let tiny = !inside && parts.is_empty() && m.text.chars().nth(3).is_none();
             parts.push(
                 line(div())
                     .when(tiny, |el| el.flex().justify_center())
