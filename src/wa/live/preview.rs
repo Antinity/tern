@@ -50,7 +50,7 @@ async fn page(url: &str) -> Option<Preview> {
 }
 
 async fn get(url: &str, limit: u64) -> Option<(u16, Vec<u8>)> {
-    if !is_public(url) {
+    if !is_public(url) || !leads_outside(url).await {
         return None;
     }
     let request = HttpRequest::get(url)
@@ -69,10 +69,33 @@ fn is_public(url: &str) -> bool {
         return false;
     }
     match name.trim_matches(['[', ']']).parse::<IpAddr>() {
-        Ok(IpAddr::V4(ip)) => !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified()),
+        Ok(ip @ IpAddr::V4(_)) => is_global(ip),
         // Few real pages are linked by a bare IPv6 address; none are worth the risk.
         Ok(IpAddr::V6(_)) => false,
         Err(_) => name.contains('.') && !name.ends_with(|c: char| c.is_ascii_digit()),
+    }
+}
+
+/// The same for what the name stands for: anybody can publish a name that points at your router.
+async fn leads_outside(url: &str) -> bool {
+    let Some(host) = host(url) else { return false };
+    let Ok(found) = tokio::net::lookup_host((host, 443)).await else { return false };
+    let mut found = found.peekable();
+    found.peek().is_some() && found.all(|a| is_global(a.ip()))
+}
+
+fn is_global(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            let [a, b, ..] = ip.octets();
+            // 100.64 to 100.127 is what providers use inside their own networks.
+            let shared = a == 100 && (64..128).contains(&b);
+            !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_multicast() || ip.is_broadcast() || a == 0 || shared)
+        }
+        IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
+            Some(ip) => is_global(ip.into()),
+            None => !(ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() || ip.is_unique_local() || ip.is_unicast_link_local()),
+        },
     }
 }
 
@@ -292,5 +315,17 @@ mod tests {
             assert!(!is_public(url), "{url}");
         }
         assert!(is_public("https://example.com:8443/a@b"));
+        for ip in ["::1", "fe80::1", "fd00::1", "::ffff:10.0.0.1", "100.100.0.1", "0.1.2.3", "224.0.0.1"] {
+            assert!(!is_global(ip.parse().unwrap()), "{ip}");
+        }
+        assert!(is_global("2606:4700::1111".parse().unwrap()) && is_global("1.1.1.1".parse().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn names_that_lead_home_are_refused() {
+        // It passes for a name in the web, and Windows answers it with this computer.
+        assert!(is_public("http://localhost./"));
+        assert!(!leads_outside("http://localhost./").await);
+        assert!(!leads_outside("http://192.168.1.1/").await);
     }
 }
