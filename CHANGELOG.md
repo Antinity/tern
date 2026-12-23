@@ -19,6 +19,11 @@ What changed for people who use Tern. The format follows
 - The style WhatsApp iPhone.
 - Easing: eight ways for movement to start and settle, one of which is a curve you draw yourself.
 - The conversation glides up when a message arrives. This can be turned off.
+- Messages can be selected by dragging a box around them. `Ctrl` only adds, `Shift` only takes away, and without
+  a key everything in the box turns into the opposite of what it was.
+- Deleting several messages at once can take back yours for everyone and hide the others' only here, in one step.
+- Menus, dialogs and photos grow out of the place they are opened from. The effect can be changed for each.
+- The icon of the app can be changed, also to a picture of your own.
 - A card that shows who reacted with what, when the pointer rests on the reactions of a message.
 - A card behind your own picture, with your status, ghost mode, discreet mode and your other accounts.
 - Folders can be renamed and put in another order.
@@ -31,6 +36,8 @@ What changed for people who use Tern. The format follows
 - The bubble tail at the bottom has the shape it has on an iPhone.
 - Short notices appear in the top right corner instead of over the message field.
 - Discreet mode covers names, messages and pictures without changing the size of anything.
+- Status updates play by themselves, videos and voice messages included, and the next one is loaded ahead.
+- The conversation makes room smoothly when the info panel opens beside it.
 - You are shown as online only while Tern is in front, not all day while it runs in the tray.
 
 ### Fixed

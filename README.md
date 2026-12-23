@@ -40,6 +40,9 @@ Text with formatting and mentions, replies, edits, reactions, polls, contacts, p
 videos, files and voice messages all go both ways. Point at the reactions of a message and a card shows
 who chose what. Groups can be made, joined and managed, from the invite link to who may write.
 
+Drag a box around messages to select many at once. Deleting them can take back yours for everyone and hide the
+rest only for you, in one step.
+
 A message can wait: right-click the send button to schedule it, or turn on Undo send and every text stays
 with you for 3, 5 or 10 seconds before it leaves. Tern can also remind you of a message later. Texts you
 write often become snippets, which you call up with `/` and their shortcut.
@@ -101,8 +104,9 @@ for every part:
   bottom bar, and window buttons in the manner of Windows or macOS.
 - **Emoji**: Twemoji is built in. Noto and OpenMoji are downloaded when you choose them, those of Windows and
   Apple are used if their font is on your computer, and any other font or folder of pictures can be added.
-- **Motion**: a separate effect for messages, menus, panels, reactions and more, one speed, and an easing
-  curve that you pick from a list or draw. If Windows is set to show no animations, nothing moves.
+- **Motion**: a separate effect for messages, menus, dialogs, panels, reactions and more, one speed, and an
+  easing curve that you pick from a list or draw. If Windows is set to show no animations, nothing moves.
+- **Icon**: a few to choose from, or a picture of your own.
 
 A single chat can have a look of its own. Looks can be saved, exported to a file and imported from one.
 
