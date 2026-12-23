@@ -156,6 +156,21 @@ impl SettingsPane {
         .detach();
     }
 
+    /// Forgets the sound of one's own. Where it was the ringtone, that is the usual one again.
+    fn remove_ringtone(&mut self, cx: &mut Context<Self>) {
+        self.calls.hush();
+        if let Err(error) = std::fs::remove_file(call::own_ringtone(&cx.hub().read(cx).root)) {
+            log::info!("the ringtone of one's own: {error}");
+        }
+        set(cx, |s| {
+            s.ringtone_file = None;
+            if s.ringtone_sound == Ringtone::Custom {
+                s.ringtone_sound = Ringtone::default()
+            }
+        });
+        cx.notify();
+    }
+
     /// The ringtones to choose from. One's own is among them once there is one.
     fn ringtones(&mut self, s: &Settings, cx: &mut Context<Self>) -> AnyElement {
         let own = s.ringtone_file.as_ref().map(|file| Path::new(file).file_stem().map_or_else(|| file.clone(), |n| n.to_string_lossy().into_owned()));
@@ -222,22 +237,22 @@ impl SettingsPane {
             self.calls.hush();
         }
         let list = self.ringtones(&s, cx);
-        let gone = (self.calls.gone && s.ringtone_file.is_some()).then(|| "The sound you chose is gone from Tern's folder, and Marimba rings in its place".into());
-        let choose = button("ringtone-file", "Choose a sound file…")
+        let own = s.ringtone_file.is_some();
+        let gone = (own && self.calls.gone).then(|| "The copy of that sound is gone from Tern's folder, and Marimba rings in its place".into());
+        let why = self.calls.refused.clone().or(gone).map(|why| hint(why, cx).text_color(danger).px(px(14.)).pb(px(10.)));
+        let about = if own { "Tern keeps a copy, so the file itself can be moved or deleted" } else { "The first 30 seconds of an MP3, M4A, OGG, WAV or FLAC file" };
+        let choose = button("own-ringtone", "Choose a sound file…")
             .icon("file-audio")
             .busy(self.calls.reading)
             .on_click(cx.listener(|this, _, window, cx| this.choose_ringtone(window, cx)));
+        let remove = button("no-own-ringtone", "Remove").on_click(cx.listener(|this, _, _, cx| this.remove_ringtone(cx)));
+        let buttons = row().flex_none().gap(px(8.)).child(choose).when(own, |el| el.child(remove));
         let volume = slider("ringtone-volume", "Ringtone volume", s.ringtone_volume, 0.0..1., 0.05, |v, _, cx| set(cx, |s| s.ringtone_volume = v));
         let sound = section("Ringtone", cx)
             .row(policy_toggle("ringtone", "Ringtone", "Off shows who is calling without a sound", s.ringtone, |s, on| s.ringtone = on, cx))
             .when(s.ringtone, |c| {
                 c.row(list)
-                    .row(
-                        setting("Your own ringtone", "The first 30 seconds of an MP3, M4A, OGG, WAV or FLAC file", choose, cx).when_some(
-                            self.calls.refused.clone().or(gone),
-                            |el, why| el.child(div().w_full().text_size(px(12.)).line_height(px(17.)).text_color(danger).child(why)),
-                        ),
-                    )
+                    .row(col().child(setting("Your own ringtone", about, buttons, cx)).children(why))
                     .row(setting("Volume", "", slider_with_value(volume, format!("{:.0} %", s.ringtone_volume * 100.), cx), cx))
             });
         let found = self.calls.devices.clone();
