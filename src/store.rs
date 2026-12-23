@@ -126,7 +126,6 @@ pub enum Flag {
     Locked,
     Favorite,
     MarkedUnread,
-    Hidden,
 }
 
 impl Flag {
@@ -136,7 +135,6 @@ impl Flag {
             Flag::Locked => "locked",
             Flag::Favorite => "favorite",
             Flag::MarkedUnread => "marked_unread",
-            Flag::Hidden => "hidden",
         }
     }
 }
