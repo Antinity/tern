@@ -1,1 +1,500 @@
-pub async fn run(_: std::sync::Arc<super::Paths>, _: std::sync::Arc<crate::store::Store>, _: super::Policy, _: super::Events, _: tokio::sync::mpsc::UnboundedSender<super::Command>, _: super::Commands) -> anyhow::Result<()> {Ok(())}
+//! The worker that speaks to WhatsApp through `whatsapp-rust`.
+//!
+//! One loop owns the connection and takes commands and library events in order. The store is
+//! written before anything else happens, so slow network work can run beside the loop: whatever
+//! it finds is written to the store too, and an event tells the interface to look again.
+
+mod actions;
+mod history;
+mod incoming;
+mod media;
+mod notice;
+mod preview;
+mod send;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use anyhow::{Result, anyhow};
+use parking_lot::{Mutex, RwLock};
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use whatsapp_rust::pair_code::PairCodeOptions;
+use whatsapp_rust::prelude::*;
+use whatsapp_rust::PresencePolicy;
+use whatsapp_rust::wacore_binary::JidExt;
+use whatsapp_rust::wacore::store::DevicePropsOverride;
+
+use super::{Command, Commands, Event as Out, Events, Paths, Policy};
+// Named, because the library's prelude has a `Connection` too.
+use crate::model::Connection;
+use crate::model::*;
+use crate::store::Store;
+
+/// Shown for a message whose keys have not arrived; a later copy with the same id replaces it.
+const WAITING: &str = "Waiting for this message. Open WhatsApp on your phone.";
+/// Set in the store when the session file could not be deleted while it was still open.
+const DEAD_SESSION: &str = "session_dead";
+
+type LibraryEvent = (u64, Arc<Event>, Arc<Client>);
+
+#[derive(Default)]
+struct State {
+    qr: Option<String>,
+    code: Option<String>,
+    /// Ringing calls: who rang and who created the call, as the server names them.
+    calls: HashMap<String, Ring>,
+    /// Chats waiting for older messages from the phone, with the request's serial.
+    older: HashMap<String, u64>,
+    serial: u64,
+    downloading: HashSet<(String, String)>,
+    /// Read receipts that could not be sent while offline: chat, message, sender.
+    reads: Vec<(String, String, String)>,
+    /// A problem that retrying will not solve; keeps its text on screen.
+    fatal: bool,
+}
+
+struct Ring {
+    from: Jid,
+    creator: Jid,
+    entry: CallEntry,
+}
+
+struct Live {
+    paths: Arc<Paths>,
+    store: Arc<Store>,
+    events: Events,
+    commands: UnboundedSender<Command>,
+    policy: RwLock<Policy>,
+    client: RwLock<Option<Arc<Client>>>,
+    online: AtomicBool,
+    me: RwLock<Me>,
+    state: Mutex<State>,
+    /// Files are prepared one at a time, in the order they were attached.
+    prepare: tokio::sync::Mutex<()>,
+    /// One lock per chat keeps its messages in order on the wire.
+    outbox: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    avatars: AtomicBool,
+    history: UnboundedSender<Arc<Event>>,
+}
+
+/// Logs a library error at debug level and replaces it with a sentence for people.
+trait Say<T> {
+    fn say(self, text: &str) -> Result<T>;
+}
+
+impl<T, E: std::fmt::Display> Say<T> for std::result::Result<T, E> {
+    fn say(self, text: &str) -> Result<T> {
+        self.map_err(|error| {
+            log::debug!("{text} ({error})");
+            anyhow!("{text}")
+        })
+    }
+}
+
+/// What the loop must do with the connection after a library event.
+enum After {
+    Nothing,
+    /// Stop and wait for the person to ask again.
+    Stop,
+    /// The phone removed this device: stop and delete the session.
+    Forget,
+}
+
+pub async fn run(
+    paths: Arc<Paths>,
+    store: Arc<Store>,
+    policy: Policy,
+    events: Events,
+    commands_tx: UnboundedSender<Command>,
+    mut rx: Commands,
+) -> Result<()> {
+    for dir in [paths.media(), paths.avatars()] {
+        std::fs::create_dir_all(&dir)
+            .say("Tern cannot create its data folder. Check that the disk is not full and that you may write to it.")?;
+    }
+    let me = Me {
+        jid: store.get("me").unwrap_or_default(),
+        lid: store.get("me_lid").unwrap_or_default(),
+        name: store.get("me_name").unwrap_or_default(),
+    };
+    let (history, history_rx) = unbounded_channel();
+    let app = Arc::new(Live {
+        paths,
+        store,
+        events,
+        commands: commands_tx,
+        policy: RwLock::new(policy),
+        client: RwLock::new(None),
+        online: AtomicBool::new(false),
+        me: RwLock::new(me.clone()),
+        state: Mutex::default(),
+        prepare: Default::default(),
+        outbox: Mutex::default(),
+        avatars: AtomicBool::new(false),
+        history,
+    });
+    if !me.jid.is_empty() {
+        app.emit(Out::Me(me));
+    }
+    tokio::spawn(history::importer(app.clone(), history_rx));
+
+    let (lib_tx, mut lib_rx) = unbounded_channel::<LibraryEvent>();
+    // Events of a connection that has been replaced are told apart by its number.
+    let mut generation = 1;
+    let mut bot = app.start(generation, &lib_tx).await;
+    let mut tick = tokio::time::interval(Duration::from_secs(5));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut ticks = 0u32;
+    let mut unreachable = 0u32;
+    loop {
+        tokio::select! {
+            command = rx.recv() => match command {
+                None | Some(Command::Shutdown) => break,
+                Some(Command::Reconnect) => {
+                    app.stop(bot.take()).await;
+                    generation += 1;
+                    bot = app.start(generation, &lib_tx).await;
+                }
+                Some(Command::Logout) => {
+                    let client = app.client.read().clone();
+                    if let Some(client) = client {
+                        let _ = tokio::time::timeout(Duration::from_secs(8), client.logout()).await;
+                    }
+                    app.stop(bot.take()).await;
+                    app.forget_everything().await;
+                    generation += 1;
+                    bot = app.start(generation, &lib_tx).await;
+                }
+                Some(Command::PairWithPhone(phone)) => {
+                    if bot.is_none() {
+                        generation += 1;
+                        bot = app.start(generation, &lib_tx).await;
+                    }
+                    let app = app.clone();
+                    tokio::spawn(async move {
+                        if let Err(error) = app.pair(&phone).await {
+                            app.emit(Out::Error(error.to_string()));
+                        }
+                    });
+                }
+                Some(command) => app.launch(command).await,
+            },
+            Some((from, event, client)) = lib_rx.recv() => if from == generation {
+                match app.on_event(event, client) {
+                    After::Nothing => {}
+                    After::Stop => app.stop(bot.take()).await,
+                    After::Forget => {
+                        app.stop(bot.take()).await;
+                        app.clear_session().await;
+                    }
+                }
+            },
+            _ = tick.tick() => {
+                ticks += 1;
+                app.housekeeping(ticks.is_multiple_of(12));
+                let waiting = bot.is_some() && app.has_session() && !app.is_online() && !app.state.lock().fatal;
+                unreachable = if waiting { unreachable + 1 } else { 0 };
+                if unreachable == 4 {
+                    app.emit(Out::Connection(Connection::Offline("WhatsApp cannot be reached. Trying again…".into())));
+                }
+            }
+        }
+    }
+    app.stop(bot.take()).await;
+    Ok(())
+}
+
+impl Live {
+    // ---- connection -----------------------------------------------------------------------
+
+    fn has_session(&self) -> bool {
+        !self.me.read().jid.is_empty() && self.paths.session().exists()
+    }
+
+    async fn start(self: &Arc<Self>, generation: u64, events: &UnboundedSender<LibraryEvent>) -> Option<BotHandle> {
+        if self.store.get(DEAD_SESSION).is_some_and(|v| v == "1") {
+            self.clear_session().await;
+        }
+        {
+            let mut state = self.state.lock();
+            let reads = std::mem::take(&mut state.reads);
+            *state = State { reads, ..Default::default() };
+        }
+        self.emit(Out::Connection(if self.has_session() {
+            Connection::Connecting
+        } else {
+            Connection::Pairing { qr: None, code: None }
+        }));
+        match self.build(generation, events.clone()).await {
+            Ok(bot) => {
+                *self.client.write() = Some(bot.client());
+                Some(bot.spawn())
+            }
+            Err(error) => {
+                log::error!("the session could not be opened: {error:#}");
+                self.emit(Out::Connection(Connection::Offline(
+                    "The session on this computer could not be opened. Reconnect to try again, or log out to start over.".into(),
+                )));
+                None
+            }
+        }
+    }
+
+    async fn build(&self, generation: u64, events: UnboundedSender<LibraryEvent>) -> Result<Bot> {
+        let session = self.paths.session();
+        let store = SqliteStore::open(session.to_string_lossy().as_ref()).await?;
+        let props = DevicePropsOverride::new()
+            .with_os("Tern (Windows)")
+            .with_platform_type(wa::device_props::PlatformType::DESKTOP);
+        Ok(Bot::builder()
+            .with_backend(store)
+            .with_device_props(props)
+            .with_presence_policy(PresencePolicy::Manual)
+            .on_event(move |event: Arc<Event>, client: Arc<Client>| {
+                let _ = events.send((generation, event, client));
+                std::future::ready(())
+            })
+            .build()
+            .await?)
+    }
+
+    async fn stop(&self, bot: Option<BotHandle>) {
+        self.online.store(false, Ordering::Relaxed);
+        *self.client.write() = None;
+        if let Some(bot) = bot
+            && tokio::time::timeout(Duration::from_secs(2), bot.shutdown()).await.is_err()
+        {
+            log::warn!("the connection did not close in time");
+        }
+    }
+
+    /// Deletes the session files. Windows refuses while a task still holds the database open, so
+    /// this waits a little and otherwise leaves a mark for the next start.
+    async fn clear_session(&self) {
+        let session = self.paths.session();
+        let mut left = true;
+        for _ in 0..20 {
+            left = false;
+            for suffix in ["", "-wal", "-shm", "-journal"] {
+                let mut path = session.clone().into_os_string();
+                path.push(suffix);
+                let path = std::path::PathBuf::from(path);
+                left |= path.exists() && std::fs::remove_file(&path).is_err();
+            }
+            if !left {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if left {
+            log::warn!("the old session is still open; it is deleted at the next start");
+        }
+        self.keep(self.store.set(DEAD_SESSION, if left { "1" } else { "0" }));
+    }
+
+    async fn forget_everything(&self) {
+        self.keep(self.store.wipe());
+        *self.me.write() = Me::default();
+        for dir in [self.paths.media(), self.paths.avatars()] {
+            if let Err(error) = std::fs::remove_dir_all(&dir) {
+                log::warn!("a data folder could not be emptied: {error}");
+            }
+            let _ = std::fs::create_dir_all(&dir);
+        }
+        self.clear_session().await;
+        self.emit(Out::Me(Me::default()));
+        self.emit(Out::Chats);
+    }
+
+    async fn pair(&self, phone: &str) -> Result<()> {
+        let digits: String = phone.chars().filter(char::is_ascii_digit).collect();
+        let digits = digits.trim_start_matches('0').to_owned();
+        if !(7..=15).contains(&digits.len()) {
+            return Err(anyhow!("That does not look like a phone number. Include the country code, for example +31 6 1234 5678."));
+        }
+        let client = self.client.read().clone().ok_or_else(|| anyhow!("There is no connection to WhatsApp. Reconnect and try again."))?;
+        client
+            .wait_for_socket_ready(Duration::from_secs(20))
+            .await
+            .say("WhatsApp cannot be reached. Check your internet connection and try again.")?;
+        let options = PairCodeOptions { phone_number: digits, ..Default::default() };
+        let code = client
+            .pair_with_code(options)
+            .await
+            .say("WhatsApp did not give a code for this number. Check the number, wait a minute and try again.")?;
+        self.show_pairing(|s| s.code = Some(code));
+        Ok(())
+    }
+
+    fn show_pairing(&self, change: impl FnOnce(&mut State)) {
+        let mut state = self.state.lock();
+        change(&mut state);
+        self.emit(Out::Connection(Connection::Pairing { qr: state.qr.clone(), code: state.code.clone() }));
+    }
+
+    /// Runs once per connection, after the server has accepted this device.
+    async fn on_connected(self: Arc<Self>, client: Arc<Client>) {
+        self.remember_me(client.pn(), client.lid(), &client.push_name());
+        self.online.store(true, Ordering::Relaxed);
+        self.state.lock().fatal = false;
+        self.emit(Out::Connection(Connection::Online));
+        self.show_presence(&client).await;
+
+        let reads = std::mem::take(&mut self.state.lock().reads);
+        self.send_reads(&client, reads).await;
+        self.deliver_waiting();
+        match client.groups().list_participating().await {
+            Ok(groups) => {
+                for group in groups {
+                    let jid = group.id.to_string();
+                    if let Some(subject) = group.subject.filter(|s| !s.is_empty())
+                        && self.store.chat(&self.me(), &jid).ok().flatten().is_some_and(|c| c.name != subject)
+                    {
+                        self.keep(self.store.set_chat_name(&jid, &subject));
+                    }
+                }
+                self.emit(Out::Chats);
+            }
+            Err(error) => log::debug!("groups could not be listed: {error}"),
+        }
+        self.load_blocked(&client).await;
+        self.fetch_avatars().await;
+    }
+
+    async fn show_presence(&self, client: &Client) {
+        let result = if self.policy.read().appear_online {
+            client.presence().set_available().await
+        } else {
+            client.presence().set_unavailable().await
+        };
+        if let Err(error) = result {
+            log::debug!("presence was not sent: {error}");
+        }
+    }
+
+    fn remember_me(&self, pn: Option<Jid>, lid: Option<Jid>, name: &str) {
+        let Some(pn) = pn else { return };
+        let jid = bare(&pn.to_string());
+        let old = self.me.read().clone();
+        if !old.jid.is_empty() && old.jid != jid {
+            // Another account's messages must never mix with this one's.
+            log::info!("a different account was linked; clearing the previous archive");
+            self.keep(self.store.wipe());
+            self.emit(Out::Chats);
+        }
+        let lid = lid.map(|l| bare(&l.to_string())).unwrap_or(old.lid);
+        let name = if name.is_empty() { old.name } else { name.to_owned() };
+        let me = Me { jid, lid, name };
+        *self.me.write() = me.clone();
+        for (key, value) in [("me", &me.jid), ("me_lid", &me.lid), ("me_name", &me.name)] {
+            self.keep(self.store.set(key, value));
+        }
+        if !me.lid.is_empty() {
+            self.keep(self.store.learn_alias(&me.lid, &me.jid));
+        }
+        self.emit(Out::Me(me));
+    }
+
+    // ---- helpers --------------------------------------------------------------------------
+
+    fn emit(&self, event: Out) {
+        self.events.emit(event);
+    }
+
+    /// New content in a chat also moves it in the list.
+    fn changed(&self, chat: &str) {
+        self.emit(Out::Messages(chat.to_owned()));
+        self.emit(Out::Chats);
+    }
+
+    /// Store errors mean a full or failing disk; nothing better can be done than say so.
+    fn keep<T>(&self, result: Result<T>) -> Option<T> {
+        result.inspect_err(|error| log::error!("the archive could not be written: {error:#}")).ok()
+    }
+
+    fn is_online(&self) -> bool {
+        self.online.load(Ordering::Relaxed)
+    }
+
+    fn client(&self) -> Result<Arc<Client>> {
+        self.client
+            .read()
+            .clone()
+            .filter(|_| self.is_online())
+            .ok_or_else(|| anyhow!("You are offline. Try again when Tern has reconnected."))
+    }
+
+    fn me(&self) -> String {
+        self.me.read().jid.clone()
+    }
+
+    fn canonical(&self, jid: &Jid) -> String {
+        self.store.canonical(&jid.to_string())
+    }
+
+    /// Files the pair when the two forms are one hidden id and one phone number.
+    fn learn(&self, a: &Jid, b: Option<&Jid>) {
+        let Some(b) = b else { return };
+        let (lid, pn) = if a.is_lid() && b.is_pn() {
+            (a, b)
+        } else if a.is_pn() && b.is_lid() {
+            (b, a)
+        } else {
+            return;
+        };
+        if self.keep(self.store.learn_alias(&bare(&lid.to_string()), &bare(&pn.to_string()))) == Some(true) {
+            self.emit(Out::Chats);
+        }
+    }
+
+    fn name(&self, jid: &str) -> String {
+        if jid == self.me() { "You".into() } else { self.store.name_of(jid) }
+    }
+
+    /// Starts a command here and moves it to its own task at the first wait. What it writes to
+    /// the store before that, and its place in the queues, therefore follow the order of the
+    /// commands.
+    async fn launch(self: &Arc<Self>, command: Command) {
+        let app = self.clone();
+        let mut work: std::pin::Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(async move {
+            if let Err(error) = app.act(command).await {
+                app.emit(Out::Error(error.to_string()));
+            }
+        });
+        if futures::poll!(work.as_mut()).is_pending() {
+            tokio::spawn(work);
+        }
+    }
+
+    fn housekeeping(&self, each_minute: bool) {
+        if !self.me.read().jid.is_empty() {
+            for due in self.keep(self.store.scheduled()).unwrap_or_default().into_iter().filter(|s| s.at <= now()) {
+                if self.keep(self.store.take_scheduled(due.id)) == Some(true) {
+                    let preview = self.policy.read().link_previews;
+                    let _ = self.commands.send(Command::Send {
+                        chat: due.chat,
+                        text: due.text,
+                        quote: None,
+                        mentions: vec![],
+                        preview,
+                    });
+                }
+            }
+        }
+        if each_minute && self.keep(self.store.purge_expired()).unwrap_or(0) > 0 {
+            for chat in self.keep(self.store.chats(&self.me())).unwrap_or_default().into_iter().filter(|c| c.ephemeral > 0) {
+                self.emit(Out::Messages(chat.jid));
+            }
+            self.emit(Out::Chats);
+        }
+    }
+}
+
+/// Reads a JID; the interface only hands back what the store gave it, so failure is unusual.
+fn parse_jid(jid: &str) -> Result<Jid> {
+    jid.parse::<Jid>().ok().filter(|j| !j.user.is_empty()).ok_or_else(|| anyhow!("This chat has an address WhatsApp does not know."))
+}
