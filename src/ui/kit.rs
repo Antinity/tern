@@ -60,6 +60,58 @@ pub fn heading(text: impl Into<SharedString>, cx: &App) -> Div {
     div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(cx.look().t.text2).child(text.into())
 }
 
+/// The colour emoji font built into Tern; see [`emoji_ranges`].
+pub const EMOJI: &str = "Twemoji Mozilla";
+
+/// Where the emoji of `text` are. Windows 10's own emoji font stopped in 2020 and shows an empty box
+/// for everything newer, so these ranges are drawn with [`EMOJI`].
+pub fn emoji_ranges(text: &str) -> Vec<Range<usize>> {
+    use unicode_segmentation::UnicodeSegmentation;
+    if text.is_ascii() {
+        return vec![];
+    }
+    let mut out: Vec<Range<usize>> = vec![];
+    for (at, g) in text.grapheme_indices(true) {
+        if g.is_ascii() || emojis::get(g).is_none() {
+            continue;
+        }
+        match out.last_mut() {
+            Some(last) if last.end == at => last.end = at + g.len(),
+            _ => out.push(at..at + g.len()),
+        }
+    }
+    out
+}
+
+/// Text that may contain emoji: names, previews, anything people wrote.
+pub fn words(text: impl Into<SharedString>) -> gpui::StyledText {
+    styled(text.into(), vec![])
+}
+
+/// Text with styled ranges and its emoji in the right font. Ranges are in order and do not overlap.
+pub fn styled(text: SharedString, styles: Vec<(Range<usize>, gpui::HighlightStyle)>) -> gpui::StyledText {
+    let emoji = emoji_ranges(&text);
+    if emoji.is_empty() {
+        return gpui::StyledText::new(text).with_highlights(styles);
+    }
+    // A font override only takes effect on whole runs, so the styles are cut where emoji begin and end.
+    let mut cuts: Vec<usize> = styles.iter().map(|(r, _)| r).chain(&emoji).flat_map(|r| [r.start, r.end]).collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    let pieces: Vec<_> = cuts
+        .windows(2)
+        .filter_map(|w| {
+            let r = w[0]..w[1];
+            let style = styles.iter().find(|(s, _)| s.start <= r.start && r.end <= s.end).map(|(_, st)| *st);
+            let is_emoji = emoji.iter().any(|e| e.start <= r.start && r.end <= e.end);
+            (style.is_some() || is_emoji).then(|| (r, style.unwrap_or_default()))
+        })
+        .collect();
+    gpui::StyledText::new(text)
+        .with_highlights(pieces)
+        .with_font_family_overrides(emoji.into_iter().map(|r| (r, SharedString::new_static(EMOJI))))
+}
+
 /// In discreet mode private text is replaced by dots of about the same length.
 pub fn private(text: &str, cx: &App) -> String {
     if cx.settings().discreet { mask(text) } else { text.to_owned() }
@@ -77,7 +129,7 @@ pub fn marked(text: &str, query: &str, cx: &App) -> gpui::StyledText {
         ..Default::default()
     };
     let ranges: Vec<_> = find_all(text, query).into_iter().map(|r| (r, style)).collect();
-    gpui::StyledText::new(text.to_owned()).with_highlights(ranges)
+    styled(text.to_owned().into(), ranges)
 }
 
 /// Case-insensitive matches as byte ranges of `text`.
@@ -1129,6 +1181,13 @@ mod tests {
         assert_eq!(find_all("aaa", "aa"), vec![0..2]);
         assert!(find_all("abc", "  ").is_empty());
         assert!(find_all("ab", "abc").is_empty());
+    }
+
+    #[test]
+    fn emoji_are_found_whole() {
+        assert_eq!(emoji_ranges("hi 👋🏽 there ❤️❤️"), vec![3..11, 18..30]);
+        assert!(emoji_ranges("1 # © plain ünï").iter().all(|r| r.start == 4));
+        assert_eq!(emoji_ranges("👨‍👩‍👧").len(), 1);
     }
 
     #[test]

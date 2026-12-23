@@ -121,6 +121,15 @@ pub fn init(cx: &mut App) {
     bind(cx);
 }
 
+/// Inter, with an emoji font of our own behind it: the one in Windows 10 stopped in 2020, and shows
+/// an empty box for every emoji phones have gained since.
+pub fn font() -> gpui::Font {
+    gpui::Font {
+        fallbacks: Some(gpui::FontFallbacks::from_fonts(vec!["Twemoji Mozilla".into(), "Segoe UI".into()])),
+        ..gpui::font("Inter")
+    }
+}
+
 pub fn is_dark(a: WindowAppearance) -> bool {
     matches!(a, WindowAppearance::Dark | WindowAppearance::VibrantDark)
 }

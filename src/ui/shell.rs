@@ -631,7 +631,7 @@ impl Render for Shell {
             .relative()
             .bg(t.window)
             .text_color(t.text)
-            .font_family("Inter")
+            .font(super::font())
             .text_size(px(13.))
             .line_height(px(18.));
 
