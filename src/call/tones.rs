@@ -469,9 +469,18 @@ pub fn ringback() -> Vec<f32> {
 }
 
 pub fn over() -> Vec<f32> {
+    two_strokes([74., 67.], 0.13, 0.16)
+}
+
+/// A message: two light strokes, the second a fourth above the first.
+pub fn message() -> Vec<f32> {
+    two_strokes([79., 84.], 0.09, 0.13)
+}
+
+fn two_strokes([first, second]: [f32; 2], apart: f32, loud: f32) -> Vec<f32> {
     let mut out = vec![0.; samples(0.9)];
-    strike(&mut out, 0., 74., 0.16);
-    strike(&mut out, 0.13, 67., 0.16);
+    strike(&mut out, 0., first, loud);
+    strike(&mut out, apart, second, loud);
     // The last stroke must not end in a step.
     fade(&mut out, 0., 0.2);
     out

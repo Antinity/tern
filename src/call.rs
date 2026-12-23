@@ -12,8 +12,9 @@ pub mod video;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 
 use crate::settings::Ringtone;
 
@@ -143,4 +144,13 @@ pub fn ringback() -> Sound {
 /// A short falling tone: the call is over. Plays to its end by itself.
 pub fn over() {
     tones::play(tones::over, false, || 1.).detach();
+}
+/// A short rising one: a message has come. Many at once sound like one.
+pub fn message() {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut last = LAST.lock();
+    if last.is_none_or(|at| at.elapsed() > Duration::from_secs(2)) {
+        *last = Some(Instant::now());
+        tones::play(tones::message, false, || 1.).detach();
+    }
 }

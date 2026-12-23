@@ -92,6 +92,7 @@ pub const INDEX: &[Entry] = &[
     e(Notifications, 0, "Notifications", "alerts banner sound"),
     e(Notifications, 0, "Groups", "alerts"),
     e(Notifications, 0, "Reactions", "alerts emoji"),
+    e(Notifications, 0, "Sound", "tone ping noise message silent"),
     e(Notifications, 0, "Show message text", "preview content"),
     e(Notifications, 0, "See what one looks like", "send a test try notification"),
     e(Notifications, 1, "Focus hours", "quiet do not disturb night sleep from to"),

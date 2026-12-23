@@ -398,6 +398,7 @@ impl SettingsPane {
             .when(s.notify, |c| {
                 c.row(toggle("notify-groups", "Groups", "Mentions of you come through even when this is off", s.notify_groups, |s, on| s.notify_groups = on, cx))
                     .row(toggle("notify-reactions", "Reactions", "When someone reacts to a message of yours", s.notify_reactions, |s, on| s.notify_reactions = on, cx))
+                    .row(toggle("notify-sound", "Sound", "A short tone with each notification", s.notify_sound, |s, on| s.notify_sound = on, cx))
                     .row(toggle("notify-preview", "Show message text", "Off shows only that there is a message", s.notify_preview, |s, on| s.notify_preview = on, cx))
                     .row(setting("See what one looks like", "", button("test", "Send a test").icon("bell").on_click(|_, window, cx| send_test(window, cx)), cx))
             });
@@ -624,6 +625,7 @@ fn send_test(window: &mut Window, cx: &mut App) {
         body: if preview { "This is what a message looks like".into() } else { "New message".into() },
         actions: vec![],
     });
+    crate::notify::sound(cx);
     let said = if quiet { "Test sent. These are focus hours, so a real message would stay quiet." } else { "Test sent. Nothing to see? Look at Windows Settings, Notifications." };
     nav::toast(Toast::new(said).icon("bell"), window, cx);
 }

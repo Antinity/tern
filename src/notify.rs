@@ -159,6 +159,14 @@ fn show(tag: String, title: String, body: String, answer: bool, cx: &App) {
         vec![]
     };
     cx.show_system_notification(SystemNotification { tag: tag.into(), title: title.into(), body: body.into(), actions });
+    sound(cx);
+}
+
+/// GPUI asks Windows for notifications without a sound, so it is Tern's own. Nobody in a call wants to hear it.
+pub fn sound(cx: &App) {
+    if cx.settings().notify_sound && cx.hub().read(cx).call.is_none() {
+        crate::call::message()
+    }
 }
 
 #[cfg(test)]

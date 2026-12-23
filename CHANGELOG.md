@@ -32,7 +32,8 @@ The first version that is published.
   solid, frosted glass or liquid glass, for which the bubbles and photos behind shine through.
 - Six icons for the app, or any picture you have.
 - Every keyboard shortcut can be changed.
-- More ringtones, or a sound file of your own.
+- Six ringtones, or a sound file of your own, with a volume of its own.
+- A short sound with notifications, which can be turned off.
 - Who made Tern, its source and a place to report problems, under **Settings > About**.
 - A card that shows who reacted with what, when the pointer rests on the reactions of a message.
 - A card behind your own picture, with your status, ghost mode, discreet mode and your other accounts.
