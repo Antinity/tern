@@ -87,17 +87,15 @@ fn cancel<V: EventEmitter<DismissEvent>>(cx: &Context<V>) -> Button {
     button("cancel", "Cancel").on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
 }
 
-/// A multi-line field in the same frame as [`field`].
+/// A multi-line field in the same frame as [`field`]. The editor's own padding is as wide as the field's.
 pub(super) fn area(state: &Entity<TextareaState>, height: f32, label: &'static str, cx: &App) -> gpui::Div {
     div()
         .w_full()
         .h(px(height))
-        .px(px(6.))
-        .py(px(4.))
-        .rounded(px(9.))
+        .rounded(px(8.))
         .bg(cx.look().t.field)
         .text_size(px(13.))
-        .child(Textarea::new(state).appearance(false).bordered(false).h(px(height - 8.)).aria_label(label))
+        .child(Textarea::new(state).appearance(false).bordered(false).text_size(px(13.)).line_height(px(18.)).h(px(height)).aria_label(label))
 }
 
 /// Why something cannot go ahead, right where it was typed.
@@ -109,7 +107,7 @@ fn problem(text: impl Into<gpui::SharedString>, cx: &App) -> AnyElement {
         .text_size(px(12.))
         .line_height(px(17.))
         .text_color(t.danger)
-        .child(div().pt(px(1.)).child(icon("warning-circle", 15., t.danger)))
+        .child(row().h(px(17.)).child(icon("warning-circle", 15., t.danger)))
         .child(grow().child(text.into()))
         .into_any_element()
 }

@@ -577,3 +577,117 @@ async fn history_from_the_phone_fills_the_archive() {
     assert!(import(0, 0).await.unwrap().is_err());
     assert!(f.app.store.chats(ME).unwrap().is_empty());
 }
+
+// ---- calls --------------------------------------------------------------------------------
+
+fn offer(id: &str, from: &str, offline: bool) -> whatsapp_rust::types::call::IncomingCall {
+    let from: Jid = from.parse().unwrap();
+    let action = whatsapp_rust::types::call::CallAction::Offer {
+        call_id: id.into(),
+        call_creator: from.clone(),
+        caller_pn: None,
+        caller_country_code: None,
+        device_class: None,
+        joinable: false,
+        is_video: true,
+        audio: vec![],
+        group_jid: None,
+    };
+    stanza(from, offline, action)
+}
+
+fn stanza(from: Jid, offline: bool, action: whatsapp_rust::types::call::CallAction) -> whatsapp_rust::types::call::IncomingCall {
+    whatsapp_rust::types::call::IncomingCall::builder()
+        .from(from)
+        .stanza_id("S".into())
+        .timestamp(whatsapp_rust::wacore::time::from_secs(now()).unwrap())
+        .offline(offline)
+        .notify("Maya".into())
+        .action(action)
+        .build()
+}
+
+fn hung_up(id: &str, from: &str, reason: Option<&str>) -> whatsapp_rust::types::call::IncomingCall {
+    let from: Jid = from.parse().unwrap();
+    let action = whatsapp_rust::types::call::CallAction::Terminate {
+        call_id: id.into(),
+        call_creator: from.clone(),
+        reason: reason.map(Into::into),
+        duration: None,
+        audio_duration: None,
+    };
+    stanza(from, false, action)
+}
+
+impl Fixture {
+    fn missed(&self, id: &str) -> bool {
+        self.app.store.calls().unwrap().into_iter().find(|c| c.id == id).unwrap().missed
+    }
+}
+
+#[tokio::test]
+async fn a_call_rings_until_the_caller_gives_up() {
+    let f = fixture("ring").await;
+    f.app.on_call(&offer("C1", MAYA, false));
+    let events = f.drain();
+    let Some(Out::Call(call)) = events.iter().find(|e| matches!(e, Out::Call(_))) else { panic!("{events:?}") };
+    assert_eq!((call.id.as_str(), call.chat.as_str(), call.name.as_str(), call.video), ("C1", MAYA, "Maya", true));
+    assert_eq!(call.phase, CallPhase::Ringing);
+    // The same offer again is no second call.
+    f.app.on_call(&offer("C1", MAYA, false));
+    assert!(f.drain().is_empty());
+
+    f.app.on_call(&hung_up("C1", MAYA, None));
+    let events = f.drain();
+    assert!(matches!(&events[..], [Out::Call(c)] if c.phase == CallPhase::Ended("Missed call".into())), "{events:?}");
+    assert!(f.missed("C1"));
+    tokio::time::sleep(Duration::from_millis(2700)).await;
+    assert_eq!(f.drain(), [Out::CallGone("C1".into())]);
+}
+
+#[tokio::test]
+async fn a_call_taken_on_the_phone_is_not_missed() {
+    let f = fixture("elsewhere").await;
+    f.app.on_call(&offer("C1", MAYA, false));
+    f.app.on_call(&hung_up("C1", MAYA, Some("accepted_elsewhere")));
+    assert!(f.drain().iter().any(|e| matches!(e, Out::Call(c) if c.phase == CallPhase::Ended("Answered on another device".into()))));
+    assert!(!f.missed("C1"));
+}
+
+#[tokio::test]
+async fn a_second_call_is_left_to_the_phone() {
+    let f = fixture("second").await;
+    f.app.on_call(&offer("C1", MAYA, false));
+    f.drain();
+    f.app.on_call(&offer("C2", "15550000003@s.whatsapp.net", false));
+    let events = f.drain();
+    assert!(matches!(&events[..], [Out::Notice(text)] if text.contains("on your phone")), "{events:?}");
+    assert!(f.missed("C2"));
+    f.app.on_call(&hung_up("C2", "15550000003@s.whatsapp.net", Some("accepted_elsewhere")));
+    assert!(!f.missed("C2") && f.drain().is_empty(), "the first call goes on");
+}
+
+#[tokio::test]
+async fn old_calls_are_filed_and_do_not_ring() {
+    let f = fixture("stale").await;
+    f.app.on_call(&offer("C1", MAYA, true));
+    assert!(f.missed("C1") && !f.drain().iter().any(|e| matches!(e, Out::Call(_))));
+}
+
+#[tokio::test]
+async fn declining_works_at_once_and_calling_needs_a_connection() {
+    let f = fixture("decline").await;
+    f.app.on_call(&offer("C1", MAYA, false));
+    f.drain();
+    let offline = f.app.act(Command::RejectCall("C1".into())).await;
+    assert!(offline.unwrap_err().to_string().contains("offline"));
+    assert_eq!(f.drain(), [Out::CallGone("C1".into())]);
+    assert!(!f.missed("C1"));
+
+    let error = f.app.act(Command::Call { chat: MAYA.into(), video: false }).await.unwrap_err();
+    assert!(error.to_string().contains("offline"));
+    assert!(f.app.state.lock().call.is_none() && f.app.store.calls().unwrap().len() == 1);
+    // Buttons of a call that is gone do nothing.
+    f.app.act(Command::MuteCall { id: "C1".into(), on: true }).await.unwrap();
+    f.app.act(Command::CameraCall { id: "C1".into(), on: true }).await.unwrap();
+}

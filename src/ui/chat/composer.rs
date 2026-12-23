@@ -111,7 +111,7 @@ fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-b", Bold, here),
         KeyBinding::new("ctrl-i", Italic, here),
         KeyBinding::new("ctrl-shift-x", Strike, here),
-        KeyBinding::new("ctrl-e", Code, here),
+        KeyBinding::new("ctrl-shift-c", Code, here),
     ]);
 }
 
@@ -731,7 +731,7 @@ impl Composer {
                 .token(move |token, _, _| {
                     let piece = div().h(token.line_height()).whitespace_nowrap().child(token.token().label().clone());
                     if token.token().id().as_ref() == EMOJI_TOKEN {
-                        return piece.font_family(EMOJI).when(token.is_selected(), |el| el.bg(tint.opacity(0.3)));
+                        return div().h(token.line_height()).flex().items_center().px(px(size * 0.04)).child(crate::ui::kit::emoji(token.token().label().clone(), size * crate::emoji::SIDE)).when(token.is_selected(), |el| el.bg(tint.opacity(0.3)));
                     }
                     piece.rounded(px(4.)).px(px(2.)).bg(tint.opacity(if token.is_selected() { 0.3 } else { 0.12 })).text_color(ink)
                 })
@@ -844,7 +844,7 @@ impl Composer {
             ("text-b", "Bold", "Ctrl+B", |this, w, cx| this.mark("*", w, cx)),
             ("text-italic", "Italic", "Ctrl+I", |this, w, cx| this.mark("_", w, cx)),
             ("text-strikethrough", "Strikethrough", "Ctrl+Shift+X", |this, w, cx| this.mark("~", w, cx)),
-            ("code", "Code", "Ctrl+E", |this, w, cx| this.mark("`", w, cx)),
+            ("code", "Code", "Ctrl+Shift+C", |this, w, cx| this.mark("`", w, cx)),
             ("list-bullets", "List", "", |this, w, cx| this.change_text(text::toggle_list, w, cx)),
         ];
         row().gap(px(2.)).children(tools.into_iter().map(|(glyph, label, keys, run)| {

@@ -570,16 +570,16 @@ impl Viewer {
         row()
             .flex_none()
             .h(px(shell::BAR))
-            .pl(px(16.))
+            .pl(px(GUTTER) + shell::lights_width(true, cx))
             .pr(shell::captions_width(cx) + px(EDGE))
             .gap(px(2.))
             .window_control_area(WindowControlArea::Drag)
             .child(
                 grow()
                     .pr(px(12.))
-                    .child(div().text_size(px(13.5)).line_height(px(18.)).font_weight(FontWeight::SEMIBOLD).overflow_hidden().whitespace_nowrap().text_ellipsis().child(title))
+                    .child(div().text_size(px(13.5)).line_height(px(18.)).font_weight(FontWeight::SEMIBOLD).overflow_hidden().whitespace_nowrap().text_ellipsis().child(words(title)))
                     .when(!about.is_empty(), |el| {
-                        el.child(div().text_size(px(12.)).line_height(px(16.)).text_color(t.text2).overflow_hidden().whitespace_nowrap().text_ellipsis().child(about))
+                        el.child(div().text_size(px(12.)).line_height(px(16.)).text_color(t.text2).overflow_hidden().whitespace_nowrap().text_ellipsis().child(words(about)))
                     }),
             )
             .when(picture, |el| {
@@ -739,7 +739,12 @@ impl Viewer {
                     .aria_label(format!("{} {} of {}", m.kind.label(), i + 1, self.items.len()))
                     .aria_selected(on)
                     .child(match picture {
-                        Some(p) => img(p).size(px(40.)).rounded(px(5.)).object_fit(ObjectFit::Cover).into_any_element(),
+                        // Out of the flow, because a tall picture would otherwise stretch its frame.
+                        Some(p) => div()
+                            .relative()
+                            .size_full()
+                            .child(img(p).absolute().top_0().left_0().size_full().rounded(px(5.)).object_fit(ObjectFit::Cover))
+                            .into_any_element(),
                         None => div()
                             .size_full()
                             .rounded(px(5.))

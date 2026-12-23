@@ -5,7 +5,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, uniform_list,
 };
 
-use super::{Editing, Info, Page, at, gap, line};
+use super::{Editing, Info, Page, TILE_GAP, WIDTH, at, gap, line};
 use crate::hub::ActiveHub;
 use crate::model::*;
 use crate::settings::ActiveSettings;
@@ -190,7 +190,7 @@ impl Info {
         col()
             .items_center()
             .pt(px(24.))
-            .px(px(17.))
+            .px(px(GUTTER))
             .child(face)
             .child(div().h(px(12.)))
             .child(heading_row)
@@ -275,7 +275,7 @@ impl Info {
         };
         let (mute, pin, look) = (jid.to_owned(), jid.to_owned(), jid.to_owned());
         row()
-            .px(px(17.))
+            .px(px(GUTTER))
             .pt(px(18.))
             .pb(px(6.))
             .gap(px(8.))
@@ -306,19 +306,19 @@ impl Info {
     fn description(&self, g: &GroupInfo, cx: &mut Context<Self>) -> AnyElement {
         let may_edit = !g.locked || g.i_am_admin;
         if self.editing == Some(Editing::Description) {
-            return div().px(px(17.)).pt(px(12.)).child(self.edit_box(110., "Description", cx)).into_any_element();
+            return div().px(px(GUTTER)).pt(px(12.)).child(self.edit_box(110., "Description", cx)).into_any_element();
         }
         let text = g.description.clone();
         let created = (g.created > 0).then(|| format!("Created {}", fmt::day(g.created, now()).replacen("Today", "today", 1).replacen("Yesterday", "yesterday", 1)));
         col()
-            .px(px(17.))
+            .px(px(GUTTER))
             .pt(px(12.))
             .gap(px(4.))
             .child(row().h(px(26.)).child(grow().child(heading("Description", cx))).when(may_edit, |el| {
                 let old = text.clone();
-                el.child(icon_button("describe", "pencil-simple", "Edit description").size(26., 14.).on_click(cx.listener(move |this, _, window, cx| {
+                el.child(on_gutter(26., 14.).child(icon_button("describe", "pencil-simple", "Edit description").size(26., 14.).on_click(cx.listener(move |this, _, window, cx| {
                     this.edit(Editing::Description, &old, window, cx)
-                })))
+                }))))
             }))
             .child(if text.trim().is_empty() {
                 hint(if may_edit { "Say what this group is for." } else { "This group has no description." }, cx).into_any_element()
@@ -340,9 +340,9 @@ impl Info {
                     .on_click(cx.listener(move |this, _, window, cx| this.go(page.clone(), window, cx))),
             )
             .when(!self.strip.is_empty(), |el| {
-                el.child(row().px(px(17.)).pt(px(4.)).pb(px(6.)).gap(px(4.)).children(self.strip.iter().map(|m| {
+                el.child(row().px(px(GUTTER)).pt(px(4.)).pb(px(6.)).gap(px(TILE_GAP)).children(self.strip.iter().map(|m| {
                     // Fewer than six keep their size instead of growing.
-                    div().flex_none().size(px(47.)).child(self.tile(m, cx))
+                    div().flex_none().size(px((WIDTH - 2. * GUTTER - 5. * TILE_GAP) / 6.)).child(self.tile(m, cx))
                 })))
             })
             .into_any_element()
@@ -351,7 +351,7 @@ impl Info {
     fn settings_rows(&self, jid: &str, group: Option<&GroupInfo>, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.look().t.clone();
         let Some(chat) = self.chat.clone() else {
-            return div().px(px(17.)).py(px(8.)).child(hint("Write a first message to set up this chat.", cx)).into_any_element();
+            return div().px(px(GUTTER)).py(px(8.)).child(hint("Write a first message to set up this chat.", cx)).into_any_element();
         };
         let hub = cx.hub();
         let now = now();
@@ -426,7 +426,7 @@ impl Info {
             _ => "Saved",
         };
         col()
-            .px(px(17.))
+            .px(px(GUTTER))
             .py(px(4.))
             .gap(px(6.))
             .child(row().child(grow().child(heading("Private note", cx))).child(div().text_size(px(11.)).text_color(cx.look().t.text3).child(state)))
@@ -450,11 +450,11 @@ impl Info {
         col()
             .child(
                 row()
-                    .px(px(17.))
+                    .px(px(GUTTER))
                     .h(px(30.))
                     .child(grow().child(heading(fmt::plural(n, "member"), cx)))
                     .when(n > FEW, |el| {
-                        el.child(icon_button("find-member", "magnifying-glass", "Search members").size(28., 16.).on_click(cx.listener(|this, _, window, cx| this.show_members(window, cx))))
+                        el.child(on_gutter(28., 16.).child(icon_button("find-member", "magnifying-glass", "Search members").size(28., 16.).on_click(cx.listener(|this, _, window, cx| this.show_members(window, cx)))))
                     }),
             )
             .when(admin || !g.locked, |el| {
@@ -483,7 +483,7 @@ impl Info {
             })
             .when(admin, |el| {
                 el.child(gap(cx))
-                    .child(div().px(px(17.)).pb(px(2.)).child(heading("Admin settings", cx)))
+                    .child(div().px(px(GUTTER)).pb(px(2.)).child(heading("Admin settings", cx)))
                     .child(toggle("announce", "megaphone", "Only admins can send", g.announce, cx, move |on, cx| change(&j4, GroupChange::Announce(on), cx)))
                     .child(toggle("locked", "pencil-simple", "Only admins can edit info", g.locked, cx, move |on, cx| change(&j5, GroupChange::Locked(on), cx)))
             })
@@ -511,8 +511,8 @@ impl Info {
             .id(("member", i))
             .h(px(46.))
             .mx(px(8.))
-            .px(px(9.))
-            .gap(px(11.))
+            .px(px(7.))
+            .gap(px(12.))
             .rounded(px(10.))
             .border_1()
             .border_color(gpui::transparent_black())
@@ -558,7 +558,7 @@ impl Info {
         col()
             .flex_1()
             .min_h_0()
-            .child(div().px(px(17.)).py(px(12.)).child(field(&self.find, Some("magnifying-glass"), cx)))
+            .child(div().px(px(GUTTER)).pb(px(GAP)).child(field(&self.find, Some("magnifying-glass"), cx)))
             .child(if list.is_empty() {
                 div().flex_1().child(empty("users", "Nobody found", "No member has this name or number.", cx)).into_any_element()
             } else {
@@ -639,6 +639,11 @@ impl Info {
             }))
             .into_any_element()
     }
+}
+
+/// Holds a small icon button at the end of a line, so that its glyph and not the button is on the gutter.
+fn on_gutter(button: f32, glyph: f32) -> gpui::Div {
+    div().flex_none().mr(px((glyph - button) / 2.))
 }
 
 /// A row with a switch; the whole row flips it.

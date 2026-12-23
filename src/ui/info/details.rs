@@ -59,7 +59,7 @@ impl Info {
         let fill = if m.from_me { t.own } else { t.field };
         let ink = if m.from_me { t.own_text } else { t.text };
         let quoted = col()
-            .mx(px(17.))
+            .mx(px(GUTTER))
             .mt(px(16.))
             .p(px(12.))
             .gap(px(6.))
@@ -78,7 +78,7 @@ impl Info {
         let fact = |label: &'static str, value: String, cx: &App| {
             row()
                 .items_start()
-                .px(px(17.))
+                .px(px(GUTTER))
                 .py(px(5.))
                 .gap(px(12.))
                 .text_size(px(13.))
@@ -132,13 +132,13 @@ impl Info {
             };
             col()
                 .child(gap(cx))
-                .child(row().px(px(17.)).pb(px(4.)).gap(px(7.)).child(icon(glyph, 15., if glyph == "checks" { t.read } else { t.text3 })).child(heading(title, cx)))
-                .when(faces.is_empty(), |el| el.child(div().px(px(17.)).py(px(4.)).child(hint("Nobody yet", cx))))
+                .child(row().px(px(GUTTER)).pb(px(4.)).gap(px(7.)).child(icon(glyph, 15., if glyph == "checks" { t.read } else { t.text3 })).child(heading(title, cx)))
+                .when(faces.is_empty(), |el| el.child(div().px(px(GUTTER)).py(px(4.)).child(hint("Nobody yet", cx))))
                 .children(faces.into_iter().map(|(jid, name, picture, ts)| {
                     row()
                         .h(px(44.))
-                        .px(px(17.))
-                        .gap(px(11.))
+                        .px(px(GUTTER))
+                        .gap(px(12.))
                         .child(avatar(&jid, &name, picture.as_deref(), 32.))
                         .child(
                             grow()
@@ -155,10 +155,10 @@ impl Info {
         let earlier = (!facts.edits.is_empty()).then(|| {
             col()
                 .child(gap(cx))
-                .child(div().px(px(17.)).pb(px(6.)).child(heading("Earlier versions", cx)))
+                .child(div().px(px(GUTTER)).pb(px(6.)).child(heading("Earlier versions", cx)))
                 .children(facts.edits.iter().rev().map(|(ts, text)| {
                     col()
-                        .mx(px(17.))
+                        .mx(px(GUTTER))
                         .mb(px(6.))
                         .p(px(10.))
                         .gap(px(3.))

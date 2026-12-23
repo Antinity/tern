@@ -70,9 +70,9 @@ impl Render for Mute {
                         let (on, hover, ring) = (self.at == i, t.hover, t.accent);
                         row()
                             .id(("span", i))
-                            .h(px(38.))
-                            .px(px(8.))
-                            .gap(px(10.))
+                            .h(px(40.))
+                            .px(px(7.))
+                            .gap(px(12.))
                             .rounded(px(10.))
                             .border_1()
                             .border_color(gpui::transparent_black())
@@ -205,9 +205,8 @@ impl Folders {
                 row()
                     .id(("folder", id as u64))
                     .h(px(44.))
-                    .pl(px(8.))
-                    .pr(px(6.))
-                    .gap(px(10.))
+                    .px(px(7.))
+                    .gap(px(12.))
                     .rounded(px(10.))
                     .border_1()
                     .border_color(gpui::transparent_black())
@@ -224,7 +223,7 @@ impl Folders {
                             .child(div().text_size(px(13.5)).line_height(px(18.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(f.name.clone()))
                             .child(hint(fmt::plural(n, "chat"), cx)),
                     )
-                    .when(picks, |el| el.child(div().pr(px(4.)).child(tick(on, cx))))
+                    .when(picks, |el| el.child(tick(on, cx)))
                     .when(!picks, |el| {
                         el.child(icon_button(("drop", id as u64), "trash", "Delete folder").size(28., 16.).on_click(move |_, window, cx| {
                             nav::confirm(
@@ -275,8 +274,8 @@ impl Folders {
                             .id(("in", i))
                             .h(px(46.))
                             .w_full()
-                            .px(px(8.))
-                            .gap(px(10.))
+                            .px(px(7.))
+                            .gap(px(12.))
                             .rounded(px(10.))
                             .border_1()
                             .border_color(gpui::transparent_black())

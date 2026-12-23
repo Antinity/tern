@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use gpui::{
-    AnimationExt, AppContext, Context, Entity, Focusable, FontWeight, IntoElement, ObjectFit, ParentElement, Render, Styled, StyledImage,
+    AnimationExt, App, AppContext, Context, Entity, Focusable, FontWeight, IntoElement, ObjectFit, ParentElement, Render, Styled, StyledImage,
     Subscription, Window, div, img, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{InputEvent, InputState};
@@ -31,6 +31,29 @@ fn parse_tries(text: &str) -> (u32, i64) {
     (n.parse().unwrap_or(0), until.parse().unwrap_or(0))
 }
 
+/// The wrong codes so far and when the next may be tried. Every place that asks for the passcode counts
+/// together, or the one that did not would be the way in.
+pub fn tries(cx: &App) -> (u32, i64) {
+    let (wrong, until) = parse_tries(&cx.hub().read(cx).store.get(TRIES).unwrap_or_default());
+    // A clock set back must not lock anyone out for longer than the longest wait.
+    (wrong, until.min(now() + 300))
+}
+
+/// Counts an attempt and says what [`tries`] says from now on.
+pub fn tried(right: bool, cx: &App) -> (u32, i64) {
+    let wrong = if right { 0 } else { tries(cx).0.saturating_add(1) };
+    let until = if right { 0 } else { now() + wait_after(wrong) };
+    if let Err(error) = cx.hub().read(cx).store.set(TRIES, &format!("{wrong} {until}")) {
+        log::warn!("passcode tries: {error}");
+    }
+    (wrong, until)
+}
+
+/// What to say while the next try has to wait `seconds`.
+pub fn waiting(seconds: i64) -> String {
+    format!("Too many wrong codes. Try again in {}.", crate::model::clock(seconds as u32))
+}
+
 pub struct Lock {
     code: Entity<InputState>,
     wrong: u32,
@@ -56,9 +79,7 @@ impl Lock {
         });
         let field = code.clone();
         window.defer(cx, move |window, cx| field.read(cx).focus_handle(cx).focus(window, cx));
-        let (wrong, until) = parse_tries(&cx.hub().read(cx).store.get(TRIES).unwrap_or_default());
-        // A clock set back must not lock anyone out for longer than the longest wait.
-        let until = until.min(now() + 300);
+        let (wrong, until) = tries(cx);
         let mut this = Self { code, wrong, until, refused: false, checking: false, _sub: sub };
         this.count_down(cx);
         this
@@ -100,17 +121,12 @@ impl Lock {
             this.update_in(cx, |this, window, cx| {
                 this.checking = false;
                 this.code.update(cx, |c, cx| c.set_value("", window, cx));
+                (this.wrong, this.until) = tried(right, cx);
                 if right {
-                    (this.wrong, this.until) = (0, 0);
                     nav::shell(window, cx, |s, window, cx| s.unlock(window, cx));
                 } else {
-                    this.wrong += 1;
                     this.refused = true;
-                    this.until = now() + wait_after(this.wrong);
                     this.count_down(cx);
-                }
-                if let Err(error) = cx.hub().read(cx).store.set(TRIES, &format!("{} {}", this.wrong, this.until)) {
-                    log::warn!("passcode tries: {error}");
                 }
                 cx.notify()
             })
@@ -142,7 +158,7 @@ impl Render for Lock {
             frame.into_any_element()
         };
         let line = match () {
-            _ if wait > 0 => format!("Too many wrong codes. Try again in {}.", crate::model::clock(wait as u32)),
+            _ if wait > 0 => waiting(wait),
             _ if self.refused => "That is not the passcode.".to_owned(),
             _ => String::new(),
         };
@@ -154,16 +170,19 @@ impl Render for Lock {
                 .items_center()
                 .justify_center()
                 .gap(px(14.))
-                .pb(px(56.))
+                .pb(px(BAR))
                 .child(img("app/tern.png").size(px(72.)).object_fit(ObjectFit::Contain))
                 .child(div().text_size(px(18.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).child("Tern is locked"))
                 .child(frame)
                 .child(
-                    button("unlock", "Unlock")
-                        .primary()
-                        .busy(self.checking)
-                        .disabled(empty || wait > 0)
-                        .on_click(cx.listener(|this, _, window, cx| this.check(window, cx))),
+                    // As wide as the field above it.
+                    col().w(px(260.)).child(
+                        button("unlock", "Unlock")
+                            .primary()
+                            .busy(self.checking)
+                            .disabled(empty || wait > 0)
+                            .on_click(cx.listener(|this, _, window, cx| this.check(window, cx))),
+                    ),
                 )
                 .child(hint(line, cx).h(px(18.)).when(bad, |el| el.text_color(t.danger))),
         )
