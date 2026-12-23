@@ -41,6 +41,9 @@ const WAITING: &str = "Waiting for this message. Open WhatsApp on your phone.";
 /// Set in the store when the session file could not be deleted while it was still open.
 const DEAD_SESSION: &str = "session_dead";
 
+/// The number of no connection, for when what one says about itself does not matter any more.
+const NOBODY: u64 = 0;
+
 /// What the library hands over, with the number of the connection it came from.
 type FromLibrary = (u64, Inbound, Arc<Client>);
 
@@ -80,6 +83,8 @@ struct State {
     downloading: HashSet<(String, String)>,
     /// Read receipts that could not be sent while offline: chat, message, sender.
     reads: Vec<(String, String, String)>,
+    /// The chat the person looked at last.
+    open: Option<String>,
     /// A problem that retrying will not solve; keeps its text on screen.
     fatal: bool,
     /// There is a session that WhatsApp knows, rather than one that waits for its code to be scanned.
@@ -96,6 +101,8 @@ struct Live {
     online: AtomicBool,
     /// The archive refused a read or a write since this was last looked at.
     trouble: AtomicBool,
+    /// The person has been told that messages cannot be stored.
+    warned: AtomicBool,
     /// Names could be looked up at the last try.
     network: AtomicBool,
     /// Tern's window is in front.
@@ -163,6 +170,7 @@ pub async fn run(
         client: RwLock::new(None),
         online: AtomicBool::new(false),
         trouble: AtomicBool::new(false),
+        warned: AtomicBool::new(false),
         network: AtomicBool::new(true),
         front: AtomicBool::new(false),
         me: RwLock::new(me.clone()),
@@ -199,7 +207,7 @@ pub async fn run(
                 Some(Command::Logout) => {
                     let client = app.client.read().clone();
                     if let Some(client) = client {
-                        let _ = tokio::time::timeout(Duration::from_secs(8), client.logout()).await;
+                        let _ = app.attend(tokio::time::timeout(Duration::from_secs(8), client.logout()), &mut lib_rx).await;
                     }
                     app.stop(bot.take(), &mut lib_rx).await;
                     app.forget_everything().await;
@@ -304,8 +312,13 @@ impl Live {
         for message in batch {
             self.on_message(message, !message.info.is_offline, client);
         }
-        if !self.trouble.load(Ordering::Relaxed) {
+        let stored = !self.trouble.load(Ordering::Relaxed);
+        if stored {
             let _ = done.send(());
+        }
+        // Once, until it works again.
+        if !self.warned.swap(!stored, Ordering::Relaxed) && !stored {
+            self.emit(Out::Error("New messages cannot be saved. Make room on the disk, then reconnect to get them.".into()));
         }
     }
 
@@ -316,8 +329,8 @@ impl Live {
         {
             let mut state = self.state.lock();
             // Whoever waits for older messages is told in time that none came.
-            let State { reads, older, serial, .. } = std::mem::take(&mut *state);
-            *state = State { reads, older, serial, ..Default::default() };
+            let State { reads, older, serial, open, .. } = std::mem::take(&mut *state);
+            *state = State { reads, older, serial, open, ..Default::default() };
         }
         // Such a session can only be linked anew. The messages do not depend on it.
         if crate::store::is_damaged(&self.paths.session()) {
@@ -368,27 +381,28 @@ impl Live {
 
     /// Closes the connection. What had arrived is still stored, and the library waits for that.
     async fn stop(self: &Arc<Self>, bot: Option<BotHandle>, from: &mut UnboundedReceiver<FromLibrary>) {
-        /// No connection has this number.
-        const NONE: u64 = 0;
         self.abandon_call().await;
         self.online.store(false, Ordering::Relaxed);
         *self.client.write() = None;
-        if let Some(bot) = bot {
-            let mut end = std::pin::pin!(tokio::time::timeout(Duration::from_secs(2), bot.shutdown()));
-            loop {
-                tokio::select! {
-                    ended = &mut end => {
-                        if ended.is_err() {
-                            log::warn!("the connection did not close in time");
-                        }
-                        break;
-                    }
-                    Some(item) = from.recv() => { self.take_in(item, NONE); }
-                }
-            }
+        if let Some(bot) = bot
+            && self.attend(tokio::time::timeout(Duration::from_secs(2), bot.shutdown()), from).await.is_err()
+        {
+            log::warn!("the connection did not close in time");
         }
         while let Ok(item) = from.try_recv() {
-            self.take_in(item, NONE);
+            self.take_in(item, NOBODY);
+        }
+    }
+
+    /// Does something that ends the connection, without leaving the library waiting for its messages
+    /// to be stored: until they are, it does not finish either.
+    async fn attend<T>(self: &Arc<Self>, work: impl Future<Output = T>, from: &mut UnboundedReceiver<FromLibrary>) -> T {
+        let mut work = std::pin::pin!(work);
+        loop {
+            tokio::select! {
+                done = &mut work => return done,
+                Some(item) = from.recv() => { self.take_in(item, NOBODY); }
+            }
         }
     }
 
@@ -603,8 +617,13 @@ impl Live {
         } else {
             return;
         };
-        if self.keep(self.store.learn_alias(&bare(&lid.to_string()), &bare(&pn.to_string()))) == Some(true) {
+        let (lid, pn) = (bare(&lid.to_string()), bare(&pn.to_string()));
+        if self.keep(self.store.learn_alias(&lid, &pn)) == Some(true) {
             self.emit(Out::Chats);
+            // The chat on screen has just become part of another one.
+            if self.state.lock().open.take_if(|open| *open == lid).is_some() {
+                self.emit(Out::OpenChat(pn));
+            }
         }
     }
 

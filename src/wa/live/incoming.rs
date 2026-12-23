@@ -360,6 +360,10 @@ impl Live {
             return;
         }
         self.changed(&from.chat);
+        // Whoever has a timer for all new chats does not announce it; it comes with the first message.
+        if new_chat && row.detail.ephemeral > 0 && ChatKind::of(&from.chat) == ChatKind::Direct {
+            self.keep(self.store.set_ephemeral(&from.chat, row.detail.ephemeral));
+        }
         if new_chat {
             let (app, chat) = (self.clone(), from.chat.clone());
             tokio::spawn(async move { app.introduce(&chat).await });
@@ -404,18 +408,12 @@ impl Live {
             mine = quote.from_me && ChatKind::of(chat) == ChatKind::Group;
         }
         for (user, name) in &mut detail.mentions {
-            let jid = self.person(user);
+            let server = if name == convert::HIDDEN { "lid" } else { "s.whatsapp.net" };
+            let jid = self.store.canonical(&format!("{user}@{server}"));
             mine |= jid == me;
             *name = self.store.name_of(&jid);
         }
         mine
-    }
-
-    /// Mentions carry only the user part, which is a phone number or a hidden id.
-    fn person(&self, user: &str) -> String {
-        let hidden = format!("{user}@lid");
-        let known = self.store.canonical(&hidden);
-        if known != hidden || hidden == self.me.read().lid { known } else { format!("{user}@s.whatsapp.net") }
     }
 
     fn on_undecryptable(&self, lost: &UndecryptableMessage) {
@@ -492,12 +490,10 @@ impl Live {
             ReceiptType::Read => Delivery::Read,
             ReceiptType::Played => Delivery::Played,
             ReceiptType::ReadSelf => {
-                // Read on another device. Anything newer than what was read stays unread.
-                let newest = self.keep(self.store.page_before(&chat, None, 1)).unwrap_or_default().pop();
+                // Read on another device.
                 let read = receipt.message_ids.iter().filter_map(|id| self.keep(self.store.message(&chat, id)).flatten());
-                let upto = read.map(|m| m.ts).max().unwrap_or(0);
-                if newest.is_some_and(|m| m.from_me || m.ts <= upto) {
-                    self.keep(self.store.mark_read(&chat));
+                if let Some(upto) = read.map(|m| m.ts).max() {
+                    self.keep(self.store.read_up_to(&chat, upto));
                     self.emit(Out::Chats);
                 }
                 return;

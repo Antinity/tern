@@ -16,13 +16,29 @@ struct Fixture {
     app: Arc<Live>,
     client: Arc<Client>,
     events: async_channel::Receiver<Out>,
-    root: std::path::PathBuf,
     _commands: Commands,
+    /// Last, because fields are dropped in this order and Windows does not delete open files.
+    root: Root,
 }
 
-impl Drop for Fixture {
+struct Root(std::path::PathBuf);
+
+impl std::ops::Deref for Root {
+    type Target = std::path::Path;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for Root {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
+        // The library closes its database a moment after its client is gone.
+        for _ in 0..40 {
+            if std::fs::remove_dir_all(&self.0).is_ok() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
     }
 }
 
@@ -51,6 +67,7 @@ async fn fixture(name: &str) -> Fixture {
         client: RwLock::new(None),
         online: AtomicBool::new(false),
         trouble: AtomicBool::new(false),
+        warned: AtomicBool::new(false),
         network: AtomicBool::new(true),
         front: AtomicBool::new(false),
         me: RwLock::new(Me { jid: ME.into(), ..Default::default() }),
@@ -61,7 +78,7 @@ async fn fixture(name: &str) -> Fixture {
         epoch: AtomicU64::new(0),
         history,
     });
-    Fixture { app, client, events, root, _commands: rx }
+    Fixture { app, client, events, _commands: rx, root: Root(root) }
 }
 
 impl Fixture {
@@ -150,7 +167,10 @@ async fn messages_are_acknowledged_only_once_they_are_stored() {
     assert_eq!(f.message(MAYA, "A").text, "hi");
     let broken = archive_of(&f);
     broken.execute_batch("ALTER TABLE messages RENAME TO gone").unwrap();
+    f.drain();
     assert!(offer("B").await.is_err(), "the server must keep what could not be stored");
+    assert!(offer("B").await.is_err());
+    assert_eq!(f.drain().iter().filter(|e| matches!(e, Out::Error(_))).count(), 1, "said once");
     broken.execute_batch("ALTER TABLE gone RENAME TO messages").unwrap();
     assert!(offer("B").await.is_ok());
     // After logging out nothing of the old account is stored any more.
@@ -176,6 +196,32 @@ async fn hidden_ids_are_filed_under_the_phone_number() {
     assert_eq!(f.message(MAYA, "A").sender, MAYA);
     let arrived = f.drain().into_iter().filter(|e| matches!(e, Out::Arrived { .. })).count();
     assert_eq!(arrived, 2);
+}
+
+#[tokio::test]
+async fn an_open_chat_follows_its_person() {
+    let f = fixture("follow").await;
+    f.receive(MAYA_LID, MAYA_LID, None, "A", 100, wa::Message::text("who am I?"));
+    f.app.launch(Command::Open(MAYA_LID.into())).await;
+    f.drain();
+    f.receive(MAYA_LID, MAYA_LID, Some(MAYA), "B", 101, wa::Message::text("Maya"));
+    assert!(f.drain().contains(&Out::OpenChat(MAYA.into())));
+    // Written in the window that still showed the old chat.
+    f.app.launch(Command::Send { chat: MAYA_LID.into(), text: "hi".into(), quote: None, mentions: vec![], preview: false }).await;
+    assert!(f.app.store.chat(ME, MAYA_LID).unwrap().is_none());
+    assert_eq!(f.app.store.page_before(MAYA, None, 9).unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn a_timer_comes_with_the_first_message() {
+    let f = fixture("timer").await;
+    let mut context = wa::ContextInfo::default();
+    context.expiration = Some(86_400);
+    f.receive(MAYA, MAYA, None, "A", now(), wa::Message::text_with_context("hi", context));
+    assert_eq!(f.app.store.chat(ME, MAYA).unwrap().unwrap().ephemeral, 86_400);
+    f.app.launch(Command::Send { chat: MAYA.into(), text: "hello".into(), quote: None, mentions: vec![], preview: false }).await;
+    let sent = f.app.store.page_before(MAYA, None, 1).unwrap().pop().unwrap();
+    assert_eq!((sent.text.as_str(), sent.detail.ephemeral), ("hello", 86_400));
 }
 
 #[tokio::test]
@@ -216,9 +262,14 @@ async fn mentions_and_replies_in_groups_are_for_me() {
     context.mentioned_jid = vec![ME.into()];
     f.receive(GROUP, MAYA, None, "A", 100, wa::Message::text_with_context("@15550000001 look", context));
     f.receive(GROUP, MAYA, None, "B", 101, wa::Message::text("no"));
+    // Somebody whose number is not known must not be shown with a made-up one.
+    let mut context = wa::ContextInfo::default();
+    context.mentioned_jid = vec!["777000111@lid".into()];
+    f.receive(GROUP, MAYA, None, "C", 102, wa::Message::text_with_context("@777000111 hi", context));
+    assert_eq!(f.message(GROUP, "C").detail.mentions, [("777000111".to_owned(), "Unknown contact".to_owned())]);
     let flags: Vec<bool> =
         f.drain().into_iter().filter_map(|e| if let Out::Arrived { mentions_me, .. } = e { Some(mentions_me) } else { None }).collect();
-    assert_eq!(flags, [true, false]);
+    assert_eq!(flags, [true, false, false]);
     assert_eq!(f.app.store.chat(ME, GROUP).unwrap().unwrap().mentions, 1);
 }
 
@@ -332,6 +383,28 @@ async fn attachments_and_forwards_are_filed_with_their_files() {
 }
 
 #[tokio::test]
+async fn what_waited_for_days_is_not_sent_out_of_the_blue() {
+    let f = fixture("stale").await;
+    f.app.launch(Command::Send { chat: MAYA.into(), text: "now".into(), quote: None, mentions: vec![], preview: false }).await;
+    let fresh = f.app.store.page_before(MAYA, None, 1).unwrap().pop().unwrap();
+    let old = crate::store::NewMessage {
+        id: "OLD".into(),
+        chat: GROUP.into(),
+        sender: ME.into(),
+        from_me: true,
+        ts: now() - 3 * 86_400,
+        text: "three days ago".into(),
+        ..Default::default()
+    };
+    f.app.store.insert(&old, false, false).unwrap();
+    f.app.deliver_waiting();
+    let stale = f.message(GROUP, "OLD");
+    assert_eq!(stale.status, Delivery::Failed, "it can be sent again by hand");
+    assert!(stale.detail.error.is_some());
+    assert_eq!(f.message(MAYA, &fresh.id).status, Delivery::Pending);
+}
+
+#[tokio::test]
 async fn a_refused_message_says_so() {
     use whatsapp_rust::types::events::ServerAck;
     let f = fixture("ack").await;
@@ -364,9 +437,10 @@ async fn i_am_only_online_while_tern_is_in_front() {
     assert!(!f.app.appears_online(), "started beside the clock");
     f.app.launch(Command::Front(true)).await;
     assert!(f.app.appears_online());
-    f.app.launch(Command::Policy(Policy { appear_online: false, ..f.app.policy.read().clone() })).await;
+    let policy = f.app.policy.read().clone();
+    f.app.launch(Command::Policy(Policy { appear_online: false, ..policy.clone() })).await;
     assert!(!f.app.appears_online());
-    f.app.launch(Command::Policy(Policy { appear_online: true, ..f.app.policy.read().clone() })).await;
+    f.app.launch(Command::Policy(policy)).await;
     f.app.launch(Command::Front(false)).await;
     assert!(!f.app.appears_online());
 }
