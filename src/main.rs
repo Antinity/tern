@@ -14,6 +14,7 @@ mod shots;
 mod store;
 mod theme;
 mod ui;
+mod video;
 mod wa;
 
 use std::sync::Arc;
@@ -151,6 +152,7 @@ fn run() -> anyhow::Result<()> {
                 .update(cx, |_, window, cx| {
                     apply_window_settings(&settings, window);
                     tray::install(window, instance, cx);
+                    ui::dialogs::install_reminders(window, cx);
                 })
                 .ok();
         })
