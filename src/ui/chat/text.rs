@@ -569,9 +569,8 @@ fn veil(layout: &gpui::TextLayout, text: &str, bar: Hsla, window: &mut Window) {
     }
     let h = (line * 0.56).round();
     // Where a line is broken belongs to the end of the line before, so the next one starts at its edge.
-    let broken = !is_rtl(text);
     for (n, (top, left, right)) in lines.into_iter().enumerate() {
-        let left = if n > 0 && broken { bounds.left() } else { left };
+        let left = if n > 0 { bounds.left() } else { left };
         let right = right.min(bounds.right());
         if right > left {
             let quad = Bounds::new(point(left, top + (line - h) / 2.), size(right - left, h));
