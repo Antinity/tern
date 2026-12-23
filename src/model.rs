@@ -245,6 +245,59 @@ pub struct Detail {
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub event_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card: Option<Card>,
+}
+
+/// What a business puts around the text of its message.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Card {
+    pub title: String,
+    /// The small print below.
+    pub footer: String,
+    pub buttons: Vec<CardButton>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CardButton {
+    pub label: String,
+    pub does: Press,
+}
+
+/// What pressing a button of a business does.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Press {
+    Open(String),
+    Copy(String),
+    /// A phone number.
+    Call(String),
+    /// Sends the answer with this number.
+    Answer(usize),
+    /// Offers several answers.
+    Choose(Vec<Choice>),
+    /// Something that only the phone can do, such as paying.
+    Phone,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Choice {
+    /// The heading it stands under.
+    pub group: String,
+    pub title: String,
+    pub about: String,
+    pub answer: usize,
+}
+
+impl Card {
+    /// What the answer with this number is called.
+    pub fn answer(&self, number: usize) -> Option<&str> {
+        self.buttons.iter().find_map(|b| match &b.does {
+            Press::Answer(n) if *n == number => Some(b.label.as_str()),
+            Press::Choose(choices) => choices.iter().find(|c| c.answer == number).map(|c| c.title.as_str()),
+            _ => None,
+        })
+    }
 }
 
 fn is_false(b: &bool) -> bool {

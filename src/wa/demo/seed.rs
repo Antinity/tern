@@ -258,7 +258,7 @@ impl Script {
             None => (special, ""),
         };
         let (kind, args) = spec.split_once(' ').unwrap_or((spec, ""));
-        m.text = self.mention(caption, &mut m.detail);
+        m.text = self.mention(&caption.replace("\\n", "\n"), &mut m.detail);
         let parts: Vec<&str> = args.split(" ; ").map(str::trim).collect();
         let part = |i: usize| parts.get(i).copied().unwrap_or_default().to_owned();
         match kind {
@@ -357,6 +357,7 @@ impl Script {
                 m.text = f.next()?.to_owned();
                 m.detail.link = Some(Link { url: String::new(), title: part(1), description: part(2) });
             }
+            "card" => m.detail.card = Some(Card { title: part(0), footer: part(1), buttons: parts[2..].iter().map(|b| button(b)).collect::<Option<_>>()? }),
             "invite" => {
                 m.kind = Kind::Invite;
                 m.text = part(0);
@@ -393,6 +394,31 @@ impl Script {
         }
         out
     }
+}
+
+/// `copy 4821 Label`, `open https://… Label`, `call +31… Label`, `phone Label`, `answer 0 Label` or
+/// `choose Label: 1 A thing / about it, 2 Another`, where answers have numbers.
+fn button(text: &str) -> Option<CardButton> {
+    let (does, rest) = text.split_once(' ')?;
+    let (first, label) = rest.split_once(' ').unwrap_or((rest, ""));
+    let (label, does) = match does {
+        "copy" => (label, Press::Copy(first.to_owned())),
+        "open" => (label, Press::Open(first.to_owned())),
+        "call" => (label, Press::Call(first.to_owned())),
+        "answer" => (label, Press::Answer(first.parse().ok()?)),
+        "choose" => {
+            let (label, choices) = rest.split_once(": ")?;
+            let choice = |text: &str| {
+                let (number, words) = text.split_once(' ')?;
+                let (title, about) = words.split_once(" / ").unwrap_or((words, ""));
+                Some(Choice { group: String::new(), title: title.to_owned(), about: about.to_owned(), answer: number.parse().ok()? })
+            };
+            (label, Press::Choose(choices.split(", ").map(choice).collect::<Option<_>>()?))
+        }
+        "phone" => (rest, Press::Phone),
+        _ => return None,
+    };
+    Some(CardButton { label: label.to_owned(), does })
 }
 
 /// Fills an empty archive. Every id is derived from the script, so a run that was cut short is

@@ -823,6 +823,35 @@ impl Store {
         })
     }
 
+    /// Reads the originals of older messages again, for what Tern has learned to show since they came. `read` gets
+    /// one that is text or could not be shown, and returns what it is now if that is something else.
+    pub fn read_again(&self, read: impl Fn(&[u8]) -> Option<crate::wa::convert::Body>) -> Result<usize> {
+        let found = {
+            let db = self.db.lock();
+            let mut q = db.prepare("SELECT rowid, raw, detail FROM messages WHERE raw IS NOT NULL AND deleted = 0 AND edited = 0 AND kind IN ('text', 'unsupported')")?;
+            let mut rows = q.query([])?;
+            let mut found = vec![];
+            while let Some(r) = rows.next()? {
+                if let Some(body) = r.get_ref(1)?.as_blob().ok().and_then(&read) {
+                    found.push((r.get::<_, i64>(0)?, body, r.get::<_, String>(2)?));
+                }
+            }
+            found
+        };
+        self.write(|tx| {
+            for (row, body, detail) in &found {
+                // Names that were found out later stay.
+                let mut detail: Detail = serde_json::from_str(detail).unwrap_or_default();
+                (detail.card, detail.media) = (body.detail.card.clone(), detail.media.take().or(body.detail.media.clone()));
+                tx.exec(
+                    "UPDATE messages SET kind = ?2, text = ?3, detail = ?4, thumb = COALESCE(thumb, ?5) WHERE rowid = ?1",
+                    params![row, body.kind.as_str(), body.text, serde_json::to_string(&detail)?, body.thumb],
+                )?;
+            }
+            Ok(found.len())
+        })
+    }
+
     pub fn set_raw(&self, chat: &str, id: &str, raw: &[u8]) -> Result<()> {
         self.exec("UPDATE messages SET raw = ?3 WHERE chat = ?1 AND id = ?2", params![chat, id, raw])
     }

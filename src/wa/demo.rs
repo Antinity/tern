@@ -374,6 +374,14 @@ impl Demo {
                 }
                 self.post(m)?;
             }
+            Command::Answer { chat, id, answer } => {
+                let card = store.message(&chat, &id)?.and_then(|m| m.detail.card);
+                if let Some(label) = card.as_ref().and_then(|c| c.answer(answer)) {
+                    let mut m = self.draft(&chat, Kind::Text, label)?;
+                    m.detail.quote = self.quote(&chat, Some(id))?;
+                    self.post(m)?;
+                }
+            }
             Command::SendMedia { chat, upload, quote } => {
                 let demo = self.clone();
                 // Reading and shrinking a picture takes long enough to hold up everything else.

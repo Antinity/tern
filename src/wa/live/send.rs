@@ -9,7 +9,7 @@ use whatsapp_rust::{StatusPrivacySetting, StatusSendOptions};
 
 use super::*;
 use crate::store::NewMessage;
-use crate::wa::{Upload, convert};
+use crate::wa::{Upload, card, convert};
 
 /// Messages that could not be sent for this long are left for the person to send again.
 const FRESH: i64 = 86_400;
@@ -135,6 +135,23 @@ impl Live {
         let link = preview.then(|| convert::first_url(&text)).flatten();
         self.file(&chat, &id, Kind::Text, text, detail, None, Some(&message));
         self.deliver(chat, id, link).await;
+        Ok(())
+    }
+
+    /// Presses a button of a business message: what is sent for it is made from the original.
+    pub async fn answer(self: &Arc<Self>, chat: String, to: String, answer: usize) -> Result<()> {
+        let raw = self.keep(self.store.raw(&chat, &to)).flatten().and_then(|r| convert::decode(&r));
+        let known = raw.and_then(|m| card::answers(&m).into_iter().nth(answer));
+        let (label, mut message) = known.ok_or_else(|| anyhow!("This button cannot be used here any more. Press it on your phone."))?;
+        let chat = self.store.canonical(&chat);
+        let ephemeral = self.ephemeral(&chat);
+        let (quote, context) = self.context(&chat, Some(&to), &[], ephemeral);
+        if let Some(context) = context {
+            message.set_context_info(context);
+        }
+        let id = self.new_id();
+        self.file(&chat, &id, Kind::Text, label, Detail { quote, ephemeral, ..Default::default() }, None, Some(&message));
+        self.deliver(chat, id, None).await;
         Ok(())
     }
 

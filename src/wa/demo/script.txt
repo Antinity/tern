@@ -786,7 +786,7 @@ visser: Thank you, your appointment is confirmed.
 me: Hi! Is the black Gazelle ready? Name is Janssen
 bike: Tomorrow. Waiting for the chain
 @-240
-bike: It's ready! New chain and brake pads, €48. Open until 18:00
+bike: !card Order 4821 ; Open until 18:00 ; copy 4821 Copy pickup number ; open https://example.com/invoice/4821 See the invoice ; choose When will you come?: 0 Today before 18:00, 1 Tomorrow morning / 09:00 to 12:00, 2 Tomorrow afternoon / 13:00 to 18:00 | It's ready! New chain and brake pads, €48.
 
 == self
 @13 22:48

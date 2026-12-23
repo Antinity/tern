@@ -692,7 +692,8 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
     let sticker = m.kind == Kind::Sticker && (!gone || kept);
     let bare = huge.is_some() || sticker;
     let visual = m.kind.is_visual() && (!gone || kept);
-    let only_picture = visual && m.text.is_empty() && m.detail.quote.is_none() && !m.detail.forwarded && !gone && s.error.is_none();
+    let card = m.detail.card.as_ref().filter(|_| !gone);
+    let only_picture = visual && card.is_none() && m.text.is_empty() && m.detail.quote.is_none() && !m.detail.forwarded && !gone && s.error.is_none();
     let named = s.first && !own && ctx.group && !flat && !bare;
     let pad = if flat || bare { 0. } else { 4. };
     // Two lines run down a bubble: boxes stand on the first, words on the second. Round corners need
@@ -704,7 +705,8 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
 
     let (when_, width) = meta(ctx, m, &c, true, cx);
     // Something below the text takes the time with it.
-    let reserve = if inside && s.error.is_none() { width + 10. } else { 0. };
+    let ends = card.is_none_or(|c| c.footer.is_empty() && c.buttons.is_empty());
+    let reserve = if inside && s.error.is_none() && ends { width + 10. } else { 0. };
 
     // ---- what is in it
     let mut parts: Vec<AnyElement> = vec![];
@@ -782,6 +784,10 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
         if let Some(l) = m.detail.link.as_ref().filter(|l| m.kind == Kind::Text && !(l.title.is_empty() && l.description.is_empty())) {
             parts.push(link_card(ctx, m, l, &c, hide, cx));
         }
+        if let Some(title) = card.map(|c| &c.title).filter(|t| !t.is_empty()) {
+            let title = line(div()).pt(px(2.)).font_weight(FontWeight::SEMIBOLD).line_height(px(line_height)).child(text::say(title.clone(), c.veil(hide)));
+            parts.push(title.into_any_element());
+        }
         let speaks = matches!(m.kind, Kind::Text | Kind::Image | Kind::Video | Kind::Gif | Kind::Document | Kind::Audio | Kind::Voice);
         if let Some(n) = huge {
             let size = huge_size(n);
@@ -801,7 +807,7 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
                     .children(lines)
                     .into_any_element(),
             );
-            text_last = true;
+            text_last = ends;
         }
     }
     if let Some(error) = &s.error {
@@ -825,7 +831,10 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
     // ---- the time
     let on_picture = inside && only_picture;
     let in_flow = inside && !text_last && !on_picture;
-    if in_flow {
+    let print = card.map(|c| &c.footer).filter(|f| !f.is_empty()).map(|f| div().text_size(px(12.)).line_height(px(17.)).text_color(c.quiet).child(text::say(f.clone(), c.veil(hide))));
+    if let Some(print) = print {
+        parts.push(line(row()).items_end().gap(px(10.)).child(div().flex_1().min_w_0().child(print)).when(in_flow, |el| el.child(when_)).into_any_element());
+    } else if in_flow {
         parts.push(line(row()).justify_end().mt(px(-2.)).child(if bare { pill(ctx, m, cx) } else { when_ } ).into_any_element());
     } else if inside && !on_picture {
         // On the baseline of the last line of text, or in a line of its own.
@@ -836,6 +845,10 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
         parts.push(
             meta(ctx, m, &white, true, cx).0.absolute().right(px(9.)).bottom(px(9.)).h(px(20.)).px(px(7.)).rounded(px(10.)).bg(gpui::black().opacity(0.45)).into_any_element(),
         );
+    }
+
+    if let Some(card) = card.filter(|c| !c.buttons.is_empty()) {
+        parts.push(super::card::buttons(m, card, &c, words, flat, ctx.view.is_some(), hide));
     }
 
     // ---- the outline

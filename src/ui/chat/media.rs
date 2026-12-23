@@ -718,6 +718,7 @@ pub fn call(m: &Message, c: &Colors) -> AnyElement {
 pub fn explained(m: &Message, c: &Colors) -> AnyElement {
     let (glyph, line) = match m.kind {
         Kind::ViewOnce => ("timer", "View-once message. It can only be opened on your phone.".to_owned()),
+        _ if m.text == crate::wa::card::MASKED => ("device-mobile", m.text.clone()),
         // What cannot be read yet says so itself, until its content takes the place of this row.
         _ if !m.text.is_empty() => ("hourglass-medium", m.text.clone()),
         _ => ("question", "This kind of message is not supported yet. Open it on your phone.".to_owned()),

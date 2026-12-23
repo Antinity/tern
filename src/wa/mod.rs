@@ -1,5 +1,6 @@
 //! The contract between the interface and whatever is talking to WhatsApp.
 
+pub mod card;
 pub mod convert;
 pub mod demo;
 pub mod live;
@@ -116,6 +117,8 @@ pub enum Command {
     Star { chat: String, id: String, on: bool },
     PinMessage { chat: String, id: String, on: bool },
     Vote { chat: String, id: String, options: Vec<String> },
+    /// Presses a button of a business message; `answer` is its number.
+    Answer { chat: String, id: String, answer: usize },
     Forward { from: String, ids: Vec<String>, to: Vec<String> },
     Typing { chat: String, activity: Activity },
     Played { chat: String, id: String },

@@ -3,6 +3,7 @@
 pub mod composer;
 
 mod bubble;
+mod card;
 mod delete;
 mod flow;
 pub(crate) mod media;

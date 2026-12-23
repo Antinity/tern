@@ -2,6 +2,7 @@
 
 use whatsapp_rust::prelude::*;
 
+use super::card;
 use crate::model::*;
 
 /// What a protobuf message turns out to be.
@@ -108,7 +109,7 @@ fn silent(m: &wa::Message) -> bool {
             })
 }
 
-fn body(m: &wa::Message) -> Option<Body> {
+pub(super) fn body(m: &wa::Message) -> Option<Body> {
     let mut b = Body::default();
     if let Some(t) = m.conversation.as_ref().filter(|t| !t.is_empty()) {
         b.text = t.clone();
@@ -228,16 +229,16 @@ fn body(m: &wa::Message) -> Option<Body> {
         b.thumb = g.jpeg_thumbnail.clone();
         b.detail.link =
             Some(Link { url: s(&g.invite_code), title: s(&g.group_name), description: s(&g.caption) });
-    } else if let Some(t) = m.template_message.as_option().and_then(|t| t.hydrated_template.as_option()) {
-        b.text = s(&t.hydrated_content_text);
-    } else if let Some(t) = m.buttons_message.as_option() {
-        b.text = s(&t.content_text);
-    } else if let Some(t) = m.list_message.as_option() {
-        b.text = [s(&t.title), s(&t.description)].iter().filter(|v| !v.is_empty()).cloned().collect::<Vec<_>>().join("\n");
-    } else if let Some(t) = m.interactive_message.as_option() {
-        b.text = t.body.as_option().map(|b| s(&b.text)).unwrap_or_default();
+    } else if let Some(p) = m.placeholder_message.as_option() {
+        use wa::message::placeholder_message::PlaceholderType;
+        if p.r#type != Some(PlaceholderType::MASK_LINKED_DEVICES) {
+            return None;
+        }
+        (b.kind, b.text) = (Kind::Unsupported, card::MASKED.to_owned());
+    } else if let Some(card) = card::parse(m) {
+        return Some(card);
     } else {
-        b.text = s(&m.template_button_reply_message.as_option()?.selected_display_text);
+        b.text = card::answered(m)?;
     }
     if b.kind == Kind::Text && b.text.is_empty() {
         return None;
@@ -378,9 +379,9 @@ mod tests {
         assert_eq!(parse(&wa::Message::default()), Parsed::Ignore);
         let mut m = wa::Message::default();
         // An empty sub-message compares equal to a missing one, so it needs some content.
-        let mut order = wa::message::OrderMessage::default();
-        order.order_id = Some("1".into());
-        m.order_message = MessageField::some(order);
+        let mut invoice = wa::message::InvoiceMessage::default();
+        invoice.note = Some("1".into());
+        m.invoice_message = MessageField::some(invoice);
         assert_eq!(some(parse(&m)).kind, Kind::Unsupported);
     }
 

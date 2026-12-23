@@ -30,7 +30,7 @@ use whatsapp_rust::{HookResult, InboundDurabilityHook, PresencePolicy};
 use whatsapp_rust::wacore_binary::JidExt;
 use whatsapp_rust::wacore::store::DevicePropsOverride;
 
-use super::{Command, Commands, Event as Out, Events, Paths, Policy};
+use super::{Command, Commands, Event as Out, Events, Paths, Policy, convert};
 // Named, because the library's prelude has a `Connection` too.
 use crate::model::Connection;
 use crate::model::*;
@@ -181,6 +181,8 @@ pub async fn run(
     if !me.jid.is_empty() {
         app.emit(Out::Me(me));
     }
+    let older = app.clone();
+    tokio::task::spawn_blocking(move || older.read_again());
     tokio::spawn(history::importer(app.clone(), history_rx));
 
     let (lib_tx, mut lib_rx) = unbounded_channel::<FromLibrary>();
@@ -640,6 +642,24 @@ impl Live {
         });
         if futures::poll!(work.as_mut()).is_pending() {
             tokio::spawn(work);
+        }
+    }
+
+    /// Gives messages of businesses their buttons that came before Tern could show them.
+    fn read_again(&self) {
+        const DONE: &str = "cards";
+        if self.store.get(DONE).is_some() {
+            return;
+        }
+        let read = |raw: &[u8]| match convert::parse(&convert::decode(raw)?) {
+            convert::Parsed::Message(body) => Some(body).filter(|b| b.detail.card.is_some()),
+            _ => None,
+        };
+        if let Some(n) = self.keep(self.store.read_again(read)) {
+            self.keep(self.store.set(DONE, "1"));
+            if n > 0 {
+                self.emit(Out::Chats);
+            }
         }
     }
 

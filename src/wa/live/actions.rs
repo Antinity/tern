@@ -10,7 +10,7 @@ use whatsapp_rust::{
 use super::notice::Change;
 use super::*;
 use crate::store::Flag;
-use crate::wa::{GroupChange, MemberChange, convert};
+use crate::wa::{GroupChange, MemberChange, card, convert};
 
 /// How many older messages one request asks the phone for.
 const OLDER: i32 = 50;
@@ -159,6 +159,7 @@ impl Live {
                 self.emit(Out::Messages(chat));
             }
             Command::Vote { chat, id, options } => self.vote(chat, id, options).await?,
+            Command::Answer { chat, id, answer } => self.answer(chat, id, answer).await?,
             Command::Typing { chat, activity } => {
                 if self.policy.read().send_typing && let (Ok(client), Ok(jid)) = (self.client(), parse_jid(&chat)) {
                     let state = client.chatstate();
@@ -522,6 +523,9 @@ impl Live {
             let raw = self.keep(self.store.raw(&from, id)).flatten().and_then(|r| convert::decode(&r));
             let message = match (source.kind, raw) {
                 (Kind::Poll | Kind::Event | Kind::Call | Kind::Notice | Kind::ViewOnce | Kind::Unsupported, _) => None,
+                // Only businesses may send buttons. What was said goes on without them.
+                (Kind::Text, Some(_)) if source.detail.card.is_some() => Some(wa::Message::text(source.text.clone())),
+                (_, Some(raw)) if source.detail.card.is_some() => card::with_file(raw.into_base_message()).media_with_caption(&source.text),
                 // The stored text is the edited one, the raw message is not.
                 (Kind::Text, None) => Some(wa::Message::text(source.text.clone())),
                 (Kind::Text, Some(_)) if source.edited => Some(wa::Message::text(source.text.clone())),

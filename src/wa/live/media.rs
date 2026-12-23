@@ -11,7 +11,7 @@ use whatsapp_rust::wacore::download::Downloadable;
 use whatsapp_rust::{MediaRetryResult, MediaReuploadRequest, ProfilePictureLookup, ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType};
 
 use super::*;
-use crate::wa::{Upload, convert};
+use crate::wa::{Upload, card, convert};
 
 /// Larger files are sent from where they are instead of being copied first.
 const COPY_LIMIT: u64 = 64_000_000;
@@ -420,7 +420,7 @@ impl Live {
             return Ok(path);
         }
         let raw = self.keep(self.store.raw(chat, id)).flatten();
-        let mut message = raw.and_then(|r| convert::decode(&r)).context(GONE)?.into_base_message();
+        let mut message = card::with_file(raw.and_then(|r| convert::decode(&r)).context(GONE)?.into_base_message());
         let client = self.client()?;
         let name = if stored.kind == Kind::Document { media.file_name.as_str() } else { "" };
         let target = self.paths.media().join(local_name(id, &media.mime, name));
