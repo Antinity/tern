@@ -403,7 +403,7 @@ impl SettingsPane {
             .note("A chat can have its own rule: open its info panel. Muted chats stay quiet unless you are mentioned.")
             .row(toggle("notify", "Notifications", "Tell me about new messages", s.notify, |s, on| s.notify = on, cx))
             .when(s.notify, |c| {
-                c.row(toggle("notify-groups", "Groups", "Mentions of you always come through", s.notify_groups, |s, on| s.notify_groups = on, cx))
+                c.row(toggle("notify-groups", "Groups", "Mentions of you come through even when this is off", s.notify_groups, |s, on| s.notify_groups = on, cx))
                     .row(toggle("notify-reactions", "Reactions", "When someone reacts to a message of yours", s.notify_reactions, |s, on| s.notify_reactions = on, cx))
                     .row(toggle("notify-preview", "Show message text", "Off shows only that there is a message", s.notify_preview, |s, on| s.notify_preview = on, cx))
                     .row(setting("See what one looks like", "", button("test", "Send a test").icon("bell").on_click(|_, window, cx| send_test(window, cx)), cx))
@@ -413,7 +413,7 @@ impl SettingsPane {
         let hour = |h: u32| if s.clock_24h { format!("{h:02}:00") } else { format!("{} {}", (h + 11) % 12 + 1, if h < 12 { "AM" } else { "PM" }) };
         let turn = |h: u32, by: i32| (h as i32 + by).rem_euclid(24) as u32;
         let hours = section("Focus hours", cx)
-            .note("Keywords and chats set to always notify still come through.")
+            .note("Keywords and chats set to always notify still come through. Mentions of you do not.")
             .row(toggle("focus", "Focus hours", "No notifications during these hours, every day", s.focus_hours, |s, on| s.focus_hours = on, cx))
             .when(s.focus_hours, |c| {
                 c.row(setting("From", "", stepper("focus-from", "From", ["earlier", "later"], hour(from), move |by, _, cx| change(cx, |s| s.focus_from = turn(from, by)), cx), cx)).row(setting(
@@ -435,7 +435,7 @@ impl SettingsPane {
         let words: Vec<_> = words.collect();
         let new = Self::text(&self.fields.keyword, cx);
         let keywords = section("Keywords", cx)
-            .note("A message with one of these always notifies, even from a muted chat.")
+            .note("A message with one of these words always notifies, even from a muted chat.")
             .when(!words.is_empty(), |c| c.row(row().flex_wrap().px(px(14.)).py(px(12.)).gap(px(8.)).children(words)))
             .row(
                 row()
@@ -598,11 +598,11 @@ fn slash_field(input: &gpui::Entity<InputState>, cx: &App) -> gpui::Div {
         .h(px(STRIP))
         .w_full()
         .pl(px(10.))
-        .rounded(px(9.))
+        .rounded(px(8.))
         .bg(t.field)
         .text_size(px(13.))
         .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_color(t.accent_ink).child("/"))
-        .child(grow().child(Input::new(input).appearance(false).bordered(false).pl(px(1.))))
+        .child(grow().child(Input::new(input).appearance(false).bordered(false).px_0().pl(px(1.)).text_size(px(13.)).line_height(px(18.))))
 }
 
 fn choose_reaction(slot: usize, at: gpui::Bounds<gpui::Pixels>, window: &mut Window, cx: &mut App) {

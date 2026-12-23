@@ -232,7 +232,7 @@ fn replaced(font: &[u8], tables: &[(&[u8; 4], Vec<u8>)]) -> anyhow::Result<Vec<u
         let at = u32::try_from(out.len())?;
         out.extend(table);
         out.resize(out.len().next_multiple_of(4), 0);
-        let sum = out[at as usize..].chunks_exact(4).fold(0u32, |s, c| s.wrapping_add(u32::from_be_bytes([c[0], c[1], c[2], c[3]])));
+        let sum = out[at as usize..].as_chunks::<4>().0.iter().fold(0u32, |s, c| s.wrapping_add(u32::from_be_bytes(*c)));
         for (i, v) in [sum, at, table.len() as u32].into_iter().enumerate() {
             out[entry + 4 + 4 * i..entry + 8 + 4 * i].copy_from_slice(&v.to_be_bytes());
         }

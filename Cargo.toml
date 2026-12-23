@@ -99,6 +99,12 @@ windows-future = "0.3"
 [build-dependencies]
 embed-resource = "3"
 
+[lints.clippy]
+# A table of what a row is made of, a callback or a drawing function reads better than a type made up for it.
+type_complexity = "allow"
+too_many_arguments = "allow"
+large_enum_variant = "allow"
+
 [profile.dev]
 debug = "line-tables-only"
 opt-level = 0
@@ -111,3 +117,11 @@ opt-level = 3
 lto = "thin"
 strip = true
 panic = "unwind"
+
+# Two thirds of the code are these, and what they do is waited for by people and networks, not by the
+# next frame: they are made small. Drawing, text, pictures and sound stay fast.
+[profile.release.package]
+tern.opt-level = "s"
+waproto.opt-level = "s"
+whatsapp-rust.opt-level = "s"
+whatsapp-rust-sqlite-storage.opt-level = "s"

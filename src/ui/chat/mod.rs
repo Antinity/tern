@@ -4,7 +4,7 @@ pub mod composer;
 
 mod bubble;
 mod flow;
-mod media;
+pub(crate) mod media;
 mod outline;
 mod text;
 pub mod wallpaper;

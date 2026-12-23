@@ -396,7 +396,7 @@ impl ExportDialog {
             let to = path.clone();
             let done = cx
                 .background_spawn(async move {
-                    let messages = store.page_from(&jid, since)?;
+                    let messages = store.all_from(&jid, since)?;
                     let text = match format {
                         Format::Text => as_text(&name, &messages, media),
                         Format::Json => as_json(&name, &jid, &messages, media)?,

@@ -112,6 +112,7 @@ fn run() -> anyhow::Result<()> {
             .show();
     }
     let backend_store = Arc::new(Store::open(&paths.archive())?);
+    let linked = args.demo || backend_store.get("me").is_some_and(|me| !me.is_empty());
     // The interface reads through its own connection, so a history import never makes it wait.
     let store = Arc::new(Store::open(&paths.archive())?);
     let (backend, events) = wa::start(paths.clone(), backend_store, Policy::of(&settings), args.demo);
@@ -133,6 +134,8 @@ fn run() -> anyhow::Result<()> {
                 h.flush();
                 h.send(Command::Shutdown);
             });
+            // Here too, because Windows ends the process right after this when it shuts down.
+            settings::save_now();
             // A sound device or a slow network must not keep a closed app running.
             std::thread::spawn(|| {
                 std::thread::sleep(std::time::Duration::from_secs(4));
@@ -142,7 +145,7 @@ fn run() -> anyhow::Result<()> {
         })
         .detach();
 
-        let options = window_options(&settings, args.hidden && settings.close_to_tray, scripted, cx);
+        let options = window_options(&settings, starts_hidden(&args, &settings, linked), scripted, cx);
         let opened = cx.open_window(options, |window, cx| {
             let shell = cx.new(|cx| Shell::new(window, cx));
             cx.new(|cx| gpui_component::Root::new(shell, window, cx))
@@ -190,6 +193,12 @@ fn run() -> anyhow::Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     Ok(())
+}
+
+/// Whether only the icon beside the clock shows at first. Windows starts Tern with `--hidden`; somebody
+/// who starts it by hand and has no account yet must see how to link one.
+fn starts_hidden(args: &Args, s: &Settings, linked: bool) -> bool {
+    args.hidden || (s.start_hidden && linked)
 }
 
 fn window_options(s: &Settings, hidden: bool, scripted: bool, cx: &App) -> WindowOptions {
@@ -269,7 +278,11 @@ mod tray {
         }
         match builder.build() {
             Ok(icon) => cx.set_global(Tray { _icon: icon, _instance: instance }),
-            Err(error) => log::error!("tray icon: {error}"),
+            Err(error) => {
+                log::error!("tray icon: {error}");
+                // Without it a hidden window could not be brought back.
+                ui::shell::bring_back(window, cx);
+            }
         }
 
         window
@@ -341,5 +354,16 @@ mod tests {
         assert_eq!(parse("--profile work").unwrap().profile.as_deref(), Some("work"));
         assert!(parse("--profile ../x").is_err());
         assert!(parse("--nope").is_err());
+    }
+
+    #[test]
+    fn hidden_starts() {
+        let by_hand = Args::default();
+        let by_windows = Args { hidden: true, ..Default::default() };
+        let (shown, tucked) = (Settings::default(), Settings { start_hidden: true, ..Default::default() });
+        assert!(!starts_hidden(&by_hand, &shown, true) && starts_hidden(&by_hand, &tucked, true));
+        assert!(!starts_hidden(&by_hand, &tucked, false), "the code to scan must be seen");
+        // Also when closing the window quits: that says nothing about how Tern starts.
+        assert!(starts_hidden(&by_windows, &Settings { close_to_tray: false, ..shown }, true));
     }
 }

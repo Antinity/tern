@@ -206,7 +206,7 @@ impl StarredPane {
 }
 
 impl Render for StarredPane {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = if self.failed {
             nothing("warning-circle", "Starred messages could not be read", "Open this pane again to try once more.", cx).into_any_element()
         } else if self.all.is_empty() {

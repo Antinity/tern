@@ -1,12 +1,14 @@
 //! What Tern keeps on this computer, and letting go of it.
 
-use std::path::{Path, PathBuf};
+use std::cell::Cell;
+use std::path::Path;
 
 use gpui::{AnyElement, App, AppContext, Context, IntoElement, ParentElement, Styled, Window, div, prelude::FluentBuilder, px};
 
 use super::SettingsPane;
 use crate::hub::{ActiveHub, HubEvent};
 use crate::model::*;
+use crate::store::Store;
 use crate::theme::ActiveLook;
 use crate::ui::fmt::plural;
 use crate::ui::kit::*;
@@ -30,14 +32,30 @@ fn archive_size(root: &Path) -> u64 {
     ["archive.db", "archive.db-wal", "archive.db-shm"].iter().filter_map(|f| std::fs::metadata(root.join(f)).ok()).map(|m| m.len()).sum()
 }
 
-/// Deletes files, but only ones Tern put there: a photo you sent stays where you took it from.
-fn delete_files(paths: Vec<String>, root: &Path) -> usize {
-    paths
-        .into_iter()
-        .map(PathBuf::from)
-        .filter(|p| p.starts_with(root) && !p.components().any(|c| c == std::path::Component::ParentDir))
-        .filter(|p| std::fs::remove_file(p).is_ok())
-        .count()
+/// Whether Tern put this file there: a photo you sent stays where you took it from.
+fn is_ours(path: &Path, root: &Path) -> bool {
+    path.starts_with(root) && !path.components().any(|c| c == std::path::Component::ParentDir)
+}
+
+/// Deletes the files of a chat, or of all. Returns how many are gone and how many were in use.
+fn free(store: &Store, chat: Option<&str>, root: &Path) -> anyhow::Result<(usize, usize)> {
+    let (gone, busy) = (Cell::new(0), Cell::new(0));
+    store.release_media(chat, |path| {
+        let path = Path::new(path);
+        if !is_ours(path, root) {
+            return false;
+        }
+        match std::fs::remove_file(path) {
+            Ok(()) => gone.set(gone.get() + 1),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {
+                busy.set(busy.get() + 1);
+                return false;
+            }
+        }
+        true
+    })?;
+    Ok((gone.get(), busy.get()))
 }
 
 impl SettingsPane {
@@ -78,13 +96,17 @@ impl SettingsPane {
             Some(c) => vec![c.clone()],
             None => self.storage.chats.iter().flatten().map(|c| c.0.clone()).collect(),
         };
-        let work = cx.background_spawn(async move { store.release_media(chat.as_deref()).map(|paths| delete_files(paths, &root)) });
+        let work = cx.background_spawn(async move { free(&store, chat.as_deref(), &root) });
         cx.spawn_in(window, async move |this, cx| {
             let done = work.await;
             this.update_in(cx, |this, window, cx| {
                 this.storage.clearing = None;
                 let toast = match done {
-                    Ok(n) => Toast::new(format!("{} removed", plural(n, "file"))).icon("trash"),
+                    Ok((gone, 0)) => Toast::new(format!("{} removed", plural(gone, "file"))).icon("trash"),
+                    Ok((gone, busy)) => {
+                        let left = format!("{} removed. {} in use, try again when closed.", plural(gone, "file"), if busy == 1 { "1 is".into() } else { format!("{busy} are") });
+                        Toast::new(left).icon("trash")
+                    }
                     Err(error) => Toast::error(format!("The files are still there: {error}")),
                 };
                 nav::toast(toast, window, cx);
@@ -232,7 +254,10 @@ fn confirm_clear(view: gpui::WeakEntity<SettingsPane>, chat: Option<String>, wha
 
 #[cfg(test)]
 mod tests {
+    use std::os::windows::fs::OpenOptionsExt;
+
     use super::*;
+    use crate::store::NewMessage;
 
     #[test]
     fn only_files_of_tern_are_deleted() {
@@ -243,9 +268,22 @@ mod tests {
         std::fs::write(&inside, "x").unwrap();
         std::fs::write(&outside, "x").unwrap();
         let sneaky = root.join("..").join("mine.jpg");
-        let paths = [&inside, &outside, &sneaky].map(|p| p.to_string_lossy().into_owned()).to_vec();
-        assert_eq!(delete_files(paths, &root), 1);
-        assert!(!inside.exists() && outside.exists());
+        let used = root.join("media/playing.mp4");
+        std::fs::write(&used, "x").unwrap();
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        for (i, path) in [&inside, &outside, &sneaky, &used].into_iter().enumerate() {
+            let media = Media { path: Some(path.to_string_lossy().into_owned()), ..Default::default() };
+            let detail = Detail { media: Some(media), ..Default::default() };
+            let message = NewMessage { id: i.to_string(), chat: "1@g.us".into(), raw: Some(vec![1]), detail, ..Default::default() };
+            store.insert(&message, false, false).unwrap();
+        }
+        // As a player holds a video.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&used).unwrap();
+        assert_eq!(free(&store, None, &root).unwrap(), (1, 1));
+        assert!(!inside.exists() && outside.exists() && used.exists());
+        std::mem::drop(held);
+        assert_eq!(free(&store, None, &root).unwrap(), (1, 0), "it is still known");
+        assert!(!used.exists() && outside.exists());
         std::fs::remove_dir_all(base).unwrap();
     }
 }

@@ -205,6 +205,9 @@ fn now_ms() -> i64 {
 fn name(call: &Call, cx: &App) -> String {
     let hub = cx.hub();
     let hub = hub.read(cx);
+    if hub.locked {
+        return "Somebody".into();
+    }
     if hub.chat(&call.chat).is_some_and(|c| c.locked) {
         return "Locked chat".into();
     }
@@ -217,6 +220,7 @@ fn face(call: &Call, cx: &App) -> Option<String> {
     let hub = cx.hub();
     let hub = hub.read(cx);
     match hub.chat(&call.chat) {
+        _ if hub.locked => None,
         Some(chat) if chat.locked => None,
         Some(chat) => chat.avatar.clone(),
         None => hub.store.contact(&call.chat).ok().flatten().and_then(|p| p.avatar),

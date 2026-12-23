@@ -78,7 +78,7 @@ impl Chopper {
     pub fn push(&mut self, samples: &[f32], mut frame: impl FnMut(Vec<i16>)) {
         self.rest.extend_from_slice(samples);
         let whole = self.rest.len() / super::FRAME * super::FRAME;
-        for part in self.rest[..whole].chunks_exact(super::FRAME) {
+        for part in self.rest.as_chunks::<{ super::FRAME }>().0 {
             frame(part.iter().map(|s| (s.clamp(-1., 1.) * 32767.) as i16).collect());
         }
         self.rest.drain(..whole);

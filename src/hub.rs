@@ -99,6 +99,10 @@ pub struct Hub {
 
     /// The conversation on screen in a focused window; its messages are read and never announced.
     open: Option<String>,
+    /// Tern waits for its passcode, and until then says nothing about anybody. The shell sets this.
+    pub locked: bool,
+    /// My own picture.
+    pub face: Option<String>,
 
     player: Player,
     pub playing: Option<NowPlaying>,
@@ -177,6 +181,9 @@ impl Hub {
                 refused: HashMap::new(),
                 next_token: 1,
                 open: None,
+                // Until the window is there, which may be after the first messages.
+                locked: cx.settings().lock_code.is_some(),
+                face: None,
                 player: Player::default(),
                 playing: None,
                 wanted: None,
@@ -260,11 +267,11 @@ impl Hub {
 
     // ---- sending ----------------------------------------------------------------------------
 
-    /// Sends text, or holds it for as long as it may still be taken back.
+    /// Sends text, or holds it for as long as it may still be taken back. The chat's draft is left
+    /// alone: this is also how a status is answered.
     pub fn send_text(&mut self, chat: &str, text: String, quote: Option<String>, mentions: Vec<String>, cx: &mut Context<Self>) {
         let s = cx.settings();
         let (hold, preview) = (s.undo_send, s.link_previews);
-        self.set_draft(chat, "", None, cx);
         if hold == 0 {
             self.send(Command::Send { chat: chat.to_owned(), text, quote, mentions, preview });
             return;
@@ -562,6 +569,7 @@ impl Hub {
             }
             Err(error) => log::error!("reading chats: {error:#}"),
         }
+        self.face = self.store.contact(&self.me.jid).ok().flatten().and_then(|me| me.avatar);
         self.folders = self.store.folders().unwrap_or_default();
         self.blocked = self.store.blocked().unwrap_or_default().into_iter().collect();
         // What came in while the connection was gone is not announced one by one, but it is on

@@ -16,6 +16,8 @@ everything else is quiet. Customisation changes the character of the app, never 
 * **Spacing** is on a 4 px grid, and everything stands on the lines of the next section.
 * **Icons** are Phosphor by name (`kit::icon("star", 18., colour)`, `-fill` when active, `-bold` at
   12 px and below). No emoji in chrome. Check the name exists in `assets/icons`.
+* **Emoji** follow the chosen set, so nothing draws them by font: anything people wrote goes through
+  `kit::words`, `shown`, `marked` or `styled`, a single one through `kit::emoji(text, side)`.
 * **Motion** goes through `motion::enter`, `Look::place`, `Look::transition(ms)`, `Look::spring(ms)` and
   `Look::ease(t)`, which carry the chosen speed and easing. Hover and press are instant. Entrances 150
   to 280 ms, exits quicker. Nothing moves when `look.still`.
@@ -53,8 +55,25 @@ Check with `zoom 1.6` in the off-screen driver and by measuring the picture, not
   failed, in a plain sentence, with a way to retry.
 * Everything clickable has hover, press, keyboard focus and disabled states, a role and an accessible
   name. The kit widgets already do. Icon-only buttons always name themselves.
-* Destructive actions ask first (`nav::confirm`) and the button says the verb: "Delete chat".
+* Destructive actions ask first (`nav::confirm`) and the button says the verb: "Delete chat". What only
+  others notice asks with `nav::propose`. Enter on a focused button is that button's, also in a dialog.
+* What opens above the window goes through `nav::{menu, popover, dialog, viewer}`: that keeps Tab inside it,
+  gives the keyboard back afterwards and silences the tooltips below it.
+* A conversation that is left with files, a recording or an edit in it is set aside, not dropped.
 * Copy is sentence case, short, without exclamation marks, jargon or em dashes. Buttons are verbs.
-* In discreet mode names and text go through `kit::private`; pictures are hidden.
+* In discreet mode names and text go through `kit::private`; pictures are hidden. In the conversation the
+  real content is laid out and covered, so that nothing changes its size when it is uncovered.
+* Nothing names anybody while `Hub::locked` is set: not notifications, not a call, not a reminder.
 * Keyboard first: Escape leaves the innermost thing, Enter does the main thing, arrows move in lists.
 * Work off the interface thread for anything over a few milliseconds (`cx.background_spawn`).
+
+## Windows of a call
+
+A call lives in a small window of its own (`ui/call`), in front of everything and never in the way: it takes no
+focus when somebody calls, stays inside the screen, remembers its place and folds to a pill. The conversation
+shows a strip that leads back to it.
+
+## The wallpaper
+
+`scripts/doodles.py` draws the doodles and packs them into `assets/wallpaper/doodles.svg`; change them there. The
+tile is printed once per size and colour, off the interface thread, in the hue of the ground.
