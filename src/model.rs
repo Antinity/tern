@@ -1,0 +1,521 @@
+//! Domain types shared by the backends, the store and the interface.
+
+use serde::{Deserialize, Serialize};
+
+pub const STATUS_CHAT: &str = "status@broadcast";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ChatKind {
+    Direct,
+    Group,
+    Channel,
+    Broadcast,
+}
+
+impl ChatKind {
+    pub fn of(jid: &str) -> Self {
+        match jid.rsplit('@').next().unwrap_or_default() {
+            "g.us" => Self::Group,
+            "newsletter" => Self::Channel,
+            "broadcast" => Self::Broadcast,
+            _ => Self::Direct,
+        }
+    }
+}
+
+/// One conversation, joined with its last message for the chat list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Chat {
+    pub jid: String,
+    pub name: String,
+    pub kind: ChatKind,
+    pub last_ts: i64,
+    pub preview: Option<Preview>,
+    pub unread: u32,
+    /// Marked unread by hand: shows a dot rather than a count.
+    pub marked_unread: bool,
+    pub mentions: u32,
+    pub pinned: i64,
+    pub archived: bool,
+    /// Unix seconds; `i64::MAX` is "always".
+    pub muted_until: i64,
+    pub locked: bool,
+    pub favorite: bool,
+    pub avatar: Option<String>,
+    pub draft: String,
+    pub note: String,
+    pub folders: Vec<i64>,
+    pub ephemeral: u32,
+    pub appearance: Option<String>,
+    pub alert: AlertRule,
+}
+
+impl Chat {
+    pub fn is_muted(&self, now: i64) -> bool {
+        self.muted_until > now
+    }
+    pub fn is_group(&self) -> bool {
+        self.kind == ChatKind::Group
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AlertRule {
+    #[default]
+    Default,
+    /// Notify even while the chat is muted or focus hours are on.
+    Always,
+    MentionsOnly,
+    Never,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Preview {
+    pub from_me: bool,
+    pub sender: String,
+    pub kind: Kind,
+    pub text: String,
+    pub status: Delivery,
+    pub deleted: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum Delivery {
+    Failed = 0,
+    #[default]
+    Pending = 1,
+    Sent = 2,
+    Delivered = 3,
+    Read = 4,
+    Played = 5,
+}
+
+impl Delivery {
+    pub fn from_i64(v: i64) -> Self {
+        match v {
+            0 => Self::Failed,
+            2 => Self::Sent,
+            3 => Self::Delivered,
+            4 => Self::Read,
+            5 => Self::Played,
+            _ => Self::Pending,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Kind {
+    #[default]
+    Text,
+    Image,
+    Video,
+    Gif,
+    Audio,
+    Voice,
+    Document,
+    Sticker,
+    Location,
+    Contact,
+    Poll,
+    Event,
+    Invite,
+    Call,
+    /// Group changes and other centred notices.
+    Notice,
+    ViewOnce,
+    Unsupported,
+}
+
+macro_rules! kinds {
+    ($($k:ident = $s:literal),+ $(,)?) => {
+        impl Kind {
+            pub fn as_str(self) -> &'static str { match self { $(Kind::$k => $s),+ } }
+            pub fn parse(s: &str) -> Self { match s { $($s => Kind::$k,)+ _ => Kind::Unsupported } }
+        }
+    };
+}
+kinds!(Text="text", Image="image", Video="video", Gif="gif", Audio="audio", Voice="voice",
+    Document="document", Sticker="sticker", Location="location", Contact="contact", Poll="poll",
+    Event="event", Invite="invite", Call="call", Notice="notice", ViewOnce="view_once",
+    Unsupported="unsupported");
+
+impl Kind {
+    /// What the chat list and quotes call a message without text.
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Text => "Message",
+            Kind::Image => "Photo",
+            Kind::Video => "Video",
+            Kind::Gif => "GIF",
+            Kind::Audio => "Audio",
+            Kind::Voice => "Voice message",
+            Kind::Document => "Document",
+            Kind::Sticker => "Sticker",
+            Kind::Location => "Location",
+            Kind::Contact => "Contact",
+            Kind::Poll => "Poll",
+            Kind::Event => "Event",
+            Kind::Invite => "Group invite",
+            Kind::Call => "Call",
+            Kind::Notice => "",
+            Kind::ViewOnce => "View-once message",
+            Kind::Unsupported => "Unsupported message",
+        }
+    }
+    pub fn icon(self) -> Option<&'static str> {
+        Some(match self {
+            Kind::Image => "camera-fill",
+            Kind::Video => "video-camera-fill",
+            Kind::Gif => "gif",
+            Kind::Audio => "headphones",
+            Kind::Voice => "microphone-fill",
+            Kind::Document => "file-fill",
+            Kind::Sticker => "sticker-fill",
+            Kind::Location => "map-pin-fill",
+            Kind::Contact => "user-fill",
+            Kind::Poll => "chart-bar-horizontal",
+            Kind::Event => "calendar-blank",
+            Kind::Invite => "users-fill",
+            Kind::Call => "phone-fill",
+            Kind::ViewOnce => "timer",
+            _ => return None,
+        })
+    }
+    pub fn has_media(self) -> bool {
+        matches!(
+            self,
+            Kind::Image | Kind::Video | Kind::Gif | Kind::Audio | Kind::Voice | Kind::Document | Kind::Sticker
+        )
+    }
+    /// Kinds that make sense in a gallery.
+    pub fn is_visual(self) -> bool {
+        matches!(self, Kind::Image | Kind::Video | Kind::Gif)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Message {
+    pub id: String,
+    pub chat: String,
+    pub sender: String,
+    pub sender_name: String,
+    pub from_me: bool,
+    pub ts: i64,
+    pub kind: Kind,
+    pub text: String,
+    pub status: Delivery,
+    pub starred: bool,
+    pub pinned: bool,
+    pub deleted: bool,
+    pub edited: bool,
+    pub detail: Detail,
+    pub reactions: Vec<Reaction>,
+    pub votes: Vec<Vote>,
+    pub has_thumb: bool,
+}
+
+/// Everything about a message that is only read with the message itself.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Detail {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media: Option<Media>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quote: Option<Quote>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub poll: Option<Poll>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<Link>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<Location>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub contacts: Vec<ContactCard>,
+    /// (user part of the JID, name when known)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<(String, String)>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub forwarded: bool,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub ephemeral: u32,
+    /// Why a send failed, shown beside the retry button.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event_at: Option<i64>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+fn is_zero(v: &u32) -> bool {
+    *v == 0
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Media {
+    pub mime: String,
+    pub size: u64,
+    pub width: u32,
+    pub height: u32,
+    pub seconds: u32,
+    pub file_name: String,
+    pub pages: u32,
+    pub waveform: Vec<u8>,
+    /// Absolute path once the file is on this computer.
+    pub path: Option<String>,
+    pub animated: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Quote {
+    pub id: String,
+    pub sender: String,
+    pub sender_name: String,
+    pub from_me: bool,
+    pub kind: Kind,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Poll {
+    pub options: Vec<String>,
+    /// 0 allows any number.
+    pub selectable: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Vote {
+    pub voter: String,
+    pub voter_name: String,
+    pub options: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Link {
+    pub url: String,
+    pub title: String,
+    pub description: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Location {
+    pub lat: f64,
+    pub lon: f64,
+    pub name: String,
+    pub address: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ContactCard {
+    pub name: String,
+    pub phone: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reaction {
+    pub sender: String,
+    pub sender_name: String,
+    pub emoji: String,
+    pub from_me: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Contact {
+    pub jid: String,
+    pub name: String,
+    pub about: String,
+    pub avatar: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Folder {
+    pub id: i64,
+    pub name: String,
+    pub icon: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Snippet {
+    pub id: i64,
+    pub shortcut: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Scheduled {
+    pub id: i64,
+    pub chat: String,
+    pub text: String,
+    pub at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reminder {
+    pub id: i64,
+    pub chat: String,
+    pub message: String,
+    pub text: String,
+    pub at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CallEntry {
+    pub id: String,
+    pub chat: String,
+    pub ts: i64,
+    pub video: bool,
+    pub from_me: bool,
+    pub missed: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Me {
+    pub jid: String,
+    pub lid: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Presence {
+    Online,
+    LastSeen(i64),
+    Hidden,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Activity {
+    Typing,
+    Recording,
+    Idle,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GroupInfo {
+    pub jid: String,
+    pub subject: String,
+    pub description: String,
+    pub created: i64,
+    pub members: Vec<Member>,
+    pub announce: bool,
+    pub locked: bool,
+    pub i_am_admin: bool,
+    pub ephemeral: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Member {
+    pub jid: String,
+    pub name: String,
+    pub admin: bool,
+    pub owner: bool,
+    pub me: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Connection {
+    Starting,
+    /// QR payload to show; refreshed by the server.
+    Pairing { qr: Option<String>, code: Option<String> },
+    Connecting,
+    Online,
+    Offline(String),
+    LoggedOut(String),
+}
+
+/// The user part of a JID, without server or device.
+pub fn user_of(jid: &str) -> &str {
+    let user = jid.split('@').next().unwrap_or(jid);
+    user.split(':').next().unwrap_or(user)
+}
+
+/// Removes the device suffix: `123:4@s.whatsapp.net` is the same person as `123@…`.
+pub fn bare(jid: &str) -> String {
+    match jid.split_once('@') {
+        Some((user, server)) => format!("{}@{server}", user.split(':').next().unwrap_or(user)),
+        None => jid.to_owned(),
+    }
+}
+
+/// `+31 6 1234 5678`-style grouping, good enough to read a number aloud.
+pub fn phone_label(jid: &str) -> String {
+    let user = user_of(jid);
+    if jid.ends_with("@lid") || user.is_empty() || !user.bytes().all(|b| b.is_ascii_digit()) {
+        return if jid.ends_with("@lid") { "Unknown contact".into() } else { user.to_owned() };
+    }
+    let cc = match user.as_bytes() {
+        [b'1' | b'7', ..] => 1,
+        [b'2', b'0' | b'7', ..] => 2,
+        [b'2', ..] => 3,
+        [b'3', b'5' | b'7' | b'8', ..] => 3,
+        [b'4', b'2', ..] => 3,
+        [b'5', b'0' | b'9', ..] => 3,
+        [b'6', b'7'..=b'9', ..] => 3,
+        [b'8', b'0' | b'5' | b'8', ..] => 3,
+        [b'9', b'6' | b'7' | b'9', ..] => 3,
+        _ => 2,
+    }
+    .min(user.len());
+    let (country, rest) = user.split_at(cc);
+    let mut out = format!("+{country}");
+    let mut left = rest;
+    while !left.is_empty() {
+        let take = if left.len() > 4 && left.len() % 3 != 1 { 3 } else { left.len().min(4) };
+        let take = if left.len() == 7 { 3 } else { take };
+        out.push(' ');
+        out.push_str(&left[..take]);
+        left = &left[take..];
+    }
+    out
+}
+
+pub fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+pub fn human_size(bytes: u64) -> String {
+    match bytes {
+        0..1_000 => format!("{bytes} B"),
+        1_000..1_000_000 => format!("{:.0} KB", bytes as f64 / 1e3),
+        1_000_000..1_000_000_000 => format!("{:.1} MB", bytes as f64 / 1e6),
+        _ => format!("{:.2} GB", bytes as f64 / 1e9),
+    }
+}
+
+pub fn clock(seconds: u32) -> String {
+    if seconds >= 3600 {
+        format!("{}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60)
+    } else {
+        format!("{}:{:02}", seconds / 60, seconds % 60)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jids() {
+        assert_eq!(bare("123:4@s.whatsapp.net"), "123@s.whatsapp.net");
+        assert_eq!(user_of("123:4@lid"), "123");
+        assert_eq!(ChatKind::of("1-2@g.us"), ChatKind::Group);
+    }
+
+    #[test]
+    fn phones_group_without_losing_digits() {
+        for user in ["15551234567", "31612345678", "919876543210", "4915112345678", "1", "12"] {
+            let label = phone_label(&format!("{user}@s.whatsapp.net"));
+            let digits: String = label.chars().filter(char::is_ascii_digit).collect();
+            assert_eq!(digits, user);
+        }
+    }
+
+    #[test]
+    fn kinds_round_trip() {
+        for k in [Kind::Voice, Kind::ViewOnce, Kind::Notice] {
+            assert_eq!(Kind::parse(k.as_str()), k);
+        }
+    }
+}

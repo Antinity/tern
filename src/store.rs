@@ -1,0 +1,1261 @@
+//! The local archive: SQLite with WAL and full-text search.
+//!
+//! The backend and the interface each open their own [`Store`] on the same file, so a page read
+//! for the screen never waits for a history import.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use parking_lot::Mutex;
+use rusqlite::{Connection, OptionalExtension, Row, params, types::Value};
+
+use crate::model::*;
+
+pub struct Store {
+    db: Mutex<Connection>,
+}
+
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS chats(
+  jid TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', last_ts INTEGER NOT NULL DEFAULT 0,
+  unread INTEGER NOT NULL DEFAULT 0, marked_unread INTEGER NOT NULL DEFAULT 0,
+  mentions INTEGER NOT NULL DEFAULT 0, pinned INTEGER NOT NULL DEFAULT 0,
+  archived INTEGER NOT NULL DEFAULT 0, muted_until INTEGER NOT NULL DEFAULT 0,
+  locked INTEGER NOT NULL DEFAULT 0, favorite INTEGER NOT NULL DEFAULT 0,
+  draft TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
+  ephemeral INTEGER NOT NULL DEFAULT 0, appearance TEXT, alert TEXT NOT NULL DEFAULT 'Default',
+  hidden INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS messages(
+  chat TEXT NOT NULL, id TEXT NOT NULL, sender TEXT NOT NULL, from_me INTEGER NOT NULL,
+  ts INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL DEFAULT '',
+  status INTEGER NOT NULL DEFAULT 1, starred INTEGER NOT NULL DEFAULT 0,
+  pinned INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0,
+  edited INTEGER NOT NULL DEFAULT 0, detail TEXT NOT NULL DEFAULT '{}',
+  thumb BLOB, raw BLOB, PRIMARY KEY(chat, id));
+CREATE INDEX IF NOT EXISTS messages_page ON messages(chat, ts, id);
+CREATE INDEX IF NOT EXISTS messages_starred ON messages(starred) WHERE starred = 1;
+CREATE INDEX IF NOT EXISTS messages_kind ON messages(chat, kind, ts);
+CREATE TABLE IF NOT EXISTS reactions(
+  chat TEXT NOT NULL, id TEXT NOT NULL, sender TEXT NOT NULL, emoji TEXT NOT NULL,
+  ts INTEGER NOT NULL, PRIMARY KEY(chat, id, sender)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS votes(
+  chat TEXT NOT NULL, id TEXT NOT NULL, voter TEXT NOT NULL, options TEXT NOT NULL,
+  ts INTEGER NOT NULL, PRIMARY KEY(chat, id, voter)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS receipts(
+  chat TEXT NOT NULL, id TEXT NOT NULL, who TEXT NOT NULL, status INTEGER NOT NULL,
+  ts INTEGER NOT NULL, PRIMARY KEY(chat, id, who, status)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS edits(
+  chat TEXT NOT NULL, id TEXT NOT NULL, ts INTEGER NOT NULL, text TEXT NOT NULL,
+  PRIMARY KEY(chat, id, ts)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS contacts(
+  jid TEXT PRIMARY KEY, saved_name TEXT NOT NULL DEFAULT '', push_name TEXT NOT NULL DEFAULT '',
+  about TEXT NOT NULL DEFAULT '', avatar TEXT, avatar_id TEXT, avatar_at INTEGER NOT NULL DEFAULT 0,
+  blocked INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS aliases(lid TEXT PRIMARY KEY, pn TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS folders(id INTEGER PRIMARY KEY, name TEXT NOT NULL, icon TEXT NOT NULL DEFAULT 'folder', position INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS folder_chats(folder INTEGER NOT NULL, chat TEXT NOT NULL, PRIMARY KEY(folder, chat)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS snippets(id INTEGER PRIMARY KEY, shortcut TEXT NOT NULL UNIQUE, text TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS scheduled(id INTEGER PRIMARY KEY, chat TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS reminders(id INTEGER PRIMARY KEY, chat TEXT NOT NULL, message TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS calls(id TEXT PRIMARY KEY, chat TEXT NOT NULL, ts INTEGER NOT NULL, video INTEGER NOT NULL, from_me INTEGER NOT NULL, missed INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS stickers(path TEXT PRIMARY KEY, used INTEGER NOT NULL, favorite INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(text, content='messages', content_rowid='rowid', tokenize="unicode61 remove_diacritics 2");
+CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
+  INSERT INTO search(rowid, text) VALUES (new.rowid, new.text); END;
+CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
+  INSERT INTO search(search, rowid, text) VALUES ('delete', old.rowid, old.text); END;
+CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE OF text ON messages BEGIN
+  INSERT INTO search(search, rowid, text) VALUES ('delete', old.rowid, old.text);
+  INSERT INTO search(rowid, text) VALUES (new.rowid, new.text); END;
+"#;
+
+/// A name for `jid`: address book, then what the person calls themselves.
+const NAME_OF: &str = "COALESCE(NULLIF(c.saved_name,''), NULLIF(c.push_name,''))";
+
+const MESSAGE_COLUMNS: &str = "m.id, m.chat, m.sender, m.from_me, m.ts, m.kind, m.text, m.status, \
+  m.starred, m.pinned, m.deleted, m.edited, m.detail, m.thumb IS NOT NULL, \
+  COALESCE(NULLIF(c.saved_name,''), NULLIF(c.push_name,''))";
+
+const MESSAGE_FROM: &str = "FROM messages m LEFT JOIN contacts c ON c.jid = m.sender";
+
+/// What the store needs to file a message; wire details stay in `raw`.
+#[derive(Clone, Debug, Default)]
+pub struct NewMessage {
+    pub id: String,
+    pub chat: String,
+    pub sender: String,
+    pub from_me: bool,
+    pub ts: i64,
+    pub kind: Kind,
+    pub text: String,
+    pub status: Delivery,
+    pub starred: bool,
+    pub detail: Detail,
+    pub thumb: Option<Vec<u8>>,
+    pub raw: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SearchFilter {
+    pub chat: Option<String>,
+    pub kind: Option<Kind>,
+    pub from_me: Option<bool>,
+    pub links: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChatStats {
+    pub total: u32,
+    pub mine: u32,
+    pub first_ts: i64,
+    pub media: u32,
+    pub voice_seconds: u64,
+    pub by_hour: [u32; 24],
+    pub by_weekday: [u32; 7],
+    pub by_month: Vec<(String, u32)>,
+    pub top_senders: Vec<(String, u32)>,
+    pub top_emoji: Vec<(String, u32)>,
+    pub words: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flag {
+    Archived,
+    Locked,
+    Favorite,
+    MarkedUnread,
+    Hidden,
+}
+
+impl Flag {
+    fn column(self) -> &'static str {
+        match self {
+            Flag::Archived => "archived",
+            Flag::Locked => "locked",
+            Flag::Favorite => "favorite",
+            Flag::MarkedUnread => "marked_unread",
+            Flag::Hidden => "hidden",
+        }
+    }
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self> {
+        let db = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+        db.busy_timeout(std::time::Duration::from_secs(10))?;
+        db.pragma_update(None, "journal_mode", "WAL")?;
+        db.pragma_update(None, "synchronous", "NORMAL")?;
+        db.pragma_update(None, "temp_store", "MEMORY")?;
+        db.pragma_update(None, "cache_size", -16_000)?;
+        db.execute_batch(SCHEMA)?;
+        Ok(Self { db: Mutex::new(db) })
+    }
+
+    /// Runs `work` in one transaction; used for history imports.
+    pub fn batch<T>(&self, work: impl FnOnce(&Tx) -> Result<T>) -> Result<T> {
+        let mut db = self.db.lock();
+        let tx = db.transaction()?;
+        let out = work(&Tx(&tx))?;
+        tx.commit()?;
+        Ok(out)
+    }
+
+    fn write<T>(&self, work: impl FnOnce(&Tx) -> Result<T>) -> Result<T> {
+        self.batch(work)
+    }
+
+    // ---- chats ----------------------------------------------------------------------------
+
+    pub fn chats(&self, me: &str) -> Result<Vec<Chat>> {
+        self.chats_where(me, "k.hidden = 0 AND k.jid <> 'status@broadcast'", &[])
+    }
+
+    pub fn chat(&self, me: &str, jid: &str) -> Result<Option<Chat>> {
+        Ok(self.chats_where(me, "k.jid = ?1", &[&jid])?.pop())
+    }
+
+    fn chats_where(&self, me: &str, filter: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Chat>> {
+        let db = self.db.lock();
+        let mut folders: HashMap<String, Vec<i64>> = HashMap::new();
+        {
+            let mut q = db.prepare_cached("SELECT chat, folder FROM folder_chats")?;
+            let mut rows = q.query([])?;
+            while let Some(r) = rows.next()? {
+                folders.entry(r.get(0)?).or_default().push(r.get(1)?);
+            }
+        }
+        let sql = format!(
+            "SELECT k.jid, k.name, k.last_ts, k.unread, k.marked_unread, k.mentions, k.pinned, \
+              k.archived, k.muted_until, k.locked, k.favorite, k.draft, k.note, k.ephemeral, \
+              k.appearance, k.alert, c.avatar, {NAME_OF}, \
+              m.from_me, m.sender, m.kind, m.text, m.status, m.deleted, \
+              COALESCE(NULLIF(s.saved_name,''), NULLIF(s.push_name,'')), m.detail \
+             FROM chats k LEFT JOIN contacts c ON c.jid = k.jid \
+             LEFT JOIN messages m ON m.rowid = (SELECT rowid FROM messages WHERE chat = k.jid \
+               ORDER BY ts DESC, rowid DESC LIMIT 1) \
+             LEFT JOIN contacts s ON s.jid = m.sender \
+             WHERE {filter} ORDER BY k.pinned DESC, k.last_ts DESC"
+        );
+        let mut q = db.prepare_cached(&sql)?;
+        let rows = q.query_map(args, |r| {
+            let jid: String = r.get(0)?;
+            let kind = ChatKind::of(&jid);
+            let stored: String = r.get(1)?;
+            let person: Option<String> = r.get(17)?;
+            let name = if jid == me {
+                "Message yourself".to_owned()
+            } else if kind == ChatKind::Direct {
+                person.or((!stored.is_empty()).then_some(stored)).unwrap_or_else(|| phone_label(&jid))
+            } else if stored.is_empty() {
+                person.unwrap_or_else(|| "Group".into())
+            } else {
+                stored
+            };
+            let preview = match r.get::<_, Option<bool>>(18)? {
+                Some(from_me) => {
+                    let sender: String = r.get(19)?;
+                    let kind = Kind::parse(&r.get::<_, String>(20)?);
+                    let mut text: String = r.get(21)?;
+                    if text.contains('@') {
+                        let detail: Detail = serde_json::from_str(&r.get::<_, String>(25)?).unwrap_or_default();
+                        text = name_mentions(&text, &detail.mentions);
+                    }
+                    Some(Preview {
+                        from_me,
+                        sender: r.get::<_, Option<String>>(24)?.unwrap_or_else(|| phone_label(&sender)),
+                        kind,
+                        text,
+                        status: Delivery::from_i64(r.get(22)?),
+                        deleted: r.get(23)?,
+                    })
+                }
+                None => None,
+            };
+            let alert: String = r.get(15)?;
+            Ok(Chat {
+                folders: folders.remove(&jid).unwrap_or_default(),
+                jid,
+                name,
+                kind,
+                last_ts: r.get(2)?,
+                preview,
+                unread: r.get(3)?,
+                marked_unread: r.get(4)?,
+                mentions: r.get(5)?,
+                pinned: r.get(6)?,
+                archived: r.get(7)?,
+                muted_until: r.get(8)?,
+                locked: r.get(9)?,
+                favorite: r.get(10)?,
+                draft: r.get(11)?,
+                note: r.get(12)?,
+                ephemeral: r.get(13)?,
+                appearance: r.get(14)?,
+                alert: match alert.as_str() {
+                    "Always" => AlertRule::Always,
+                    "MentionsOnly" => AlertRule::MentionsOnly,
+                    "Never" => AlertRule::Never,
+                    _ => AlertRule::Default,
+                },
+                avatar: r.get(16)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_flag(&self, chat: &str, flag: Flag, on: bool) -> Result<()> {
+        self.exec(&format!("UPDATE chats SET {} = ?2 WHERE jid = ?1", flag.column()), params![chat, on])
+    }
+
+    pub fn set_pinned(&self, chat: &str, at: i64) -> Result<()> {
+        self.exec("UPDATE chats SET pinned = ?2 WHERE jid = ?1", params![chat, at])
+    }
+
+    pub fn set_muted(&self, chat: &str, until: i64) -> Result<()> {
+        self.exec("UPDATE chats SET muted_until = ?2 WHERE jid = ?1", params![chat, until])
+    }
+
+    pub fn set_draft(&self, chat: &str, draft: &str) -> Result<()> {
+        self.exec("UPDATE chats SET draft = ?2 WHERE jid = ?1", params![chat, draft])
+    }
+
+    pub fn set_note(&self, chat: &str, note: &str) -> Result<()> {
+        self.exec("UPDATE chats SET note = ?2 WHERE jid = ?1", params![chat, note])
+    }
+
+    pub fn set_ephemeral(&self, chat: &str, seconds: u32) -> Result<()> {
+        self.exec("UPDATE chats SET ephemeral = ?2 WHERE jid = ?1", params![chat, seconds])
+    }
+
+    pub fn set_chat_appearance(&self, chat: &str, json: Option<&str>) -> Result<()> {
+        self.exec("UPDATE chats SET appearance = ?2 WHERE jid = ?1", params![chat, json])
+    }
+
+    pub fn set_alert(&self, chat: &str, rule: AlertRule) -> Result<()> {
+        self.exec("UPDATE chats SET alert = ?2 WHERE jid = ?1", params![chat, format!("{rule:?}")])
+    }
+
+    pub fn set_chat_name(&self, chat: &str, name: &str) -> Result<()> {
+        self.write(|tx| {
+            tx.ensure_chat(chat, 0)?;
+            tx.exec("UPDATE chats SET name = ?2 WHERE jid = ?1", params![chat, name])
+        })
+    }
+
+    /// Clears the counters and returns the unread incoming messages, oldest first.
+    pub fn mark_read(&self, chat: &str) -> Result<Vec<(String, String)>> {
+        self.write(|tx| {
+            let unread: i64 = tx
+                .0
+                .query_row("SELECT unread FROM chats WHERE jid = ?1", [chat], |r| r.get(0))
+                .optional()?
+                .unwrap_or(0);
+            let ids = {
+                let mut q = tx.0.prepare_cached(
+                    "SELECT id, sender FROM messages WHERE chat = ?1 AND from_me = 0 AND kind <> 'notice' \
+                     ORDER BY ts DESC, rowid DESC LIMIT ?2",
+                )?;
+                let mut v: Vec<(String, String)> =
+                    q.query_map(params![chat, unread], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+                v.reverse();
+                v
+            };
+            tx.exec("UPDATE chats SET unread = 0, mentions = 0, marked_unread = 0 WHERE jid = ?1", [chat])?;
+            Ok(ids)
+        })
+    }
+
+    pub fn clear_chat(&self, chat: &str, keep_starred: bool) -> Result<()> {
+        self.write(|tx| {
+            tx.exec("DELETE FROM messages WHERE chat = ?1 AND (starred = 0 OR ?2 = 0)", params![chat, keep_starred])?;
+            tx.exec("UPDATE chats SET unread = 0, mentions = 0 WHERE jid = ?1", [chat])
+        })
+    }
+
+    pub fn delete_chat(&self, chat: &str) -> Result<()> {
+        self.write(|tx| {
+            for sql in [
+                "DELETE FROM messages WHERE chat = ?1",
+                "DELETE FROM reactions WHERE chat = ?1",
+                "DELETE FROM votes WHERE chat = ?1",
+                "DELETE FROM receipts WHERE chat = ?1",
+                "DELETE FROM edits WHERE chat = ?1",
+                "DELETE FROM folder_chats WHERE chat = ?1",
+                "DELETE FROM chats WHERE jid = ?1",
+            ] {
+                tx.exec(sql, [chat])?;
+            }
+            Ok(())
+        })
+    }
+
+    // ---- messages -------------------------------------------------------------------------
+
+    fn messages(&self, tail: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Message>> {
+        let db = self.db.lock();
+        let mut q = db.prepare_cached(&format!("SELECT {MESSAGE_COLUMNS} {MESSAGE_FROM} {tail}"))?;
+        let mut list: Vec<Message> = q.query_map(args, read_message)?.collect::<rusqlite::Result<_>>()?;
+        let mut react = db.prepare_cached(&format!(
+            "SELECT r.sender, r.emoji, {NAME_OF} FROM reactions r LEFT JOIN contacts c ON c.jid = r.sender \
+             WHERE r.chat = ?1 AND r.id = ?2 ORDER BY r.ts"
+        ))?;
+        let mut votes = db.prepare_cached(&format!(
+            "SELECT v.voter, v.options, {NAME_OF} FROM votes v LEFT JOIN contacts c ON c.jid = v.voter \
+             WHERE v.chat = ?1 AND v.id = ?2 ORDER BY v.ts"
+        ))?;
+        let me: String = db
+            .query_row("SELECT value FROM kv WHERE key = 'me'", [], |r| r.get(0))
+            .optional()?
+            .unwrap_or_default();
+        for m in &mut list {
+            m.reactions = react
+                .query_map(params![m.chat, m.id], |r| {
+                    let sender: String = r.get(0)?;
+                    let from_me = sender == me;
+                    Ok(Reaction {
+                        sender_name: if from_me {
+                            "You".into()
+                        } else {
+                            r.get::<_, Option<String>>(2)?.unwrap_or_else(|| phone_label(&sender))
+                        },
+                        from_me,
+                        emoji: r.get(1)?,
+                        sender,
+                    })
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            if m.kind == Kind::Poll {
+                m.votes = votes
+                    .query_map(params![m.chat, m.id], |r| {
+                        let voter: String = r.get(0)?;
+                        Ok(Vote {
+                            voter_name: if voter == me {
+                                "You".into()
+                            } else {
+                                r.get::<_, Option<String>>(2)?.unwrap_or_else(|| phone_label(&voter))
+                            },
+                            options: serde_json::from_str(&r.get::<_, String>(1)?).unwrap_or_default(),
+                            voter,
+                        })
+                    })?
+                    .collect::<rusqlite::Result<_>>()?;
+            }
+        }
+        Ok(list)
+    }
+
+    /// The newest `limit` messages older than `before`, oldest first.
+    pub fn page_before(&self, chat: &str, before: Option<(i64, &str)>, limit: usize) -> Result<Vec<Message>> {
+        let limit = limit as i64;
+        let mut list = match before {
+            Some((ts, id)) => self.messages(
+                "WHERE m.chat = ?1 AND (m.ts < ?2 OR (m.ts = ?2 AND m.rowid < \
+                 (SELECT rowid FROM messages WHERE chat = ?1 AND id = ?3))) ORDER BY m.ts DESC, m.rowid DESC LIMIT ?4",
+                &[&chat, &ts, &id, &limit],
+            )?,
+            None => self.messages("WHERE m.chat = ?1 ORDER BY m.ts DESC, m.rowid DESC LIMIT ?2", &[&chat, &limit])?,
+        };
+        list.reverse();
+        Ok(list)
+    }
+
+    /// Everything from `ts` on, for jumping back to a date or an old message.
+    pub fn page_from(&self, chat: &str, ts: i64) -> Result<Vec<Message>> {
+        self.messages("WHERE m.chat = ?1 AND m.ts >= ?2 ORDER BY m.ts, m.rowid LIMIT 5000", &[&chat, &ts])
+    }
+
+    pub fn message(&self, chat: &str, id: &str) -> Result<Option<Message>> {
+        Ok(self.messages("WHERE m.chat = ?1 AND m.id = ?2", &[&chat, &id])?.pop())
+    }
+
+    pub fn starred(&self) -> Result<Vec<Message>> {
+        self.messages(
+            "WHERE m.starred = 1 AND m.chat NOT IN (SELECT jid FROM chats WHERE locked = 1) ORDER BY m.ts DESC LIMIT 500",
+            &[],
+        )
+    }
+
+    pub fn pinned_messages(&self, chat: &str) -> Result<Vec<Message>> {
+        self.messages("WHERE m.chat = ?1 AND m.pinned = 1 AND m.deleted = 0 ORDER BY m.ts DESC LIMIT 3", &[&chat])
+    }
+
+    pub fn gallery(&self, chat: &str, kinds: &[Kind], limit: usize) -> Result<Vec<Message>> {
+        let list = kinds.iter().map(|k| format!("'{}'", k.as_str())).collect::<Vec<_>>().join(",");
+        self.messages(
+            &format!("WHERE m.chat = ?1 AND m.deleted = 0 AND m.kind IN ({list}) ORDER BY m.ts DESC LIMIT ?2"),
+            &[&chat, &(limit as i64)],
+        )
+    }
+
+    pub fn links(&self, chat: &str, limit: usize) -> Result<Vec<Message>> {
+        self.messages(
+            "WHERE m.chat = ?1 AND m.deleted = 0 AND (m.text LIKE '%http://%' OR m.text LIKE '%https://%') ORDER BY m.ts DESC LIMIT ?2",
+            &[&chat, &(limit as i64)],
+        )
+    }
+
+    /// Status posts of the last day, newest author last.
+    pub fn statuses(&self) -> Result<Vec<Message>> {
+        self.messages("WHERE m.chat = 'status@broadcast' AND m.deleted = 0 AND m.ts > ?1 ORDER BY m.ts", &[&(now() - 86_400)])
+    }
+
+    pub fn search(&self, query: &str, filter: &SearchFilter, limit: usize) -> Result<Vec<Message>> {
+        let terms = fts_query(query);
+        let mut sql = String::from("WHERE m.deleted = 0 AND m.kind <> 'notice' ");
+        let mut args: Vec<Value> = Vec::new();
+        if !terms.is_empty() {
+            args.push(terms.into());
+            sql.push_str(&format!("AND m.rowid IN (SELECT rowid FROM search WHERE search MATCH ?{}) ", args.len()));
+        }
+        if let Some(chat) = &filter.chat {
+            args.push(chat.clone().into());
+            sql.push_str(&format!("AND m.chat = ?{} ", args.len()));
+        } else {
+            sql.push_str("AND m.chat <> 'status@broadcast' AND m.chat NOT IN (SELECT jid FROM chats WHERE locked = 1) ");
+        }
+        if let Some(kind) = filter.kind {
+            args.push(kind.as_str().to_owned().into());
+            sql.push_str(&format!("AND m.kind = ?{} ", args.len()));
+        }
+        if let Some(mine) = filter.from_me {
+            args.push((mine as i64).into());
+            sql.push_str(&format!("AND m.from_me = ?{} ", args.len()));
+        }
+        if filter.links {
+            sql.push_str("AND m.text LIKE '%http%' ");
+        }
+        args.push((limit as i64).into());
+        sql.push_str(&format!("ORDER BY m.ts DESC LIMIT ?{}", args.len()));
+        let refs: Vec<&dyn rusqlite::ToSql> = args.iter().map(|v| v as _).collect();
+        self.messages(&sql, &refs)
+    }
+
+    pub fn thumb(&self, chat: &str, id: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .db
+            .lock()
+            .prepare_cached("SELECT thumb FROM messages WHERE chat = ?1 AND id = ?2")?
+            .query_row([chat, id], |r| r.get(0))
+            .optional()?
+            .flatten())
+    }
+
+    pub fn raw(&self, chat: &str, id: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .db
+            .lock()
+            .query_row("SELECT raw FROM messages WHERE chat = ?1 AND id = ?2", [chat, id], |r| r.get(0))
+            .optional()?
+            .flatten())
+    }
+
+    pub fn oldest(&self, chat: &str) -> Result<Option<(String, bool, i64)>> {
+        Ok(self
+            .db
+            .lock()
+            .query_row(
+                "SELECT id, from_me, ts FROM messages WHERE chat = ?1 AND kind <> 'notice' ORDER BY ts, rowid LIMIT 1",
+                [chat],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?)
+    }
+
+    /// Files a live message and updates the chat's counters. Returns false for a duplicate.
+    pub fn insert(&self, m: &NewMessage, count_unread: bool, mentions_me: bool) -> Result<bool> {
+        self.write(|tx| {
+            let fresh = tx.insert(m)?;
+            if fresh && count_unread && !m.from_me && m.kind != Kind::Notice {
+                tx.exec(
+                    "UPDATE chats SET unread = unread + 1, mentions = mentions + ?2 WHERE jid = ?1",
+                    params![m.chat, mentions_me],
+                )?;
+            }
+            Ok(fresh)
+        })
+    }
+
+    pub fn set_status(&self, chat: &str, id: &str, status: Delivery) -> Result<bool> {
+        // Receipts arrive out of order; a message never goes back from read to delivered.
+        let n = self.db.lock().execute(
+            "UPDATE messages SET status = ?3 WHERE chat = ?1 AND id = ?2 AND from_me = 1 AND (status < ?3 OR ?3 = 0)",
+            params![chat, id, status as i64],
+        )?;
+        Ok(n > 0)
+    }
+
+    pub fn replace_id(&self, chat: &str, old: &str, new: &str, ts: i64) -> Result<()> {
+        self.exec("UPDATE OR REPLACE messages SET id = ?3, ts = MAX(ts, ?4) WHERE chat = ?1 AND id = ?2", params![chat, old, new, ts])
+    }
+
+    pub fn set_receipt(&self, chat: &str, id: &str, who: &str, status: Delivery, ts: i64) -> Result<()> {
+        self.exec(
+            "INSERT OR IGNORE INTO receipts(chat, id, who, status, ts) VALUES (?1,?2,?3,?4,?5)",
+            params![chat, id, who, status as i64, ts],
+        )
+    }
+
+    /// (name, status, time), newest first.
+    pub fn receipts(&self, chat: &str, id: &str) -> Result<Vec<(String, Delivery, i64)>> {
+        let db = self.db.lock();
+        let mut q = db.prepare_cached(&format!(
+            "SELECT r.who, r.status, r.ts, {NAME_OF} FROM receipts r LEFT JOIN contacts c ON c.jid = r.who \
+             WHERE r.chat = ?1 AND r.id = ?2 ORDER BY r.ts DESC"
+        ))?;
+        let rows = q.query_map([chat, id], |r| {
+            let who: String = r.get(0)?;
+            Ok((
+                r.get::<_, Option<String>>(3)?.unwrap_or_else(|| phone_label(&who)),
+                Delivery::from_i64(r.get(1)?),
+                r.get(2)?,
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn edits(&self, chat: &str, id: &str) -> Result<Vec<(i64, String)>> {
+        let db = self.db.lock();
+        let mut q = db.prepare_cached("SELECT ts, text FROM edits WHERE chat = ?1 AND id = ?2 ORDER BY ts")?;
+        Ok(q.query_map([chat, id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Applies an edit, keeping what the message said before.
+    pub fn edit(&self, chat: &str, id: &str, text: &str, ts: i64) -> Result<()> {
+        self.write(|tx| tx.edit(chat, id, text, ts))
+    }
+
+    pub fn set_starred(&self, chat: &str, id: &str, on: bool) -> Result<()> {
+        self.exec("UPDATE messages SET starred = ?3 WHERE chat = ?1 AND id = ?2", params![chat, id, on])
+    }
+
+    pub fn set_message_pinned(&self, chat: &str, id: &str, on: bool) -> Result<()> {
+        self.exec("UPDATE messages SET pinned = ?3 WHERE chat = ?1 AND id = ?2", params![chat, id, on])
+    }
+
+    /// Marks a message deleted for everyone. `keep` leaves its content readable on this computer.
+    pub fn revoke(&self, chat: &str, id: &str, keep: bool) -> Result<()> {
+        if keep {
+            self.exec("UPDATE messages SET deleted = 1 WHERE chat = ?1 AND id = ?2", params![chat, id])
+        } else {
+            self.exec(
+                "UPDATE messages SET deleted = 1, text = '', detail = '{}', thumb = NULL, raw = NULL WHERE chat = ?1 AND id = ?2",
+                params![chat, id],
+            )
+        }
+    }
+
+    pub fn delete_message(&self, chat: &str, id: &str) -> Result<()> {
+        self.exec("DELETE FROM messages WHERE chat = ?1 AND id = ?2", params![chat, id])
+    }
+
+    pub fn update_detail(&self, chat: &str, id: &str, change: impl FnOnce(&mut Detail)) -> Result<()> {
+        self.write(|tx| {
+            let json: Option<String> = tx
+                .0
+                .query_row("SELECT detail FROM messages WHERE chat = ?1 AND id = ?2", [chat, id], |r| r.get(0))
+                .optional()?;
+            let Some(json) = json else { return Ok(()) };
+            let mut detail: Detail = serde_json::from_str(&json).unwrap_or_default();
+            change(&mut detail);
+            tx.exec(
+                "UPDATE messages SET detail = ?3 WHERE chat = ?1 AND id = ?2",
+                params![chat, id, serde_json::to_string(&detail)?],
+            )
+        })
+    }
+
+    pub fn set_raw(&self, chat: &str, id: &str, raw: &[u8]) -> Result<()> {
+        self.exec("UPDATE messages SET raw = ?3 WHERE chat = ?1 AND id = ?2", params![chat, id, raw])
+    }
+
+    pub fn react(&self, chat: &str, id: &str, sender: &str, emoji: &str, ts: i64) -> Result<()> {
+        self.write(|tx| tx.react(chat, id, sender, emoji, ts))
+    }
+
+    pub fn vote(&self, chat: &str, id: &str, voter: &str, options: &[String], ts: i64) -> Result<()> {
+        self.exec(
+            "INSERT OR REPLACE INTO votes(chat, id, voter, options, ts) VALUES (?1,?2,?3,?4,?5)",
+            params![chat, id, voter, serde_json::to_string(options)?, ts],
+        )
+    }
+
+    /// Messages whose disappearing timer has run out.
+    pub fn purge_expired(&self) -> Result<usize> {
+        Ok(self.db.lock().execute(
+            "DELETE FROM messages WHERE detail LIKE '%\"ephemeral\":%' AND starred = 0 \
+             AND ts + json_extract(detail, '$.ephemeral') < ?1",
+            [now()],
+        )?)
+    }
+
+    // ---- people ---------------------------------------------------------------------------
+
+    pub fn contacts(&self) -> Result<Vec<Contact>> {
+        let db = self.db.lock();
+        let mut q = db.prepare_cached(
+            "SELECT jid, COALESCE(NULLIF(saved_name,''), push_name), about, avatar FROM contacts \
+             WHERE jid LIKE '%@s.whatsapp.net' AND (saved_name <> '' OR push_name <> '') \
+             ORDER BY saved_name = '', 2 COLLATE NOCASE",
+        )?;
+        Ok(q.query_map([], |r| Ok(Contact { jid: r.get(0)?, name: r.get(1)?, about: r.get(2)?, avatar: r.get(3)? }))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn contact(&self, jid: &str) -> Result<Option<Contact>> {
+        Ok(self
+            .db
+            .lock()
+            .query_row(
+                "SELECT jid, COALESCE(NULLIF(saved_name,''), push_name), about, avatar FROM contacts WHERE jid = ?1",
+                [jid],
+                |r| Ok(Contact { jid: r.get(0)?, name: r.get(1)?, about: r.get(2)?, avatar: r.get(3)? }),
+            )
+            .optional()?)
+    }
+
+    pub fn name_of(&self, jid: &str) -> String {
+        self.contact(jid)
+            .ok()
+            .flatten()
+            .map(|c| c.name)
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| phone_label(jid))
+    }
+
+    pub fn set_push_name(&self, jid: &str, name: &str) -> Result<()> {
+        self.write(|tx| tx.push_name(jid, name))
+    }
+
+    pub fn set_saved_name(&self, jid: &str, name: &str) -> Result<()> {
+        self.exec(
+            "INSERT INTO contacts(jid, saved_name) VALUES (?1, ?2) ON CONFLICT(jid) DO UPDATE SET saved_name = ?2",
+            params![jid, name],
+        )
+    }
+
+    pub fn set_about(&self, jid: &str, about: &str) -> Result<()> {
+        self.exec(
+            "INSERT INTO contacts(jid, about) VALUES (?1, ?2) ON CONFLICT(jid) DO UPDATE SET about = ?2",
+            params![jid, about],
+        )
+    }
+
+    pub fn set_avatar(&self, jid: &str, path: Option<&str>, id: Option<&str>) -> Result<()> {
+        self.exec(
+            "INSERT INTO contacts(jid, avatar, avatar_id, avatar_at) VALUES (?1,?2,?3,?4) \
+             ON CONFLICT(jid) DO UPDATE SET avatar = ?2, avatar_id = ?3, avatar_at = ?4",
+            params![jid, path, id, now()],
+        )
+    }
+
+    /// When this picture was last asked for; 0 is never.
+    pub fn avatar_checked(&self, jid: &str) -> Result<i64> {
+        Ok(self
+            .db
+            .lock()
+            .query_row("SELECT avatar_at FROM contacts WHERE jid = ?1", [jid], |r| r.get(0))
+            .optional()?
+            .unwrap_or(0))
+    }
+
+    pub fn set_blocked(&self, jids: &[String]) -> Result<()> {
+        self.write(|tx| {
+            tx.exec("UPDATE contacts SET blocked = 0 WHERE blocked = 1", [])?;
+            for jid in jids {
+                tx.exec(
+                    "INSERT INTO contacts(jid, blocked) VALUES (?1, 1) ON CONFLICT(jid) DO UPDATE SET blocked = 1",
+                    [jid],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn blocked(&self) -> Result<Vec<String>> {
+        let db = self.db.lock();
+        let mut q = db.prepare_cached("SELECT jid FROM contacts WHERE blocked = 1")?;
+        Ok(q.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Learns that a hidden id and a phone number are one person, and folds their rows together.
+    pub fn learn_alias(&self, lid: &str, pn: &str) -> Result<bool> {
+        self.write(|tx| tx.learn_alias(lid, pn))
+    }
+
+    /// The phone-number JID for a hidden id when it is known.
+    pub fn canonical(&self, jid: &str) -> String {
+        let jid = bare(jid);
+        if !jid.ends_with("@lid") {
+            return jid;
+        }
+        self.db
+            .lock()
+            .query_row("SELECT pn FROM aliases WHERE lid = ?1", [&jid], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten()
+            .unwrap_or(jid)
+    }
+
+    // ---- folders, snippets, schedule, reminders -------------------------------------------
+
+    pub fn folders(&self) -> Result<Vec<Folder>> {
+        let db = self.db.lock();
+        let mut q = db.prepare_cached("SELECT id, name, icon FROM folders ORDER BY position, id")?;
+        Ok(q.query_map([], |r| Ok(Folder { id: r.get(0)?, name: r.get(1)?, icon: r.get(2)? }))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn add_folder(&self, name: &str) -> Result<i64> {
+        let db = self.db.lock();
+        db.execute("INSERT INTO folders(name, position) VALUES (?1, (SELECT COUNT(*) FROM folders))", [name])?;
+        Ok(db.last_insert_rowid())
+    }
+
+    pub fn remove_folder(&self, id: i64) -> Result<()> {
+        self.write(|tx| {
+            tx.exec("DELETE FROM folder_chats WHERE folder = ?1", [id])?;
+            tx.exec("DELETE FROM folders WHERE id = ?1", [id])
+        })
+    }
+
+    pub fn set_in_folder(&self, id: i64, chat: &str, on: bool) -> Result<()> {
+        if on {
+            self.exec("INSERT OR IGNORE INTO folder_chats(folder, chat) VALUES (?1, ?2)", params![id, chat])
+        } else {
+            self.exec("DELETE FROM folder_chats WHERE folder = ?1 AND chat = ?2", params![id, chat])
+        }
+    }
+
+    pub fn snippets(&self) -> Result<Vec<Snippet>> {
+        let db = self.db.lock();
+        let mut q = db.prepare_cached("SELECT id, shortcut, text FROM snippets ORDER BY shortcut")?;
+        Ok(q.query_map([], |r| Ok(Snippet { id: r.get(0)?, shortcut: r.get(1)?, text: r.get(2)? }))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn save_snippet(&self, shortcut: &str, text: &str) -> Result<()> {
+        self.exec(
+            "INSERT INTO snippets(shortcut, text) VALUES (?1, ?2) ON CONFLICT(shortcut) DO UPDATE SET text = ?2",
+            params![shortcut, text],
+        )
+    }
+
+    pub fn remove_snippet(&self, id: i64) -> Result<()> {
+        self.exec("DELETE FROM snippets WHERE id = ?1", [id])
+    }
+
+    pub fn schedule(&self, chat: &str, text: &str, at: i64) -> Result<()> {
+        self.exec("INSERT INTO scheduled(chat, text, at) VALUES (?1,?2,?3)", params![chat, text, at])
+    }
+
+    pub fn scheduled(&self) -> Result<Vec<Scheduled>> {
+        let db = self.db.lock();
+        let mut q = db.prepare_cached("SELECT id, chat, text, at FROM scheduled ORDER BY at")?;
+        Ok(q.query_map([], |r| Ok(Scheduled { id: r.get(0)?, chat: r.get(1)?, text: r.get(2)?, at: r.get(3)? }))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Removes a scheduled message; true when it was still there, so it is sent once.
+    pub fn take_scheduled(&self, id: i64) -> Result<bool> {
+        Ok(self.db.lock().execute("DELETE FROM scheduled WHERE id = ?1", [id])? > 0)
+    }
+
+    pub fn remind(&self, chat: &str, message: &str, text: &str, at: i64) -> Result<()> {
+        self.exec("INSERT INTO reminders(chat, message, text, at) VALUES (?1,?2,?3,?4)", params![chat, message, text, at])
+    }
+
+    pub fn reminders(&self) -> Result<Vec<Reminder>> {
+        let db = self.db.lock();
+        let mut q = db.prepare_cached("SELECT id, chat, message, text, at FROM reminders ORDER BY at")?;
+        Ok(q.query_map([], |r| {
+            Ok(Reminder { id: r.get(0)?, chat: r.get(1)?, message: r.get(2)?, text: r.get(3)?, at: r.get(4)? })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn remove_reminder(&self, id: i64) -> Result<()> {
+        self.exec("DELETE FROM reminders WHERE id = ?1", [id])
+    }
+
+    // ---- calls, stickers, settings --------------------------------------------------------
+
+    pub fn log_call(&self, c: &CallEntry) -> Result<()> {
+        self.exec(
+            "INSERT INTO calls(id, chat, ts, video, from_me, missed) VALUES (?1,?2,?3,?4,?5,?6) \
+             ON CONFLICT(id) DO UPDATE SET missed = ?6",
+            params![c.id, c.chat, c.ts, c.video, c.from_me, c.missed],
+        )
+    }
+
+    pub fn calls(&self) -> Result<Vec<CallEntry>> {
+        let db = self.db.lock();
+        let mut q = db.prepare_cached("SELECT id, chat, ts, video, from_me, missed FROM calls ORDER BY ts DESC LIMIT 300")?;
+        Ok(q.query_map([], |r| {
+            Ok(CallEntry {
+                id: r.get(0)?,
+                chat: r.get(1)?,
+                ts: r.get(2)?,
+                video: r.get(3)?,
+                from_me: r.get(4)?,
+                missed: r.get(5)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn use_sticker(&self, path: &str) -> Result<()> {
+        self.exec(
+            "INSERT INTO stickers(path, used) VALUES (?1, ?2) ON CONFLICT(path) DO UPDATE SET used = ?2",
+            params![path, now()],
+        )
+    }
+
+    pub fn stickers(&self) -> Result<Vec<String>> {
+        let db = self.db.lock();
+        let mut q = db.prepare_cached("SELECT path FROM stickers ORDER BY favorite DESC, used DESC LIMIT 200")?;
+        let list: Vec<String> = q.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(list.into_iter().filter(|p| Path::new(p).exists()).collect())
+    }
+
+    pub fn get(&self, key: &str) -> Option<String> {
+        self.db.lock().query_row("SELECT value FROM kv WHERE key = ?1", [key], |r| r.get(0)).optional().ok().flatten()
+    }
+
+    pub fn set(&self, key: &str, value: &str) -> Result<()> {
+        self.exec("INSERT OR REPLACE INTO kv(key, value) VALUES (?1, ?2)", params![key, value])
+    }
+
+    // ---- insight --------------------------------------------------------------------------
+
+    pub fn stats(&self, chat: &str) -> Result<ChatStats> {
+        use chrono::{Datelike, Local, TimeZone, Timelike};
+        let db = self.db.lock();
+        let mut s = ChatStats::default();
+        let mut senders: HashMap<String, u32> = HashMap::new();
+        let mut months: std::collections::BTreeMap<(i32, u32), u32> = Default::default();
+        let mut emoji: HashMap<String, u32> = HashMap::new();
+        let mut q = db.prepare(&format!(
+            "SELECT m.ts, m.from_me, m.kind, m.text, m.detail, m.sender, {NAME_OF} {MESSAGE_FROM} \
+             WHERE m.chat = ?1 AND m.kind <> 'notice' ORDER BY m.ts"
+        ))?;
+        let mut rows = q.query([chat])?;
+        while let Some(r) = rows.next()? {
+            let ts: i64 = r.get(0)?;
+            let mine: bool = r.get(1)?;
+            let kind = Kind::parse(&r.get::<_, String>(2)?);
+            let text: String = r.get(3)?;
+            s.total += 1;
+            s.mine += mine as u32;
+            if s.first_ts == 0 {
+                s.first_ts = ts;
+            }
+            if kind.has_media() {
+                s.media += 1;
+                if kind == Kind::Voice {
+                    let d: Detail = serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default();
+                    s.voice_seconds += d.media.map_or(0, |m| m.seconds as u64);
+                }
+            }
+            s.words += text.split_whitespace().count() as u64;
+            use unicode_segmentation::UnicodeSegmentation;
+            for g in text.graphemes(true).filter(|g| !g.is_ascii() && emojis::get(g).is_some()) {
+                *emoji.entry(g.to_owned()).or_default() += 1;
+            }
+            if let Some(t) = Local.timestamp_opt(ts, 0).single() {
+                s.by_hour[t.hour() as usize] += 1;
+                s.by_weekday[t.weekday().num_days_from_monday() as usize] += 1;
+                *months.entry((t.year(), t.month())).or_default() += 1;
+            }
+            let name = if mine {
+                "You".to_owned()
+            } else {
+                let sender: String = r.get(5)?;
+                r.get::<_, Option<String>>(6)?.unwrap_or_else(|| phone_label(&sender))
+            };
+            *senders.entry(name).or_default() += 1;
+        }
+        s.by_month = months
+            .into_iter()
+            .map(|((y, m), n)| {
+                let names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+                (format!("{} {:02}", names[m as usize - 1], y % 100), n)
+            })
+            .collect();
+        s.top_senders = top(senders, 6);
+        s.top_emoji = top(emoji, 8);
+        Ok(s)
+    }
+
+    /// Bytes and file count of downloaded media, per chat, largest first.
+    pub fn storage(&self) -> Result<Vec<(String, u64, u32)>> {
+        let db = self.db.lock();
+        let mut q = db.prepare(
+            "SELECT chat, SUM(json_extract(detail, '$.media.size')), COUNT(*) FROM messages \
+             WHERE json_extract(detail, '$.media.path') IS NOT NULL GROUP BY chat ORDER BY 2 DESC",
+        )?;
+        Ok(q.query_map([], |r| Ok((r.get(0)?, r.get::<_, Option<i64>>(1)?.unwrap_or(0) as u64, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Forgets downloaded files and returns their paths for deletion.
+    pub fn release_media(&self, chat: Option<&str>) -> Result<Vec<String>> {
+        self.write(|tx| {
+            let paths = {
+                let mut q = tx.0.prepare(
+                    "SELECT json_extract(detail, '$.media.path') FROM messages \
+                     WHERE json_extract(detail, '$.media.path') IS NOT NULL AND (?1 IS NULL OR chat = ?1) AND raw IS NOT NULL",
+                )?;
+                q.query_map([chat], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?
+            };
+            tx.exec(
+                "UPDATE messages SET detail = json_remove(detail, '$.media.path') \
+                 WHERE json_extract(detail, '$.media.path') IS NOT NULL AND (?1 IS NULL OR chat = ?1) AND raw IS NOT NULL",
+                [chat],
+            )?;
+            Ok(paths)
+        })
+    }
+
+    pub fn wipe(&self) -> Result<()> {
+        self.write(|tx| {
+            for t in [
+                "messages", "chats", "reactions", "votes", "receipts", "edits", "contacts", "aliases",
+                "folder_chats", "scheduled", "reminders", "calls", "kv",
+            ] {
+                tx.exec(&format!("DELETE FROM {t}"), [])?;
+            }
+            Ok(())
+        })
+    }
+
+    fn exec(&self, sql: &str, args: impl rusqlite::Params) -> Result<()> {
+        self.db.lock().prepare_cached(sql)?.execute(args)?;
+        Ok(())
+    }
+}
+
+/// Writes inside one transaction.
+pub struct Tx<'a>(&'a rusqlite::Transaction<'a>);
+
+impl Tx<'_> {
+    fn exec(&self, sql: &str, args: impl rusqlite::Params) -> Result<()> {
+        self.0.prepare_cached(sql)?.execute(args)?;
+        Ok(())
+    }
+
+    pub fn ensure_chat(&self, jid: &str, ts: i64) -> Result<()> {
+        self.exec(
+            "INSERT INTO chats(jid, last_ts) VALUES (?1, ?2) \
+             ON CONFLICT(jid) DO UPDATE SET last_ts = MAX(last_ts, ?2), hidden = 0",
+            params![jid, ts],
+        )
+    }
+
+    /// Chat facts from a history sync; only fills in what the phone knows better.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sync_chat(&self, jid: &str, name: &str, ts: i64, unread: u32, pinned: i64, archived: bool, muted: i64, ephemeral: u32) -> Result<()> {
+        self.exec(
+            "INSERT INTO chats(jid, name, last_ts, unread, pinned, archived, muted_until, ephemeral) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(jid) DO UPDATE SET \
+             name = CASE WHEN ?2 <> '' THEN ?2 ELSE name END, last_ts = MAX(last_ts, ?3), \
+             unread = ?4, pinned = ?5, archived = ?6, muted_until = ?7, ephemeral = ?8",
+            params![jid, name, ts, unread, pinned, archived, muted, ephemeral],
+        )
+    }
+
+    pub fn insert(&self, m: &NewMessage) -> Result<bool> {
+        let n = self
+            .0
+            .prepare_cached(
+                "INSERT INTO messages(chat, id, sender, from_me, ts, kind, text, status, starred, detail, thumb, raw) \
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) ON CONFLICT(chat, id) DO NOTHING",
+            )?
+            .execute(params![
+                m.chat, m.id, m.sender, m.from_me, m.ts, m.kind.as_str(), m.text, m.status as i64, m.starred,
+                serde_json::to_string(&m.detail)?, m.thumb, m.raw
+            ])?;
+        self.ensure_chat(&m.chat, m.ts)?;
+        Ok(n > 0)
+    }
+
+    pub fn edit(&self, chat: &str, id: &str, text: &str, ts: i64) -> Result<()> {
+        self.exec(
+            "INSERT OR IGNORE INTO edits(chat, id, ts, text) SELECT chat, id, ?3, text FROM messages \
+             WHERE chat = ?1 AND id = ?2 AND text <> ?4",
+            params![chat, id, ts, text],
+        )?;
+        self.exec("UPDATE messages SET text = ?3, edited = 1 WHERE chat = ?1 AND id = ?2", params![chat, id, text])
+    }
+
+    pub fn react(&self, chat: &str, id: &str, sender: &str, emoji: &str, ts: i64) -> Result<()> {
+        if emoji.is_empty() {
+            self.exec("DELETE FROM reactions WHERE chat = ?1 AND id = ?2 AND sender = ?3", params![chat, id, sender])
+        } else {
+            self.exec(
+                "INSERT OR REPLACE INTO reactions(chat, id, sender, emoji, ts) VALUES (?1,?2,?3,?4,?5)",
+                params![chat, id, sender, emoji, ts],
+            )
+        }
+    }
+
+    pub fn push_name(&self, jid: &str, name: &str) -> Result<()> {
+        if name.is_empty() || name == "-" {
+            return Ok(());
+        }
+        self.exec(
+            "INSERT INTO contacts(jid, push_name) VALUES (?1, ?2) ON CONFLICT(jid) DO UPDATE SET push_name = ?2",
+            params![jid, name],
+        )
+    }
+
+    pub fn learn_alias(&self, lid: &str, pn: &str) -> Result<bool> {
+        let known: Option<String> =
+            self.0.prepare_cached("SELECT pn FROM aliases WHERE lid = ?1")?.query_row([lid], |r| r.get(0)).optional()?;
+        if known.as_deref() == Some(pn) {
+            return Ok(false);
+        }
+        self.exec("INSERT OR REPLACE INTO aliases(lid, pn) VALUES (?1, ?2)", params![lid, pn])?;
+        let had: bool = self.0.query_row("SELECT EXISTS(SELECT 1 FROM chats WHERE jid = ?1)", [lid], |r| r.get(0))?;
+        if had {
+            self.exec(
+                "INSERT INTO chats(jid, name, last_ts, unread, mentions, pinned, archived, muted_until, ephemeral) \
+                 SELECT ?2, name, last_ts, unread, mentions, pinned, archived, muted_until, ephemeral FROM chats WHERE jid = ?1 \
+                 ON CONFLICT(jid) DO UPDATE SET last_ts = MAX(last_ts, excluded.last_ts), unread = unread + excluded.unread",
+                params![lid, pn],
+            )?;
+            for t in ["messages", "reactions", "votes", "receipts", "edits"] {
+                self.exec(&format!("UPDATE OR IGNORE {t} SET chat = ?2 WHERE chat = ?1"), params![lid, pn])?;
+                self.exec(&format!("DELETE FROM {t} WHERE chat = ?1"), [lid])?;
+            }
+            self.exec("DELETE FROM chats WHERE jid = ?1", [lid])?;
+        }
+        self.exec("UPDATE messages SET sender = ?2 WHERE sender = ?1", params![lid, pn])?;
+        self.exec("UPDATE OR REPLACE reactions SET sender = ?2 WHERE sender = ?1", params![lid, pn])?;
+        self.exec(
+            "INSERT INTO contacts(jid, saved_name, push_name, about, avatar, avatar_id, avatar_at) \
+             SELECT ?2, saved_name, push_name, about, avatar, avatar_id, avatar_at FROM contacts WHERE jid = ?1 \
+             ON CONFLICT(jid) DO UPDATE SET \
+               saved_name = CASE WHEN saved_name = '' THEN excluded.saved_name ELSE saved_name END, \
+               push_name = CASE WHEN push_name = '' THEN excluded.push_name ELSE push_name END",
+            params![lid, pn],
+        )?;
+        Ok(true)
+    }
+}
+
+fn read_message(r: &Row) -> rusqlite::Result<Message> {
+    let sender: String = r.get(2)?;
+    let from_me: bool = r.get(3)?;
+    let mut detail: Detail = serde_json::from_str(&r.get::<_, String>(12)?).unwrap_or_default();
+    if let Some(q) = &mut detail.quote
+        && q.from_me
+    {
+        q.sender_name = "You".into();
+    }
+    Ok(Message {
+        id: r.get(0)?,
+        chat: r.get(1)?,
+        sender_name: if from_me {
+            "You".into()
+        } else {
+            r.get::<_, Option<String>>(14)?.unwrap_or_else(|| phone_label(&sender))
+        },
+        sender,
+        from_me,
+        ts: r.get(4)?,
+        kind: Kind::parse(&r.get::<_, String>(5)?),
+        text: r.get(6)?,
+        status: Delivery::from_i64(r.get(7)?),
+        starred: r.get(8)?,
+        pinned: r.get(9)?,
+        deleted: r.get(10)?,
+        edited: r.get(11)?,
+        detail,
+        reactions: vec![],
+        votes: vec![],
+        has_thumb: r.get(13)?,
+    })
+}
+
+/// Replaces `@15551234` with `@Name` for display.
+pub fn name_mentions(text: &str, mentions: &[(String, String)]) -> String {
+    let mut out = text.to_owned();
+    for (user, name) in mentions {
+        if !name.is_empty() {
+            out = out.replace(&format!("@{user}"), &format!("@{name}"));
+        }
+    }
+    out
+}
+
+/// Every word becomes a quoted prefix term, so user input can never be FTS syntax.
+fn fts_query(input: &str) -> String {
+    input
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| format!("\"{w}\"*"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn top(map: HashMap<String, u32>, n: usize) -> Vec<(String, u32)> {
+    let mut v: Vec<_> = map.into_iter().collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    v.truncate(n);
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> Store {
+        Store::open(Path::new(":memory:")).unwrap()
+    }
+    fn msg(chat: &str, id: &str, ts: i64, text: &str) -> NewMessage {
+        NewMessage { id: id.into(), chat: chat.into(), sender: chat.into(), ts, text: text.into(), ..Default::default() }
+    }
+    const A: &str = "111@s.whatsapp.net";
+
+    #[test]
+    fn pages_are_ordered_and_contiguous() {
+        let s = store();
+        for i in 0..10 {
+            // Pairs share a second, which is where naive paging loses rows.
+            s.insert(&msg(A, &format!("m{i}"), 100 + i / 2, "x"), true, false).unwrap();
+        }
+        let last = s.page_before(A, None, 3).unwrap();
+        assert_eq!(last.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["m7", "m8", "m9"]);
+        let prev = s.page_before(A, Some((last[0].ts, &last[0].id)), 3).unwrap();
+        assert_eq!(prev.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["m4", "m5", "m6"]);
+    }
+
+    #[test]
+    fn duplicates_do_not_count_twice() {
+        let s = store();
+        assert!(s.insert(&msg(A, "1", 1, "hi"), true, false).unwrap());
+        assert!(!s.insert(&msg(A, "1", 1, "hi"), true, false).unwrap());
+        assert_eq!(s.chat("", A).unwrap().unwrap().unread, 1);
+        assert_eq!(s.mark_read(A).unwrap().len(), 1);
+        assert_eq!(s.chat("", A).unwrap().unwrap().unread, 0);
+    }
+
+    #[test]
+    fn receipts_never_go_backwards() {
+        let s = store();
+        let mut m = msg(A, "1", 1, "hi");
+        m.from_me = true;
+        s.insert(&m, false, false).unwrap();
+        assert!(s.set_status(A, "1", Delivery::Read).unwrap());
+        assert!(!s.set_status(A, "1", Delivery::Delivered).unwrap());
+        assert_eq!(s.message(A, "1").unwrap().unwrap().status, Delivery::Read);
+    }
+
+    #[test]
+    fn search_survives_syntax_and_edits() {
+        let s = store();
+        s.insert(&msg(A, "1", 1, "Café on Friday?"), false, false).unwrap();
+        let f = SearchFilter::default();
+        assert_eq!(s.search("cafe fri", &f, 10).unwrap().len(), 1);
+        assert!(s.search("\" OR (", &SearchFilter { chat: Some("none".into()), ..Default::default() }, 10).unwrap().is_empty());
+        s.edit(A, "1", "Tea on Friday", 2).unwrap();
+        assert!(s.search("cafe", &f, 10).unwrap().is_empty());
+        assert_eq!(s.edits(A, "1").unwrap(), vec![(2, "Café on Friday?".into())]);
+    }
+
+    #[test]
+    fn a_learned_number_merges_both_threads() {
+        let s = store();
+        let lid = "999@lid";
+        s.insert(&msg(lid, "1", 5, "from lid"), true, false).unwrap();
+        s.insert(&msg(A, "2", 6, "from pn"), true, false).unwrap();
+        assert!(s.learn_alias(lid, A).unwrap());
+        assert_eq!(s.canonical("999:3@lid"), A);
+        assert_eq!(s.page_before(A, None, 10).unwrap().len(), 2);
+        assert!(s.chat("", lid).unwrap().is_none());
+        assert_eq!(s.chat("", A).unwrap().unwrap().unread, 2);
+    }
+
+    #[test]
+    fn deleted_messages_keep_or_lose_their_text() {
+        let s = store();
+        s.insert(&msg(A, "1", 1, "secret"), false, false).unwrap();
+        s.insert(&msg(A, "2", 1, "secret"), false, false).unwrap();
+        s.revoke(A, "1", true).unwrap();
+        s.revoke(A, "2", false).unwrap();
+        assert_eq!(s.message(A, "1").unwrap().unwrap().text, "secret");
+        assert_eq!(s.message(A, "2").unwrap().unwrap().text, "");
+    }
+
+    #[test]
+    fn a_scheduled_message_is_taken_once() {
+        let s = store();
+        s.schedule(A, "later", 10).unwrap();
+        let id = s.scheduled().unwrap()[0].id;
+        assert!(s.take_scheduled(id).unwrap());
+        assert!(!s.take_scheduled(id).unwrap());
+    }
+}
