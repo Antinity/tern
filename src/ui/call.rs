@@ -18,7 +18,7 @@ use crate::hub::{ActiveHub, HubEvent};
 use crate::model::*;
 use crate::platform;
 use crate::settings::{ActiveSettings, Settings};
-use crate::ui::kit;
+use crate::ui::{kit, shell};
 use view::CallView;
 
 struct Calls {
@@ -72,8 +72,7 @@ fn in_main(cx: &mut App, f: impl FnOnce(&mut Window, &mut App) + 'static) {
     cx.defer(move |cx| {
         main.update(cx, |_, window, cx| {
             if !off_screen() {
-                platform::show_window(window);
-                window.activate_window();
+                shell::bring_back(window, cx);
             }
             f(window, cx)
         })

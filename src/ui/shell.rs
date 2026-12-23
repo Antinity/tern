@@ -654,10 +654,18 @@ fn is_narrow(window: &Window) -> bool {
 /// Closing hides to the tray when that is wanted, so messages keep arriving. Every way of closing the
 /// window comes here: its buttons, Alt+F4 and the taskbar.
 pub fn close_window(window: &mut Window, cx: &mut App) {
-    if cx.settings().close_to_tray && crate::platform::hide_window(window) {
-        return;
+    match crate::platform::handle(window).filter(|_| cx.settings().close_to_tray) {
+        Some(handle) => cx.spawn(async move |_| crate::platform::hide(handle)).detach(),
+        None => cx.quit(),
     }
-    cx.quit();
+}
+
+/// Brings the window to the front from wherever it is: behind others, minimised or in the tray.
+pub fn bring_back(window: &mut Window, cx: &mut App) {
+    if let Some(handle) = crate::platform::handle(window) {
+        cx.spawn(async move |_| crate::platform::show(handle)).detach();
+    }
+    window.activate_window();
 }
 
 /// Slack's rail is dark in a light theme. What stands on such a rail is drawn in white.

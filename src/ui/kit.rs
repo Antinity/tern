@@ -89,10 +89,6 @@ pub fn heading(text: impl Into<SharedString>, cx: &App) -> Div {
     div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(cx.look().t.text2).child(text.into())
 }
 
-/// The colour emoji font built into Tern. It always draws Twemoji; text goes through [`words`] and a
-/// single emoji through [`emoji`], which follow the chosen set.
-pub const EMOJI: &str = crate::emoji::TWEMOJI;
-
 /// Where the emoji of `text` are, one range for every emoji.
 pub fn each_emoji(text: &str) -> Vec<Range<usize>> {
     use unicode_segmentation::UnicodeSegmentation;
