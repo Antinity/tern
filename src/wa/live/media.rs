@@ -1,14 +1,13 @@
-//! Files: preparing what is sent, fetching what was received, and profile pictures.
+//! Files: preparing what is sent and fetching what was received.
 
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, imageops::FilterType};
-use whatsapp_rust::http::{HttpClient, HttpRequest, UreqHttpClient};
 use whatsapp_rust::download::{ClientDownloadError, DownloadLimits};
 use whatsapp_rust::wacore::download::Downloadable;
-use whatsapp_rust::{MediaRetryResult, MediaReuploadRequest, ProfilePictureLookup, ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType};
+use whatsapp_rust::{MediaRetryResult, MediaReuploadRequest};
 
 use super::*;
 use crate::wa::{Upload, card, convert};
@@ -17,7 +16,6 @@ use crate::wa::{Upload, card, convert};
 const COPY_LIMIT: u64 = 64_000_000;
 /// The upload holds the whole file in memory.
 const SEND_LIMIT: u64 = 512_000_000;
-const DAY: i64 = 86_400;
 /// More than any camera makes. A small file can claim to hold a picture that fills the memory.
 const PIXELS: u64 = 250_000_000;
 /// The same for pictures of web pages, which nobody here chose.
@@ -221,7 +219,7 @@ fn write(path: &Path, bytes: &[u8]) -> Result<()> {
     std::fs::write(path, bytes).say("The file could not be saved. Check that the disk is not full.")
 }
 
-fn text(path: &Path) -> String {
+pub(super) fn text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
@@ -483,66 +481,6 @@ impl Live {
                 })
             }
         }
-    }
-
-    // ---- profile pictures -----------------------------------------------------------------
-
-    /// Walks the newest chats once per connection, slowly enough not to look like scraping.
-    pub async fn fetch_avatars(self: &Arc<Self>) {
-        if self.avatars.swap(true, Ordering::Relaxed) {
-            return;
-        }
-        let chats = self.keep(self.store.chats(&self.me())).unwrap_or_default();
-        let old = now() - DAY;
-        for chat in chats.iter().filter(|c| matches!(c.kind, ChatKind::Direct | ChatKind::Group)).take(200) {
-            if self.store.avatar_checked(&chat.jid).unwrap_or(0) > old {
-                continue;
-            }
-            let Ok(client) = self.client() else { break };
-            self.fetch_avatar(&client, &chat.jid, false).await;
-            tokio::time::sleep(Duration::from_millis(400)).await;
-        }
-        self.avatars.store(false, Ordering::Relaxed);
-    }
-
-    pub async fn fetch_avatar(&self, client: &Client, person: &str, full: bool) {
-        let Ok(jid) = parse_jid(person) else { return };
-        let target = if jid.is_group() { ProfilePictureTarget::Group(&jid) } else { ProfilePictureTarget::Contact(&jid) };
-        let size = if full { ProfilePictureType::Full } else { ProfilePictureType::Preview };
-        let old = self.store.contact(person).ok().flatten().and_then(|c| c.avatar);
-        match client.pictures().lookup(ProfilePictureRequest::new(target, size)).await {
-            Ok(ProfilePictureLookup::Found(picture)) => {
-                let request = HttpRequest::get(&picture.url);
-                let response = match UreqHttpClient::new().with_max_body_bytes(4_000_000).execute(request).await {
-                    Ok(r) if r.status_code == 200 => r,
-                    _ => return,
-                };
-                // A new name for each picture, so no cache shows the old one.
-                let name = format!("{}-{}{}.jpg", local_name(person, "", "").trim_end_matches(".bin"), local_name(&picture.id, "", "").trim_end_matches(".bin"), if full { "" } else { "-s" });
-                let path = self.paths.avatars().join(name);
-                if let Err(error) = std::fs::write(&path, &response.body) {
-                    log::warn!("a profile picture could not be saved: {error}");
-                    return;
-                }
-                let path = text(&path);
-                self.keep(self.store.set_avatar(person, Some(&path), Some(&picture.id)));
-                if let Some(old) = old.filter(|o| *o != path) {
-                    let _ = std::fs::remove_file(old);
-                }
-            }
-            Ok(ProfilePictureLookup::Unchanged) => return,
-            Ok(_) => {
-                self.keep(self.store.set_avatar(person, None, None));
-                if old.is_none() {
-                    return;
-                }
-            }
-            Err(error) => {
-                log::debug!("a profile picture could not be looked up: {error}");
-                return;
-            }
-        }
-        self.emit(Out::Chats);
     }
 }
 

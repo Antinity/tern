@@ -99,6 +99,8 @@ pub enum Command {
     Logout,
     /// The conversation on screen; presence and pictures follow it.
     Open(String),
+    /// Somebody is about to be shown without a picture.
+    Face(String),
     /// Tern's window came to the front, or left it.
     Front(bool),
     MarkRead(String),

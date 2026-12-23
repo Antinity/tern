@@ -74,7 +74,8 @@ async fn fixture(name: &str) -> Fixture {
         state: Mutex::default(),
         prepare: Default::default(),
         outbox: Mutex::default(),
-        avatars: AtomicBool::new(false),
+        faces: Mutex::default(),
+        asking: Default::default(),
         epoch: AtomicU64::new(0),
         history,
     });
@@ -530,6 +531,43 @@ fn past(id: &str, from_me: bool, participant: Option<&str>, ts: u64, message: wa
     let mut out = wa::HistorySyncMsg::default();
     out.message = MessageField::some(info);
     out
+}
+
+/// After linking, most chats come in long after the connection is there. Their pictures used to be missing until
+/// the next start, because only the chats of the moment of connecting were gone through.
+#[tokio::test]
+async fn chats_that_come_with_the_history_have_their_pictures_looked_up() {
+    use whatsapp_rust::protobuf::Message as _;
+    let f = fixture("faces").await;
+    let (tx, rx) = unbounded_channel();
+    tokio::spawn(history::importer(f.app.clone(), rx));
+
+    let mut maya = wa::Conversation::default();
+    maya.id = MAYA.into();
+    maya.conversation_timestamp = Some(1_700_000_300);
+    maya.messages = vec![past("A", false, None, 1_700_000_100, wa::Message::text("where are you?"))];
+    let mut sync = wa::HistorySync::default();
+    sync.conversations = vec![maya];
+    let chunk = LazyHistorySync::new(zlib(&sync.encode_to_vec()).into(), 0, 0, None, None);
+    assert_eq!(f.app.faces.lock().state(), (&[][..], false, false));
+    tx.send((0, Arc::new(Event::HistorySync(Box::new(chunk))))).unwrap();
+    for _ in 0..200 {
+        if f.app.faces.lock().state().1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(f.app.store.chats(ME).unwrap().len(), 1);
+    assert_eq!(f.app.faces.lock().state(), (&[][..], true, false), "nobody can ask yet, but they are not forgotten");
+
+    // Somebody on the screen waits for the connection as well, and is known by one name only.
+    f.app.launch(Command::Face(MAYA.into())).await;
+    f.app.launch(Command::Face(GROUP.into())).await;
+    f.app.launch(Command::Face(MAYA.into())).await;
+    assert_eq!(f.app.faces.lock().state().0, [GROUP, MAYA]);
+    // An account that is forgotten leaves nothing to ask for.
+    f.app.wipe();
+    assert_eq!(f.app.faces.lock().state(), (&[][..], false, false));
 }
 
 #[tokio::test]

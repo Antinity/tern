@@ -3,6 +3,7 @@
 //! The backend writes the archive first and then says what changed; the hub re-reads it and tells
 //! the screens. Preferences that only concern this computer (folders, notes, looks) are written here.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -103,6 +104,8 @@ pub struct Hub {
     pub locked: bool,
     /// My own picture.
     pub face: Option<String>,
+    /// Whose picture was missing on the screen, and when that was last said.
+    faceless: RefCell<HashMap<String, Instant>>,
 
     player: Player,
     pub playing: Option<NowPlaying>,
@@ -130,6 +133,8 @@ impl ActiveHub for App {
 
 /// How long a "typing…" lasts when the other side never says it stopped.
 const TYPING_TTL: Duration = Duration::from_secs(12);
+/// How often the same missing picture is asked for again. The backend knows when that makes sense.
+const FACELESS: Duration = Duration::from_secs(300);
 /// Reading every chat is cheap but not free, and a history sync announces thousands of changes.
 const RELOAD_EVERY: Duration = Duration::from_millis(120);
 
@@ -184,6 +189,7 @@ impl Hub {
                 // Until the window is there, which may be after the first messages.
                 locked: cx.settings().lock_code.is_some(),
                 face: None,
+                faceless: RefCell::default(),
                 player: Player::default(),
                 playing: None,
                 wanted: None,
@@ -200,6 +206,19 @@ impl Hub {
 
     pub fn send(&self, command: Command) {
         self.backend.send(command);
+    }
+
+    /// Somebody is about to be drawn without a picture. This comes from every frame that shows them, and is
+    /// passed on now and then.
+    pub fn miss_face(&self, jid: &str) {
+        if !["@s.whatsapp.net", "@lid", "@g.us"].iter().any(|kind| jid.ends_with(kind)) {
+            return;
+        }
+        let mut faceless = self.faceless.borrow_mut();
+        if faceless.get(jid).is_none_or(|said| said.elapsed() > FACELESS) {
+            faceless.insert(jid.to_owned(), Instant::now());
+            self.send(Command::Face(jid.to_owned()));
+        }
     }
 
     /// Tells the backend about changed preferences.

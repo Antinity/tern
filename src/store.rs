@@ -21,6 +21,16 @@ pub struct Store {
     path: PathBuf,
 }
 
+/// What is known of a profile picture.
+#[derive(Debug, Default)]
+pub struct Face {
+    pub path: Option<String>,
+    /// WhatsApp's name for it, which changes with the picture.
+    pub id: Option<String>,
+    /// When it was last asked for; 0 is never.
+    pub asked: i64,
+}
+
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS chats(
   jid TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', last_ts INTEGER NOT NULL DEFAULT 0,
@@ -954,14 +964,15 @@ impl Store {
         )
     }
 
-    /// When this picture was last asked for; 0 is never.
-    pub fn avatar_checked(&self, jid: &str) -> Result<i64> {
-        Ok(self
-            .db
-            .lock()
-            .query_row("SELECT avatar_at FROM contacts WHERE jid = ?1", [jid], |r| r.get(0))
-            .optional()?
-            .unwrap_or(0))
+    pub fn face(&self, jid: &str) -> Result<Face> {
+        let read = |r: &Row| Ok(Face { path: r.get(0)?, id: r.get(1)?, asked: r.get(2)? });
+        let known = self.db.lock().query_row("SELECT avatar, avatar_id, avatar_at FROM contacts WHERE jid = ?1", [jid], read);
+        Ok(known.optional()?.unwrap_or_default())
+    }
+
+    /// The picture is another one by now, but the new one could not be asked for yet.
+    pub fn forget_face(&self, jid: &str) -> Result<()> {
+        self.exec("UPDATE contacts SET avatar_id = NULL, avatar_at = 0 WHERE jid = ?1", [jid])
     }
 
     pub fn set_blocked(&self, jids: &[String]) -> Result<()> {
@@ -1498,7 +1509,10 @@ impl Tx<'_> {
              SELECT ?2, saved_name, push_name, about, avatar, avatar_id, avatar_at FROM contacts WHERE jid = ?1 \
              ON CONFLICT(jid) DO UPDATE SET \
                saved_name = CASE WHEN saved_name = '' THEN excluded.saved_name ELSE saved_name END, \
-               push_name = CASE WHEN push_name = '' THEN excluded.push_name ELSE push_name END",
+               push_name = CASE WHEN push_name = '' THEN excluded.push_name ELSE push_name END, \
+               avatar_id = CASE WHEN avatar IS NULL THEN excluded.avatar_id ELSE avatar_id END, \
+               avatar_at = CASE WHEN avatar IS NULL THEN excluded.avatar_at ELSE avatar_at END, \
+               avatar = COALESCE(avatar, excluded.avatar)",
             params![lid, pn],
         )?;
         Ok(true)
@@ -1679,6 +1693,29 @@ mod tests {
         assert_eq!(s.page_before(A, None, 10).unwrap().len(), 2);
         assert!(s.chat("", lid).unwrap().is_none());
         assert_eq!(s.chat("", A).unwrap().unwrap().unread, 2);
+    }
+
+    #[test]
+    fn a_learned_number_keeps_the_picture() {
+        let s = store();
+        let lid = "999@lid";
+        s.insert(&msg(lid, "1", 5, "from lid"), true, false).unwrap();
+        s.set_avatar(lid, Some("maya.jpg"), Some("7")).unwrap();
+        // The number is known already, from the address book, but nobody has seen its picture yet.
+        s.set_saved_name(A, "Maya").unwrap();
+        s.learn_alias(lid, A).unwrap();
+        let face = s.face(A).unwrap();
+        assert_eq!((face.path.as_deref(), face.id.as_deref(), face.asked > 0), (Some("maya.jpg"), Some("7"), true));
+        assert_eq!(s.chat("", A).unwrap().unwrap().avatar.as_deref(), Some("maya.jpg"));
+
+        // One that is known under the number is newer than what the hidden id had.
+        let other = "998@lid";
+        s.set_avatar(other, Some("old.jpg"), Some("1")).unwrap();
+        s.learn_alias(other, A).unwrap();
+        assert_eq!(s.face(A).unwrap().path.as_deref(), Some("maya.jpg"));
+        s.forget_face(A).unwrap();
+        let face = s.face(A).unwrap();
+        assert_eq!((face.path.as_deref(), face.id, face.asked), (Some("maya.jpg"), None, 0), "it is still shown, and asked for again");
     }
 
     #[test]

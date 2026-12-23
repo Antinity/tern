@@ -345,7 +345,7 @@ impl Demo {
         let store = &self.store;
         match command {
             Command::Policy(policy) => crate::call::prefer(policy.calls),
-            Command::Front(_) | Command::Typing { .. } | Command::Played { .. } | Command::Shutdown => {}
+            Command::Front(_) | Command::Face(_) | Command::Typing { .. } | Command::Played { .. } | Command::Shutdown => {}
             Command::PairWithPhone(_) => self.pairing(Some("TERN2468".into())),
             Command::Reconnect if self.mode.pairing => self.pairing(None),
             Command::Reconnect => {

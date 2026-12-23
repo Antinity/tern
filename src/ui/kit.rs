@@ -18,6 +18,7 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputState};
 
+use crate::hub::ActiveHub;
 use crate::settings::ActiveSettings;
 use crate::theme::{ActiveLook, Look};
 
@@ -1059,6 +1060,9 @@ impl RenderOnce for Avatar {
                     _ => el.child(letters.clone()),
                 })
         };
+        if self.path.is_none() && !discreet {
+            cx.hub().read(cx).miss_face(&self.id);
+        }
         let face = match self.path.as_ref().filter(|_| !discreet) {
             Some(path) => {
                 let blank = fallback().into_any_element();
