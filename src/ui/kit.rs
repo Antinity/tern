@@ -112,11 +112,6 @@ pub fn emoji(text: impl Into<SharedString>, side: f32) -> AnyElement {
         .into_any_element()
 }
 
-/// Text of only a few emoji, drawn `side` high.
-pub fn big_emoji(text: impl Into<SharedString>, side: f32) -> Div {
-    div().text_size(px(side / crate::emoji::SIDE)).line_height(px((side * 1.2).round())).child(words(text))
-}
-
 /// Text that may contain emoji: names, previews, anything people wrote.
 pub fn words(text: impl Into<SharedString>) -> Words {
     styled(text.into(), vec![])
