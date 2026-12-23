@@ -746,8 +746,9 @@ impl Composer {
         })
     }
 
-    /// A microphone while there is nothing to send, and the way to send everything else.
-    fn send_button(&self, size: f32, look: &Look, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// A microphone while there is nothing to send, and the way to send everything else. `disc` puts the
+    /// plane on a round accent-coloured ground.
+    fn send_button(&self, size: f32, disc: bool, look: &Look, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = look.t.clone();
         let something = !self.is_blank(cx) || !self.tray.is_empty() || self.voice.is_some() || self.edit.is_some();
         let p = gpui_base::transition(
@@ -778,18 +779,18 @@ impl Composer {
             .rounded(px(size / 2.))
             .border_1()
             .border_color(gpui::transparent_black())
-            .bg(t.accent.opacity(p))
+            .bg(t.accent.opacity(if disc { p } else { 0. }))
             .cursor_pointer()
             .tab_index(0)
             .role(Role::Button)
             .aria_label(label)
-            .when(something, |el| el.hover(|s| s.opacity(0.9)))
-            .when(!something, |el| el.hover(move |s| s.bg(hover)))
+            .when(something && disc, |el| el.hover(|s| s.opacity(0.9)))
+            .when(!something || !disc, |el| el.hover(move |s| s.bg(hover)))
             .active(|s| s.opacity(0.75))
             .focus_visible(move |s| s.border_color(ring))
             .tooltip(tip(label, something.then_some(if cx.settings().enter_sends || self.voice.is_some() { "Enter" } else { "Ctrl+Enter" })))
             .child(layer(icon("microphone", size * 0.56, t.text2), 1. - p))
-            .child(layer(icon(glyph, size * 0.5, t.accent_text), p))
+            .child(layer(icon(glyph, size * if disc { 0.5 } else { 0.56 }, if disc { t.accent_text } else { t.accent }), p))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &gpui::MouseDownEvent, window, cx| {
                 window.prevent_default();
                 this.held = false;
@@ -895,7 +896,7 @@ impl Render for Composer {
                         })
                         .children(count),
                 )
-                .child(div().flex_none().rounded_full().bg(t.popover).child(self.send_button(TALL, &look, window, cx))),
+                .child(div().flex_none().rounded_full().bg(t.popover).child(self.send_button(TALL, true, &look, window, cx))),
             ComposerStyle::Boxed => div().px(px(GUTTER)).pt(px(4.)).pb(px((FOOT - TALL) / 2.)).child(
                 col()
                     .w_full()
@@ -914,7 +915,7 @@ impl Render for Composer {
                                     .pr(px(8.))
                                     .py(px(4.))
                                     .child(grow().child(self.render_voice(&look, cx)))
-                                    .child(self.send_button(32., &look, window, cx)),
+                                    .child(self.send_button(32., true, &look, window, cx)),
                             );
                         }
                         el.child(row().px(px(4.)).child(self.render_field(&look, cx))).children(count).child(
@@ -925,7 +926,7 @@ impl Render for Composer {
                                 .child(self.plus(&look, cx).size(32., 19.))
                                 .child(self.smiley(32., cx))
                                 .child(div().flex_1())
-                                .child(self.send_button(32., &look, window, cx)),
+                                .child(self.send_button(32., true, &look, window, cx)),
                         )
                     }),
             ),
@@ -945,7 +946,7 @@ impl Render for Composer {
                             .child(self.render_field(&look, cx).py(px(2.)))
                             .child(self.smiley(TALL, cx))
                     })
-                    .child(self.send_button(TALL, &look, window, cx)),
+                    .child(self.send_button(TALL, false, &look, window, cx)),
             ),
         };
 
