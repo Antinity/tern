@@ -269,16 +269,22 @@ pub struct Ink {
     pub code: Hsla,
     pub mark: Hsla,
     pub size: f32,
+    /// In discreet mode the colour of the bars drawn instead of the words.
+    pub veil: Option<Hsla>,
 }
 
 pub type Follow = Rc<dyn Fn(&Target, &mut Window, &mut App)>;
 
+/// Whether the time stands in the last line of the text rather than in a line of its own: nothing can be
+/// hung behind a code block, and behind right-to-left text the filler would come first.
+pub fn hangs(blocks: &[Block]) -> bool {
+    blocks.last().is_none_or(|b| b.kind != BlockKind::Code && !is_rtl(&b.text))
+}
+
 /// Draws a message. `reserve` keeps that many pixels free after the last word, where the time goes.
 pub fn draw(id: &str, blocks: &[Block], query: &str, reserve: f32, ink: &Ink, follow: Option<Follow>) -> AnyElement {
     let last = blocks.len().saturating_sub(1);
-    // Nothing can be hung behind a code block, and behind right-to-left text the filler would come
-    // first; there the time gets a line of its own.
-    let own_line = reserve > 0. && blocks.last().is_some_and(|b| b.kind == BlockKind::Code || is_rtl(&b.text));
+    let own_line = reserve > 0. && !hangs(blocks);
     let parts = blocks.iter().enumerate().map(|(i, b)| {
         let room = if i == last && !own_line { reserve } else { 0. };
         let text = Rich::new(format!("{id}/{i}"), b, query, room, ink, follow.clone());
@@ -377,6 +383,7 @@ struct Rich {
     styled: StyledText,
     links: Vec<(Range<usize>, Target)>,
     follow: Option<Follow>,
+    veil: Option<Hsla>,
 }
 
 struct Kept {
@@ -410,6 +417,7 @@ impl Rich {
             styled: crate::ui::kit::styled(shown.into(), styles),
             links: b.spans.iter().filter_map(|s| Some((s.range.clone(), s.link.clone()?))).collect(),
             follow,
+            veil: ink.veil,
         }
     }
 }
@@ -445,6 +453,9 @@ impl Element for Rich {
         window.insert_hitbox(bounds, HitboxBehavior::Normal)
     }
     fn paint(&mut self, id: Option<&GlobalElementId>, i: Option<&InspectorElementId>, bounds: Bounds<Pixels>, held: &mut Held, hitbox: &mut Hitbox, window: &mut Window, cx: &mut App) {
+        if let Some(bar) = self.veil {
+            return veil(self.styled.layout(), &self.text, bar, window);
+        }
         let handle = &held.handle;
         let registration = TextSelectionRegistration::new(hitbox.clone(), bounds)
             .with_text_bounds(vec![bounds])
@@ -508,6 +519,85 @@ impl Element for Rich {
     }
 }
 
+/// A name, a title or a line of a card, taking exactly the same room whether it can be read or, with a
+/// colour for the bars, only be seen to be there.
+pub fn say(text: impl Into<SharedString>, veil: Option<Hsla>) -> AnyElement {
+    let text = text.into();
+    let styled = crate::ui::kit::words(text.clone());
+    match veil {
+        Some(bar) => Veiled { text, styled, bar }.into_any_element(),
+        None => styled.into_any_element(),
+    }
+}
+
+struct Veiled {
+    text: SharedString,
+    styled: StyledText,
+    bar: Hsla,
+}
+impl IntoElement for Veiled {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
+}
+impl Element for Veiled {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(&mut self, id: Option<&GlobalElementId>, i: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        (self.styled.request_layout(id, i, window, cx).0, ())
+    }
+    fn prepaint(&mut self, id: Option<&GlobalElementId>, i: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        self.styled.prepaint(id, i, bounds, &mut (), window, cx);
+    }
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, _: &mut App) {
+        veil(self.styled.layout(), &self.text, self.bar, window);
+    }
+}
+
+/// Soft bars where the lines of `text` are.
+fn veil(layout: &gpui::TextLayout, text: &str, bar: Hsla, window: &mut Window) {
+    let (bounds, line) = (layout.bounds(), layout.line_height());
+    let mut lines: Vec<(Pixels, Pixels, Pixels)> = vec![];
+    for i in stops(text) {
+        let Some(at) = layout.position_for_index(i) else { continue };
+        match lines.iter_mut().find(|l| (l.0 - at.y).abs() < px(1.)) {
+            Some(l) => (l.1, l.2) = (l.1.min(at.x), l.2.max(at.x)),
+            None => lines.push((at.y, at.x, at.x)),
+        }
+    }
+    let h = (line * 0.56).round();
+    for (top, left, right) in lines {
+        let right = right.min(bounds.right());
+        if right > left {
+            let quad = Bounds::new(point(left, top + (line - h) / 2.), size(right - left, h));
+            window.paint_quad(gpui::fill(quad, bar).corner_radii((h / 2.).min(px(5.))));
+        }
+    }
+}
+
+/// Places in a text that are enough to find both ends of every line: around spaces, where lines break,
+/// and now and then between, for scripts that break anywhere.
+fn stops(text: &str) -> Vec<usize> {
+    let mut out = vec![];
+    let mut space = true;
+    for (n, (i, c)) in text.char_indices().enumerate() {
+        if space || c.is_whitespace() || n % 6 == 0 {
+            out.push(i);
+        }
+        space = c.is_whitespace();
+    }
+    out.push(text.len());
+    out
+}
+
 fn selected(a: Point<Pixels>, z: Point<Pixels>, b: Bounds<Pixels>, line: Pixels) -> Vec<Bounds<Pixels>> {
     if a.y == z.y {
         return vec![Bounds::new(a, size(z.x - a.x, line))];
@@ -549,6 +639,13 @@ mod tests {
     }
     fn s(tag: &str, text: &str) -> (String, String) {
         (tag.into(), text.into())
+    }
+
+    #[test]
+    fn the_ends_of_lines_are_among_the_stops() {
+        assert_eq!(stops("ab cd\ne"), [0, 2, 3, 5, 6, 7]);
+        assert_eq!(stops(""), [0]);
+        assert!(stops("京都京都京都京都").iter().all(|i| i % 3 == 0));
     }
 
     #[test]
