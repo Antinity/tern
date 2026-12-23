@@ -24,7 +24,7 @@ use self::popup::Popup;
 use self::tray::Item;
 use self::voice::Voice;
 use crate::hub::{ActiveHub, HubEvent};
-use crate::model::{Activity, ChatKind, Message, now};
+use crate::model::{Activity, ChatKind, Message};
 use crate::motion::enter;
 use crate::settings::ActiveSettings;
 use crate::store::name_mentions;
