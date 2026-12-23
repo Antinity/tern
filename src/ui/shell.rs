@@ -124,7 +124,7 @@ impl Shell {
             }),
         ];
         let lock = cx.settings().lock_code.is_some().then(|| cx.new(|cx| Lock::new(window, cx)));
-        hub.update(cx, |h, _| h.locked = lock.is_some());
+        hub.update(cx, |h, cx| h.set_locked_up(lock.is_some(), cx));
         // Locks after a while without input, checked often enough to feel exact.
         cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -372,14 +372,14 @@ impl Shell {
         }
         self.layers.update(cx, |l, cx| l.close_all(window, cx));
         self.lock = Some(cx.new(|cx| Lock::new(window, cx)));
-        cx.hub().update(cx, |h, _| h.locked = true);
+        cx.hub().update(cx, |h, cx| h.set_locked_up(true, cx));
         self.sync_open(window, cx);
         cx.notify();
     }
 
     pub fn unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.lock = None;
-        cx.hub().update(cx, |h, _| h.locked = false);
+        cx.hub().update(cx, |h, cx| h.set_locked_up(false, cx));
         self.last_input = Instant::now();
         match self.chat.clone().filter(|_| self.pane != Pane::Settings) {
             Some(chat) => chat.update(cx, |c, cx| c.focus_composer(window, cx)),
@@ -390,6 +390,18 @@ impl Shell {
             self.open_chat(&jid, at, window, cx);
         }
         cx.notify();
+    }
+
+    /// Puts words into the message field of a chat, or where that finds them once the chat is shown.
+    pub fn write(&mut self, jid: &str, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(chat) = self.chat.clone().filter(|c| c.read(cx).jid() == jid) {
+            return chat.update(cx, |c, cx| c.insert(text, window, cx));
+        }
+        cx.hub().update(cx, |h, cx| {
+            let Some(chat) = h.chat(jid) else { return };
+            let all = if chat.draft.trim().is_empty() { text.to_owned() } else { format!("{}\n{text}", chat.draft) };
+            h.set_draft(jid, &all, chat.draft_quote.as_deref(), cx)
+        });
     }
 
     fn current(&self, cx: &App) -> Option<std::sync::Arc<Chat>> {
@@ -750,6 +762,14 @@ pub fn bring_back(window: &mut Window, cx: &mut App) {
         cx.spawn(async move |_| crate::platform::show(handle)).detach();
     }
     window.activate_window();
+}
+
+/// [`bring_back`], or away into the tray when it is in front already.
+pub fn show_or_hide(window: &mut Window, cx: &mut App) {
+    match crate::platform::handle(window).filter(|_| crate::platform::is_in_front(window)) {
+        Some(handle) => cx.spawn(async move |_| crate::platform::hide(handle)).detach(),
+        None => bring_back(window, cx),
+    }
 }
 
 /// Slack's rail is dark in a light theme. What stands on such a rail is drawn in white.

@@ -38,6 +38,11 @@ pub fn open_message(chat: impl Into<String>, id: impl Into<String>, window: &mut
     let (chat, id) = (chat.into(), id.into());
     shell(window, cx, move |s, window, cx| s.open_chat(&chat, Some(id), window, cx));
 }
+/// Puts words into the message field of a chat without sending them.
+pub fn write(chat: impl Into<String>, text: impl Into<String>, window: &mut Window, cx: &mut App) {
+    let (chat, text) = (chat.into(), text.into());
+    shell(window, cx, move |s, window, cx| s.write(&chat, &text, window, cx));
+}
 /// Shows a panel at the right of the conversation, or closes it when it is already there.
 pub fn info(page: super::info::Page, window: &mut Window, cx: &mut App) {
     shell(window, cx, move |s, window, cx| s.open_info(page, window, cx));

@@ -126,6 +126,7 @@ pub const INDEX: &[Entry] = &[
     e(Storage, 1, "Everything", "clear all files free up space"),
     e(Shortcuts, 0, "Your own keys", "change customise rebind reset shortcuts hotkeys"),
     e(Shortcuts, 1, "Keyboard shortcuts", "keys hotkeys"),
+    e(Shortcuts, 11, "Show or hide Tern", "global hotkey everywhere anywhere every program bring to front"),
     e(About, 0, "Version", "tern unofficial"),
     e(About, 1, concat!("Made by ", env!("CARGO_PKG_AUTHORS")), "author maker developer contributor"),
     e(About, 1, "Source code", "github repository"),

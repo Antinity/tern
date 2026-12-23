@@ -346,6 +346,13 @@ impl Hub {
             self.send(Command::Open(chat.clone()));
             self.mark_read(&chat, cx);
         }
+        // What was announced about it has been seen now.
+        cx.notify();
+    }
+
+    pub fn set_locked_up(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.locked = on;
+        cx.notify();
     }
 
     pub fn open_chat(&self) -> Option<&str> {

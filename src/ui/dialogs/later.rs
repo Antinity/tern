@@ -5,13 +5,13 @@ use std::time::Duration;
 use chrono::{Datelike, Days, Local, TimeZone, Timelike, Weekday};
 use gpui::{
     AnyElement, App, AppContext, Context, DismissEvent, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, Role, Styled, StatefulInteractiveElement, Subscription, SystemNotification, Window, div,
+    ParentElement, Render, Role, Styled, StatefulInteractiveElement, Subscription, Window, div,
     prelude::FluentBuilder, px,
 };
 use gpui_component::input::{InputEvent, TextareaState};
 
 use super::{area, cancel, caret_to_end, labelled, problem};
-use crate::hub::ActiveHub;
+use crate::hub::{ActiveHub, HubEvent};
 use crate::model::*;
 use crate::settings::ActiveSettings;
 use crate::store::name_mentions;
@@ -444,6 +444,15 @@ pub fn install_reminders(window: &mut Window, cx: &mut App) {
         .detach();
 }
 
+/// Puts a reminder off for an hour, from its notification.
+pub fn remind_again(chat: &str, id: &str, text: &str, cx: &mut App) {
+    let hub = cx.hub();
+    if let Err(error) = hub.read(cx).store.remind(chat, id, text, in_an_hour(now())) {
+        log::error!("putting a reminder off: {error:#}");
+        hub.update(cx, |_, cx| cx.emit(HubEvent::Error(format!("The reminder could not be put off: {error}"))));
+    }
+}
+
 fn fire_due(window: &mut Window, cx: &mut App) {
     let store = cx.hub().read(cx).store.clone();
     let now = now();
@@ -464,14 +473,7 @@ fn fire_due(window: &mut Window, cx: &mut App) {
         };
         let hidden = locked || cx.settings().discreet;
         let short: String = r.text.replace('\n', " ").chars().take(90).collect();
-        let (title, body) = if crate::notify::hides(&r.chat, cx) {
-            ("Reminder".to_owned(), "About a message".to_owned())
-        } else {
-            (format!("Reminder: {name}"), short.clone())
-        };
-        // Same tag as a message notification, so a click opens the message.
-        let tag = format!("{}\n{}", r.chat, r.message);
-        cx.show_system_notification(SystemNotification { tag: tag.into(), title: title.into(), body: body.into(), actions: vec![] });
+        crate::notify::remind(&r.chat, &r.message, &r.text, cx);
         let text = if hidden { "Reminder about a message".to_owned() } else { format!("{name}: {short}") };
         let (chat, id) = (r.chat, r.message);
         let toast = nav::Toast::new(text)

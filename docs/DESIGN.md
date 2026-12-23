@@ -79,6 +79,11 @@ A call lives in a small window of its own (`ui/call`), in front of everything an
 focus when somebody calls, stays inside the screen, remembers its place and folds to a pill. The conversation
 shows a strip that leads back to it.
 
+## Notifications
+
+`notify` decides and words them, `toast` hands them to Windows. A chat has one, with its last messages in it, and it
+goes when they are read, here or on the phone. What may not be seen has no name, no text and no field (`must_hide`).
+
 ## The wallpaper
 
 `scripts/doodles.py` draws the doodles and packs them into `assets/wallpaper/doodles.svg`; change them there. The

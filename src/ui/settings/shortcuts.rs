@@ -108,6 +108,7 @@ struct Waiting {
     /// Ctrl, Alt and Shift, which are down before the key that counts.
     held: Modifiers,
     came: Came,
+    _hush: keys::Hush,
     _subs: [Subscription; 2],
 }
 
@@ -139,7 +140,7 @@ impl SettingsPane {
                 cx.stop_propagation()
             }
         });
-        self.keys.waiting = Some(Waiting { at, held: Modifiers::default(), came: Came::Nothing, _subs: [left, every] });
+        self.keys.waiting = Some(Waiting { at, held: Modifiers::default(), came: Came::Nothing, _hush: keys::hush(), _subs: [left, every] });
         cx.notify();
     }
 
@@ -164,7 +165,7 @@ impl SettingsPane {
             ("enter", Came::Taken(keys, _)) if alone => Some(std::mem::take(keys)),
             (_, came) => {
                 let keys = keys::written(k);
-                match (keys::refusal(k), keys::owner(&keys, at, cx)) {
+                match (keys::refusal_for(at, k), keys::owner(&keys, at, cx)) {
                     (Some(why), _) => *came = Came::Refused(why),
                     (None, Some(by)) => *came = Came::Taken(keys, by),
                     (None, None) => {
@@ -189,7 +190,7 @@ impl SettingsPane {
         cx.notify();
     }
     fn reset_keys(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let keys = KEYS[at].keys[0];
+        let keys = KEYS[at].first();
         self.keys.stop();
         // The button that was pressed is about to go; the keyboard goes on from the keys beside it.
         self.keys.focus[at].focus(window, cx);
@@ -211,7 +212,17 @@ impl SettingsPane {
         };
         // What stands before the keys, and what the keys are called for those who do not see them.
         let (said, name) = match waiting.map(|w| &w.came) {
-            None | Some(Came::Over(_)) => (None, format!("{}: {}", k.label, if now.is_empty() { "no keys".into() } else { keys::label(now) })),
+            None | Some(Came::Over(_)) => {
+                let name = format!("{}: {}", k.label, if now.is_empty() { "no keys".into() } else { keys::label(now) });
+                match k.is_anywhere() {
+                    false => (None, name),
+                    true if keys::is_taken(at, cx) => {
+                        let text = "Another program has these keys already. Choose others.";
+                        (Some(note(text.into(), true).into_any_element()), format!("{name}. {text}"))
+                    }
+                    true => (Some(hint("Works in every program", cx).into_any_element()), name),
+                }
+            }
             Some(Came::Nothing) => {
                 let one = |key: &'static str, what: &'static str| row().gap(px(6.)).child(keycap(key, cx)).child(hint(what, cx));
                 let said = row().gap(px(12.)).child(one("Esc", "to cancel")).child(one("Backspace", "to clear"));
@@ -274,8 +285,9 @@ impl SettingsPane {
             }))
             .on_key_up(cx.listener(|this, _, _, _| this.keys.let_go()))
             .on_click(cx.listener(move |this, _, window, cx| this.wait_for_keys(at, window, cx)));
-        let back = (waiting.is_none() && now != k.keys[0]).then(|| {
-            icon_button(("reset", at), "arrow-counter-clockwise", format!("Back to {}", keys::label(k.keys[0])))
+        let back = (waiting.is_none() && now != k.first()).then(|| {
+            let first = if k.first().is_empty() { "Back to no keys".into() } else { format!("Back to {}", keys::label(k.first())) };
+            icon_button(("reset", at), "arrow-counter-clockwise", first)
                 .size(28., 16.)
                 .on_click(cx.listener(move |this, _, window, cx| this.reset_keys(at, window, cx)))
         });
@@ -291,7 +303,7 @@ impl SettingsPane {
 
     pub(super) fn shortcuts(&mut self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let beside = room(window, cx) >= BESIDE;
-        let changed = KEYS.iter().enumerate().any(|(at, k)| keys::shown(at, cx) != k.keys[0]);
+        let changed = KEYS.iter().enumerate().any(|(at, k)| keys::shown(at, cx) != k.first());
         let reset = changed.then(|| button("reset-keys", "Reset all").on_click(|_, window, cx| reset_all(window, cx)));
         let about = "Click the keys of a shortcut, then press the ones you want instead";
         let mut groups = vec![section("", cx).row(setting("Your own keys", about, div().flex_none().children(reset), cx)).into_any_element()];

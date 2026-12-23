@@ -10,7 +10,7 @@ use gpui::{
 };
 use gpui_component::input::{Position, Textarea, TextareaState};
 
-pub use later::install_reminders;
+pub use later::{install_reminders, remind_again};
 
 use super::kit::*;
 use super::nav;

@@ -18,6 +18,7 @@ mod settings;
 mod shots;
 mod store;
 mod theme;
+mod toast;
 mod ui;
 mod video;
 mod wa;
@@ -32,7 +33,6 @@ use crate::hub::{ActiveHub, Hub};
 use crate::install::Job;
 use crate::settings::{Settings, SettingsGlobal};
 use crate::store::Store;
-use crate::ui::nav;
 use crate::ui::shell::Shell;
 use crate::wa::{Command, Paths, Policy};
 
@@ -375,21 +375,8 @@ mod tray {
                 }
             })
             .detach();
-        let handle = window.window_handle();
-        cx.on_system_notification_response(move |response, cx| {
-            let Some((chat, id)) = notify::parse_tag(&response.tag) else { return };
-            let (chat, id) = (chat.to_owned(), id.to_owned());
-            if response.action_id.as_deref() == Some("read") {
-                cx.hub().read(cx).send(Command::MarkRead(chat));
-                return;
-            }
-            handle
-                .update(cx, |_, window, cx| {
-                    ui::shell::bring_back(window, cx);
-                    nav::open_message(chat, id, window, cx);
-                })
-                .ok();
-        });
+        notify::listen(window, cx);
+        ui::keys::listen_anywhere(window, cx);
     }
 }
 
