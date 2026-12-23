@@ -1072,9 +1072,9 @@ impl Conversation {
     }
 
     /// Who chose this option of a poll, in words.
-    fn voters(&self, id: &str, option: &str, cx: &App) -> String {
+    fn voters(&self, id: &str, option: &str) -> String {
         let votes = self.msgs.iter().find(|m| m.id == id).map(|m| m.votes.as_slice()).unwrap_or_default();
-        media::voters(votes, option, cx)
+        media::voters(votes, option)
     }
 
     /// The menu of a message, or of an album as a whole.

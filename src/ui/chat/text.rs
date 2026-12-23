@@ -292,13 +292,14 @@ fn is_turned(text: &str) -> bool {
 pub fn draw(id: &str, blocks: &[Block], query: &str, reserve: f32, ink: &Ink, follow: Option<Follow>) -> AnyElement {
     let last = blocks.len().saturating_sub(1);
     let own_line = reserve > 0. && !hangs(blocks);
+    let query = sought(&blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(), query);
     let parts = blocks.iter().enumerate().map(|(i, b)| {
         let room = if i == last && !own_line { reserve } else { 0. };
         let id = format!("{id}/{i}");
         let text = if b.kind != BlockKind::Code && is_turned(&b.text) {
-            Turned::new(id, b, query, ink, follow.clone()).into_any_element()
+            Turned::new(id, b, &query, ink, follow.clone()).into_any_element()
         } else {
-            Rich::new(id, b, query, room, ink, follow.clone()).into_any_element()
+            Rich::new(id, b, &query, room, ink, follow.clone()).into_any_element()
         };
         match b.kind {
             BlockKind::Text => div().child(text).into_any_element(),
@@ -331,21 +332,32 @@ pub fn draw(id: &str, blocks: &[Block], query: &str, reserve: f32, ink: &Ink, fo
         .into_any_element()
 }
 
-/// Where the words that were searched for are: all of them together or, as the archive finds them too, one
-/// by one at the beginning of any word.
-fn matches(text: &str, query: &str) -> Vec<Range<usize>> {
-    let whole = find_all(text, query);
-    if !whole.is_empty() || !query.trim().contains(|c: char| !c.is_alphanumeric()) {
-        return whole;
-    }
+/// Where one word of a search is: at the beginning of any word, as the archive finds it. A single letter
+/// stands for itself, not for every word that begins with it.
+fn word_at(text: &str, word: &str) -> Vec<Range<usize>> {
     let starts = |r: &Range<usize>| !text[..r.start].ends_with(char::is_alphanumeric);
     let ends = |r: &Range<usize>| !text[r.end..].starts_with(char::is_alphanumeric);
-    let mut out: Vec<_> = query
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        // A single letter stands for itself, not for every word that begins with it.
-        .flat_map(|w| find_all(text, w).into_iter().filter(move |r| starts(r) && (w.len() > 1 || ends(r))))
-        .collect();
+    find_all(text, word).into_iter().filter(|r| starts(r) && (word.len() > 1 || ends(r))).collect()
+}
+
+/// What to mark in a message for a search: the words of `query` as they are when they stand together
+/// somewhere, else each by itself, provided that all of them are there.
+fn sought<'a>(texts: &[&str], query: &'a str) -> Vec<&'a str> {
+    let whole = query.trim();
+    let words: Vec<&str> = whole.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    if words.len() < 2 || texts.iter().any(|t| !find_all(t, whole).is_empty()) {
+        return vec![whole];
+    }
+    let every = words.iter().all(|w| texts.iter().any(|t| !word_at(t, w).is_empty()));
+    if every { words } else { vec![] }
+}
+
+/// Where in a text those are, in order and without overlaps.
+fn matches(text: &str, sought: &[&str]) -> Vec<Range<usize>> {
+    let mut out: Vec<_> = match sought {
+        [whole] => find_all(text, whole),
+        words => words.iter().flat_map(|w| word_at(text, w)).collect(),
+    };
     out.sort_by_key(|r| r.start);
     out.dedup_by(|b, a| {
         let joined = b.start <= a.end;
@@ -357,7 +369,7 @@ fn matches(text: &str, query: &str) -> Vec<Range<usize>> {
     out
 }
 
-fn highlights(b: &Block, query: &str, ink: &Ink) -> Vec<(Range<usize>, HighlightStyle)> {
+fn highlights(b: &Block, query: &[&str], ink: &Ink) -> Vec<(Range<usize>, HighlightStyle)> {
     // Matches cut through styled spans, so split at every border and add up what covers each piece.
     let found = matches(&b.text, query);
     let mut cuts: Vec<usize> = b.spans.iter().map(|s| &s.range).chain(&found).flat_map(|r| [r.start, r.end]).collect();
@@ -495,7 +507,7 @@ impl Held {
 }
 
 impl Rich {
-    fn new(id: String, b: &Block, query: &str, reserve: f32, ink: &Ink, follow: Option<Follow>) -> Self {
+    fn new(id: String, b: &Block, query: &[&str], reserve: f32, ink: &Ink, follow: Option<Follow>) -> Self {
         let mut shown = b.text.clone();
         let mut styles = highlights(b, query, ink);
         if reserve > 0. {
@@ -606,7 +618,7 @@ struct Row {
 }
 
 impl Turned {
-    fn new(id: String, b: &Block, query: &str, ink: &Ink, follow: Option<Follow>) -> Self {
+    fn new(id: String, b: &Block, query: &[&str], ink: &Ink, follow: Option<Follow>) -> Self {
         Self {
             id: SharedString::from(id).into(),
             text: b.text.clone().into(),
@@ -1052,13 +1064,16 @@ mod tests {
 
     #[test]
     fn found_words_are_marked_in_any_order() {
-        let at = |text: &str, query: &str| matches(text, query).into_iter().map(|r| text[r].to_owned()).collect::<Vec<_>>();
+        let at = |text: &str, query: &str| matches(text, &sought(&[text], query)).into_iter().map(|r| text[r].to_owned()).collect::<Vec<_>>();
         assert_eq!(at("the rice cooker", "rice cooker"), ["rice cooker"]);
         assert_eq!(at("the rice cooker", "Cooker rice"), ["rice", "cooker"]);
         // Only where a word begins, as in the archive, and a letter only as a word of its own.
-        assert_eq!(at("a price, a cooker", "cook ric a"), ["a", "a", "cook"]);
+        assert_eq!(at("a price, a cooker and rice", "cook ric a"), ["a", "a", "cook", "ric"]);
         assert_eq!(at("prices", "ice"), ["ice"]);
-        assert!(at("hello", "x y").is_empty() && at("hello", " ").is_empty());
+        // A message with only some of the words was not found, and shows none.
+        assert!(at("the price", "the rice").is_empty() && at("hello", " ").is_empty());
+        // The words of one message may be apart, in a quote and below it.
+        assert_eq!(sought(&["rice", "cooker"], "cooker rice"), ["cooker", "rice"]);
     }
 
     #[test]
@@ -1081,7 +1096,7 @@ mod tests {
     fn overlapping_marks_and_matches_never_overlap() {
         let ink = Ink { text: gpui::black(), quiet: gpui::black(), link: gpui::black(), code: gpui::black(), mark: gpui::black(), chosen: gpui::black(), size: 14., veil: None };
         let b = &parse("*hello* world", &[])[0];
-        let h = highlights(b, "lo wo", &ink);
+        let h = highlights(b, &["lo wo"], &ink);
         assert!(h.windows(2).all(|w| w[0].0.end <= w[1].0.start));
         assert_eq!(h.len(), 3);
     }

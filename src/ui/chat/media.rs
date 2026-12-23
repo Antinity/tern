@@ -726,9 +726,9 @@ pub fn explained(m: &Message, c: &Colors) -> AnyElement {
 
 // ---- polls ------------------------------------------------------------------------------------
 
-/// Who chose an option, in words.
-pub fn voters(votes: &[Vote], option: &str, cx: &App) -> String {
-    let who: Vec<_> = votes.iter().filter(|v| v.options.iter().any(|o| o == option)).map(|v| private(&v.voter_name, cx)).collect();
+/// Who chose an option, in words. Not hidden in discreet mode, like all of the message the pointer is on.
+pub fn voters(votes: &[Vote], option: &str) -> String {
+    let who: Vec<_> = votes.iter().filter(|v| v.options.iter().any(|o| o == option)).map(|v| v.voter_name.as_str()).collect();
     if who.is_empty() { "No votes yet".into() } else { who.join(", ") }
 }
 
@@ -773,7 +773,7 @@ pub fn poll(ctx: &Ctx, m: &Arc<Message>, c: &Colors, hide: bool, mut window: Opt
             // Read when it is drawn, because one votes with the pointer on it.
             let names = {
                 let (view, id, option) = (ctx.view.clone(), m.id.clone(), option.clone());
-                move |cx: &App| view.as_ref().and_then(|v| v.upgrade()).map(|v| v.read(cx).voters(&id, &option, cx)).unwrap_or_default().into()
+                move |cx: &App| view.as_ref().and_then(|v| v.upgrade()).map(|v| v.read(cx).voters(&id, &option)).unwrap_or_default().into()
             };
             let (msg, choice) = (m.clone(), vote(&mine, option, p.selectable));
             let live = ctx.view.is_some();
@@ -860,6 +860,13 @@ mod tests {
             assert_eq!(b.len(), 48);
             assert!(b.iter().all(|v| (0.0..=1.).contains(v)));
         }
+    }
+
+    #[test]
+    fn voters_are_named_for_each_option() {
+        let vote = |who: &str, options: &[&str]| Vote { voter: who.into(), voter_name: who.into(), options: options.iter().map(|o| o.to_string()).collect() };
+        let votes = [vote("Bas", &["a"]), vote("You", &["a", "b"]), vote("Lena", &[])];
+        assert_eq!((voters(&votes, "a"), voters(&votes, "b"), voters(&votes, "c")), ("Bas, You".into(), "You".into(), "No votes yet".into()));
     }
 
     #[test]

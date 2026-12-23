@@ -369,6 +369,15 @@ async fn offline_changes_stay_and_offline_requests_explain_themselves() {
 }
 
 #[tokio::test]
+async fn a_refused_change_gives_its_words_back() {
+    let f = fixture("refused-change").await;
+    let (chat, id, text, mentions) = (MAYA.to_owned(), "1".to_owned(), "ask @15550000002".to_owned(), vec![MAYA.to_owned()]);
+    assert!(f.app.act(Command::Edit { chat: chat.clone(), id: id.clone(), text: text.clone(), mentions: mentions.clone() }).await.is_err());
+    let back = Out::EditFailed { chat, id, text, mentions };
+    assert!(std::iter::from_fn(|| f.events.try_recv().ok()).any(|e| e == back));
+}
+
+#[tokio::test]
 async fn attachments_and_forwards_are_filed_with_their_files() {
     let f = fixture("attach").await;
     let file = f.root.join("notes.pdf");
