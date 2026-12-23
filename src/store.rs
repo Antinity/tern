@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS messages(
 CREATE INDEX IF NOT EXISTS messages_page ON messages(chat, ts, id);
 CREATE INDEX IF NOT EXISTS messages_starred ON messages(starred) WHERE starred = 1;
 CREATE INDEX IF NOT EXISTS messages_kind ON messages(chat, kind, ts);
+CREATE INDEX IF NOT EXISTS messages_pending ON messages(ts) WHERE status = 1;
 CREATE INDEX IF NOT EXISTS messages_hidden ON messages(sender) WHERE sender LIKE '%@lid';
 CREATE INDEX IF NOT EXISTS messages_expiring ON messages(ts + json_extract(detail, '$.ephemeral'))
   WHERE json_extract(detail, '$.ephemeral') IS NOT NULL;
@@ -635,6 +636,15 @@ impl Store {
             params![chat, id, status as i64],
         )?;
         Ok(n > 0)
+    }
+
+    /// (chat, id, time) of my messages that have not been sent yet, oldest first.
+    pub fn pending(&self) -> Result<Vec<(String, String, i64)>> {
+        let db = self.db.lock();
+        let mut q = db.prepare_cached(
+            "SELECT chat, id, ts FROM messages WHERE status = 1 AND from_me = 1 AND kind <> 'notice' ORDER BY ts, rowid",
+        )?;
+        Ok(q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?)
     }
 
     /// A pending message left this computer. The server may have refused it already, or the other

@@ -332,6 +332,28 @@ async fn attachments_and_forwards_are_filed_with_their_files() {
 }
 
 #[tokio::test]
+async fn what_waited_for_days_is_not_sent_out_of_the_blue() {
+    let f = fixture("stale").await;
+    f.app.launch(Command::Send { chat: MAYA.into(), text: "now".into(), quote: None, mentions: vec![], preview: false }).await;
+    let fresh = f.app.store.page_before(MAYA, None, 1).unwrap().pop().unwrap();
+    let old = crate::store::NewMessage {
+        id: "OLD".into(),
+        chat: GROUP.into(),
+        sender: ME.into(),
+        from_me: true,
+        ts: now() - 3 * 86_400,
+        text: "three days ago".into(),
+        ..Default::default()
+    };
+    f.app.store.insert(&old, false, false).unwrap();
+    f.app.deliver_waiting();
+    let stale = f.message(GROUP, "OLD");
+    assert_eq!(stale.status, Delivery::Failed, "it can be sent again by hand");
+    assert!(stale.detail.error.is_some());
+    assert_eq!(f.message(MAYA, &fresh.id).status, Delivery::Pending);
+}
+
+#[tokio::test]
 async fn a_refused_message_says_so() {
     use whatsapp_rust::types::events::ServerAck;
     let f = fixture("ack").await;
