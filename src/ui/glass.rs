@@ -92,7 +92,7 @@ fn kind(material: Material) -> Option<Kind> {
     match material {
         Material::Solid => None,
         Material::Frosted => Some(Kind { cell: 4., blur: 13., bend: 0., tint: (0.62, 0.6), colour: 1.5 }),
-        Material::Liquid => Some(Kind { cell: 2., blur: 4., bend: 15., tint: (0.3, 0.34), colour: 1.35 }),
+        Material::Liquid => Some(Kind { cell: 3., blur: 4., bend: 15., tint: (0.3, 0.34), colour: 1.35 }),
     }
 }
 
@@ -210,80 +210,109 @@ struct Spot {
 }
 
 /// Draws the small picture: `w` by `h` of the interface with `pad` around it, in cells of `kind.cell`.
-/// Four bytes for each cell: blue, green, red, opaque.
+/// Four bytes for each cell: blue, green, red, opaque. It is made anew for every frame of scrolling, so what is
+/// the same for a whole row is worked out once.
 #[allow(clippy::too_many_arguments)]
 fn compose(w: f32, h: f32, r: f32, pad: f32, kind: &Kind, coat: &Coat, spots: &[Spot], ground: impl Fn(f32) -> Colour) -> (u32, u32, Vec<u8>) {
     let (columns, rows) = (((w + 2. * pad) / kind.cell).ceil() as usize, ((h + 2. * pad) / kind.cell).ceil() as usize);
     let place = |i: usize| (i as f32 + 0.5) * kind.cell - pad;
     let mut cells: Vec<Colour> = Vec::with_capacity(columns * rows);
     for j in 0..rows {
-        let (y, base) = (place(j), ground(place(j)));
-        for i in 0..columns {
-            let x = place(i);
-            let mut colour = base;
-            for s in spots {
-                let (d, ..) = outside(x - s.x, y - s.y, s.w, s.h, s.r);
-                let cover = (0.5 - d / kind.cell).clamp(0., 1.);
-                if cover > 0. {
-                    colour = mix(colour, mix(s.top, s.bottom, ((y - s.y) / s.h + 0.5).clamp(0., 1.)), cover);
-                }
+        cells.resize(cells.len() + columns, ground(place(j)));
+    }
+    for s in spots {
+        // Only where the shape is, with a cell around it for its soft edge.
+        let range = |middle: f32, size: f32, count: usize| {
+            let at = |v: f32| ((v + pad) / kind.cell).clamp(0., count as f32) as usize;
+            at(middle - size / 2. - kind.cell)..(at(middle + size / 2. + kind.cell) + 1).min(count)
+        };
+        let across = range(s.x, s.w, columns);
+        for j in range(s.y, s.h, rows) {
+            let y = place(j) - s.y;
+            let colour = mix(s.top, s.bottom, (y / s.h + 0.5).clamp(0., 1.));
+            // Between its corners only the height counts.
+            let straight = (0.5 - (y.abs() - s.h / 2.) / kind.cell).clamp(0., 1.);
+            for (i, cell) in across.clone().zip(&mut cells[j * columns..][across.clone()]) {
+                let x = place(i) - s.x;
+                let cover = if x.abs() < s.w / 2. - s.r - kind.cell { straight } else { (0.5 - outside(x, y, s.w, s.h, s.r).0 / kind.cell).clamp(0., 1.) };
+                *cell = if cover < 1. { mix(*cell, colour, cover) } else { colour };
             }
-            cells.push(colour);
         }
     }
     // Three plain averages in a row come close to a true Gaussian blur.
     let reach = ((kind.blur / kind.cell) * 0.95).round().max(1.) as usize;
     let mut other = cells.clone();
     for _ in 0..3 {
-        average(&cells, &mut other, columns, rows, reach, true);
-        average(&other, &mut cells, columns, rows, reach, false);
+        average_along(&cells, &mut other, columns, reach);
+        average_down(&other, &mut cells, columns, reach);
     }
-    let sample = |x: f32, y: f32| {
-        let (u, v) = (((x + pad) / kind.cell - 0.5).clamp(0., columns as f32 - 1.), ((y + pad) / kind.cell - 0.5).clamp(0., rows as f32 - 1.));
-        let (i, j) = (u as usize, v as usize);
-        let (i1, j1) = ((i + 1).min(columns - 1), (j + 1).min(rows - 1));
-        let (p, q) = (u - i as f32, v - j as f32);
-        mix(mix(cells[j * columns + i], cells[j * columns + i1], p), mix(cells[j1 * columns + i], cells[j1 * columns + i1], p), q)
+    // Between two cells above each other, and beside each other as well.
+    let step = |v: f32, count: usize| {
+        let v = ((v + pad) / kind.cell - 0.5).clamp(0., count as f32 - 1.);
+        (v as usize, (v as usize + 1).min(count - 1), v.fract())
+    };
+    // Towards its rim a thick piece of glass shows more and more of what is beside it.
+    let pull = |d: f32| {
+        let near = (1. + d / kind.bend).clamp(0., 1.);
+        near * near * kind.bend * 1.1
     };
     let mut out = Vec::with_capacity(columns * rows * 4);
     for j in 0..rows {
+        let y = place(j);
+        let from_middle = y - h / 2.;
+        // Between the corners the rim is above and below, and every cell of a row is moved alike.
+        let moved = if kind.bend > 0. { y + pull(from_middle.abs() - h / 2.) * from_middle.signum() } else { y };
+        let (j0, j1, q) = step(moved, rows);
+        let (above, below) = (&cells[j0 * columns..][..columns], &cells[j1 * columns..][..columns]);
         for i in 0..columns {
-            let (mut x, mut y) = (place(i), place(j));
-            if kind.bend > 0. {
-                let (d, nx, ny) = outside(x - w / 2., y - h / 2., w, h, r);
-                // Towards its rim a thick piece of glass shows more and more of what is beside it.
-                let near = (1. + d / kind.bend).clamp(0., 1.);
-                let pull = near * near * kind.bend * 1.1;
-                (x, y) = (x + nx * pull, y + ny * pull);
-            }
-            let c = sample(x, y);
+            let x = place(i) - w / 2.;
+            let c = if kind.bend <= 0. || x.abs() < w / 2. - r.max(kind.bend) {
+                mix(above[i], below[i], q)
+            } else {
+                let (d, nx, ny) = outside(x, from_middle, w, h, r);
+                let far = pull(d);
+                let ((i0, i1, p), (j0, j1, q)) = (step(x + w / 2. + nx * far, columns), step(y + ny * far, rows));
+                mix(mix(cells[j0 * columns + i0], cells[j0 * columns + i1], p), mix(cells[j1 * columns + i0], cells[j1 * columns + i1], p), q)
+            };
             let plain = grey(c);
-            let [r, g, b] = coat.over(c.map(|v| (plain + (v - plain) * kind.colour).clamp(0., 1.))).map(|v| (v * 255.).round() as u8);
-            out.extend([b, g, r, 255]);
+            let [r, g, b] = coat.over(c.map(|v| (plain + (v - plain) * kind.colour).clamp(0., 1.))).map(|v| (v * 255. + 0.5) as u8);
+            out.extend_from_slice(&[b, g, r, 255]);
         }
     }
     (columns as u32, rows as u32, out)
 }
 
-/// Every cell becomes the average of itself and `reach` neighbours on both sides, along rows or columns.
-fn average(from: &[Colour], to: &mut [Colour], columns: usize, rows: usize, reach: usize, along: bool) {
-    let (lines, length) = if along { (rows, columns) } else { (columns, rows) };
-    let index = |line: usize, i: usize| if along { line * columns + i } else { i * columns + line };
+/// Every cell becomes the average of itself and `reach` neighbours on both sides. The edge goes on outside.
+fn average_along(from: &[Colour], to: &mut [Colour], columns: usize, reach: usize) {
     let share = 1. / (2 * reach + 1) as f32;
-    for line in 0..lines {
-        // The edge goes on outside of the picture.
-        let cell = |i: isize| from[index(line, i.clamp(0, length as isize - 1) as usize)];
-        let mut sum = [0f32; 3];
-        for i in -(reach as isize)..=reach as isize {
-            let c = cell(i);
-            (0..3).for_each(|k| sum[k] += c[k]);
-        }
-        for i in 0..length {
-            to[index(line, i)] = sum.map(|v| v * share);
-            let (gone, new) = (cell(i as isize - reach as isize), cell(i as isize + reach as isize + 1));
-            (0..3).for_each(|k| sum[k] += new[k] - gone[k]);
+    for (from, to) in from.chunks_exact(columns).zip(to.chunks_exact_mut(columns)) {
+        let last = columns - 1;
+        let mut sum = from[0].map(|v| v * reach as f32);
+        (0..=reach).for_each(|i| add(&mut sum, &from[i.min(last)], 1.));
+        for i in 0..columns {
+            to[i] = [sum[0] * share, sum[1] * share, sum[2] * share];
+            add(&mut sum, &from[(i + reach + 1).min(last)], 1.);
+            add(&mut sum, &from[i.saturating_sub(reach)], -1.);
         }
     }
+}
+/// The same from row to row, all columns at once, which goes through the memory in its own order.
+fn average_down(from: &[Colour], to: &mut [Colour], columns: usize, reach: usize) {
+    let share = 1. / (2 * reach + 1) as f32;
+    let last = from.len() / columns - 1;
+    let row = |j: usize| &from[j.min(last) * columns..][..columns];
+    let mut sums: Vec<Colour> = row(0).iter().map(|c| c.map(|v| v * reach as f32)).collect();
+    (0..=reach).for_each(|j| sums.iter_mut().zip(row(j)).for_each(|(s, c)| add(s, c, 1.)));
+    for (j, to) in to.chunks_exact_mut(columns).enumerate() {
+        let (new, gone) = (row(j + reach + 1), row(j.saturating_sub(reach)));
+        for (((to, sum), new), gone) in to.iter_mut().zip(&mut sums).zip(new).zip(gone) {
+            *to = [sum[0] * share, sum[1] * share, sum[2] * share];
+            *sum = [sum[0] + new[0] - gone[0], sum[1] + new[1] - gone[1], sum[2] + new[2] - gone[2]];
+        }
+    }
+}
+fn add(sum: &mut Colour, c: &Colour, times: f32) {
+    *sum = [sum[0] + c[0] * times, sum[1] + c[1] * times, sum[2] + c[2] * times];
 }
 
 /// Paints what is behind the glass, made anew only when it has changed.
@@ -295,7 +324,7 @@ fn back(pane: &mut Pane, b: Bounds<Pixels>, r: f32, kind: &Kind, coat: &Coat, sh
     let area = b.dilate(px(pad));
     let spots: Vec<Spot> = shapes
         .iter()
-        .filter(|s| s.bounds.intersects(&area))
+        .filter(|s| !s.bounds.is_empty() && s.bounds.intersects(&area))
         .map(|s| {
             let (middle, size) = (s.bounds.center() - b.origin, s.bounds.size);
             let (w, h) = (f32::from(size.width), f32::from(size.height));
