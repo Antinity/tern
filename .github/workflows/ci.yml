@@ -1,9 +1,8 @@
 name: CI
 
+# By hand on a tag it also makes the files of the release.
 on:
   pull_request:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
