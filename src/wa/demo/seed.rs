@@ -18,7 +18,7 @@ const DONE: &str = "demo_seeded";
 pub struct Person {
     pub jid: String,
     pub name: String,
-    avatar: String,
+    pub avatar: String,
     about: String,
 }
 
