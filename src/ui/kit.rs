@@ -69,6 +69,16 @@ pub fn hairline(cx: &App) -> Div {
     div().h(px(1.)).w_full().flex_none().bg(cx.look().t.line)
 }
 
+/// A column that scrolls far enough to show the [`in_sight`] around whatever Tab or an arrow key leads to.
+pub fn follows<E: InteractiveElement>(column: E, scroll: &gpui::ScrollHandle) -> E {
+    gpui_base::Scrollbar::bind_scroll_parent(column, Rc::new(scroll.clone()), gpui_base::ScrollbarAxis::Vertical)
+}
+/// What has to be seen as a whole when the keyboard is somewhere in it. The innermost one counts.
+pub fn in_sight<E: gpui::Element + InteractiveElement>(el: E) -> impl IntoElement {
+    // This is how gpui-base marks the outermost element of a control, which is what it asks for its place.
+    gpui_base::A11yDisabledExt::a11y_disabled(el, false)
+}
+
 /// A Phosphor icon by name; `-fill` and `-bold` variants exist for most.
 pub fn icon(name: impl AsRef<str>, size: f32, color: Hsla) -> Svg {
     svg().path(format!("icons/{}.svg", name.as_ref())).size(px(size)).flex_none().text_color(color)
@@ -761,32 +771,19 @@ pub fn slider(
 impl RenderOnce for Slider {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.look().t.clone();
-        let held = window.use_keyed_state(ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "held".into()), cx, |_, _| false);
+        let part = |name: &'static str| ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), name.into());
+        let held = window.use_keyed_state(part("held"), cx, |_, _| false);
+        let focus = window.use_keyed_state(part("focus"), cx, |_, cx| cx.focus_handle().tab_index(0).tab_stop(true)).read(cx).clone();
         let Range { start, end } = self.range.clone();
-        let share = ((self.value - start) / (end - start)).clamp(0., 1.);
-        let (step, change) = (self.step, self.change);
+        let (value, step, change) = (self.value, self.step, self.change);
+        let share = ((value - start) / (end - start)).clamp(0., 1.);
         let at = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+        let set = Rc::new(move |to: f32, window: &mut Window, cx: &mut App| change(((to / step).round() * step).clamp(start, end), window, cx));
         let pick = {
-            let at = at.clone();
-            Rc::new(move |x: Pixels, window: &mut Window, cx: &mut App| {
-                let b = at.get();
-                let s = ((x - b.left()) / b.size.width).clamp(0., 1.);
-                let raw = start + s * (end - start);
-                change(((raw / step).round() * step).clamp(start, end), window, cx)
-            })
+            let (at, set) = (at.clone(), set.clone());
+            move |x: Pixels, window: &mut Window, cx: &mut App| set(start + (x - at.get().left()) / at.get().size.width * (end - start), window, cx)
         };
-        let (down, keys, value) = (pick.clone(), pick.clone(), self.value);
-        let _ = keys;
-        let drag = held.clone();
-        let nudge = {
-            let pick = pick.clone();
-            let at = at.clone();
-            move |by: f32, window: &mut Window, cx: &mut App| {
-                let b = at.get();
-                let s = ((value + by * step - start) / (end - start)).clamp(0., 1.);
-                pick(b.left() + b.size.width * s, window, cx)
-            }
-        };
+        let (press, drag, grip) = (pick.clone(), held.clone(), focus.clone());
         div()
             .id(self.id)
             .relative()
@@ -796,14 +793,14 @@ impl RenderOnce for Slider {
             .flex()
             .items_center()
             .cursor_pointer()
-            .tab_index(0)
+            .track_focus(&focus)
             .rounded(px(6.))
             .border_1()
             .border_color(gpui::transparent_black())
             .focus_visible(move |s| s.border_color(t.accent))
             .role(Role::Slider)
             .aria_label(self.label)
-            .aria_numeric_value(self.value as f64)
+            .aria_numeric_value(value as f64)
             .child(
                 canvas(
                     move |b, _, _| at.set(b),
@@ -849,16 +846,25 @@ impl RenderOnce for Slider {
             )
             .on_mouse_down(MouseButton::Left, move |e, window, cx| {
                 cx.stop_propagation();
+                // The press goes no further, so what it does elsewhere has to happen here: the arrow keys
+                // go on from where the pointer left off.
+                grip.focus(window, cx);
                 held.update(cx, |h, cx| {
                     *h = true;
                     cx.notify()
                 });
-                down(e.position.x, window, cx)
+                press(e.position.x, window, cx)
             })
-            .on_key_down(move |e, window, cx| match e.keystroke.key.as_str() {
-                "left" | "down" => nudge(-1., window, cx),
-                "right" | "up" => nudge(1., window, cx),
-                _ => {}
+            .on_key_down(move |e, window, cx| {
+                let to = match e.keystroke.key.as_str() {
+                    "left" | "down" => value - step,
+                    "right" | "up" => value + step,
+                    "home" => start,
+                    "end" => end,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                set(to, window, cx)
             })
     }
 }
@@ -1156,22 +1162,30 @@ impl RenderOnce for Section {
             .gap(px(12.))
             .when(!self.heading.is_empty(), |el| el.child(heading(self.heading, cx).line_height(px(16.))))
             .child(col().rounded(px(12.)).border_1().border_color(line).bg(card).children(
-                self.rows.into_iter().enumerate().map(|(i, r)| div().when(i > 0, |el| el.border_t_1().border_color(line)).child(r)),
+                self.rows.into_iter().enumerate().map(|(i, r)| in_sight(div().when(i > 0, |el| el.border_t_1().border_color(line)).child(r))),
             ))
             .when_some(self.note, |el, n| el.child(hint(n, cx).mt(px(-4.))))
     }
 }
 
+/// The least that what a setting is called and means needs beside its control.
+pub const LABEL: f32 = 120.;
+
 /// One setting: what it is, what it means, and its control.
 pub fn setting(label: impl Into<SharedString>, about: impl Into<SharedString>, control: impl IntoElement, cx: &App) -> Div {
     let about: SharedString = about.into();
     row()
+        // Where both do not fit beside each other, the control goes below.
+        .flex_wrap()
         .min_h(px(48.))
         .px(px(14.))
         .py(px(8.))
-        .gap(px(16.))
+        .gap_x(px(16.))
+        .gap_y(px(8.))
         .child(
-            grow()
+            div()
+                .flex_1()
+                .min_w(px(LABEL))
                 .child(div().text_size(px(13.)).line_height(px(18.)).child(label.into()))
                 .when(!about.is_empty(), |el| el.child(hint(about, cx))),
         )

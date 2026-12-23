@@ -57,4 +57,6 @@ Check with `zoom 1.6` in the off-screen driver and by measuring the picture, not
 * Copy is sentence case, short, without exclamation marks, jargon or em dashes. Buttons are verbs.
 * In discreet mode names and text go through `kit::private`; pictures are hidden.
 * Keyboard first: Escape leaves the innermost thing, Enter does the main thing, arrows move in lists.
+  A column that scrolls follows the keyboard: `kit::follows` on the column, `kit::in_sight` around what
+  has to be seen as a whole (the rows of a `kit::section` already are).
 * Work off the interface thread for anything over a few milliseconds (`cx.background_spawn`).
