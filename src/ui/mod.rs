@@ -22,6 +22,7 @@ pub mod profile;
 pub mod settings;
 pub mod shell;
 pub mod sidebar;
+pub mod update;
 pub mod viewer;
 pub mod zoom;
 
@@ -34,7 +35,7 @@ use crate::theme::{ActiveLook, Look, LookGlobal};
 actions!(
     tern,
     [
-        OpenPalette, NewChat, NewGroup, SearchAll, SearchChat, NextChat, PreviousChat, NextUnread, ToggleInfo, ArchiveChat,
+        OpenPalette, NewChat, NewGroup, SearchAll, SearchChat, GoToDay, NextChat, PreviousChat, NextUnread, ToggleInfo, ArchiveChat,
         MuteChat, PinChat, MarkUnread, OpenSettings, OpenStudio, OpenShortcuts, LockNow, ToggleDiscreet, ToggleSidebar,
         ZoomIn, ZoomOut, ZoomReset, ShowChats, ShowStatus, ShowCalls, ShowStarred, Bold, Italic, Strike, Code, Close, Quit
     ]

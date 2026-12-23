@@ -13,9 +13,11 @@ use super::{SettingsPane, entry, flush, policy_toggle, room, slider_with_value, 
 use crate::gifs;
 use crate::hub::ActiveHub;
 use crate::model::*;
-use crate::settings::{ActiveSettings, DoubleClick, change};
+use crate::settings::{ActiveSettings, DoubleClick, Once, change};
 use crate::theme::ActiveLook;
+use crate::ui::chat::composer::text::{BLANKS, blanks, fill};
 use crate::ui::chat::text::open_url;
+use crate::ui::fmt;
 use crate::ui::kit::*;
 use crate::ui::nav::{self, Toast};
 use crate::ui::picker::{Picked, Picker};
@@ -341,9 +343,11 @@ impl SettingsPane {
         let key = snippet_key(&Self::text(&self.fields.shortcut, cx));
         let ready = !key.is_empty() && !Self::text(&self.fields.snippet, cx).is_empty();
         let replaces = self.snippets.iter().any(|s| s.shortcut == key);
-        let mut snippets = section("Snippets", cx).note("Type / and the shortcut in a message to put the text in.");
+        let mut snippets = section("Snippets", cx).note("Type / and the shortcut in a message to put the text in. What stands in braces is filled in at that moment.");
+        let lit = gpui::HighlightStyle { color: Some(t.accent_ink), font_weight: Some(FontWeight::MEDIUM), ..Default::default() };
         for sn in &self.snippets {
             let id = sn.id;
+            let open = blanks(&sn.text).into_iter().map(|(range, _)| (range, lit)).collect();
             snippets = snippets.row(
                 row()
                     .min_h(px(46.))
@@ -352,7 +356,7 @@ impl SettingsPane {
                     .gap(px(8.))
                     // As wide as the field it was typed into below.
                     .child(div().flex_none().w(px(140.)).overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::MEDIUM).text_color(t.accent_ink).child(format!("/{}", sn.shortcut)))
-                    .child(grow().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(t.text2).child(sn.text.replace('\n', " ")))
+                    .child(grow().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(t.text2).child(styled(sn.text.replace('\n', " ").into(), open)))
                     .child(flush(
                         icon_button(("drop-snippet", id as usize), "trash", format!("Delete /{}", sn.shortcut))
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -364,15 +368,51 @@ impl SettingsPane {
                     )),
             );
         }
+        let open = BLANKS.into_iter().enumerate().map(|(i, (name, about))| {
+            chip(("blank", i), format!("{{{name}}}"), false, cx).tooltip(tip(about, None)).aria_label(format!("Put in {name}. {about}")).on_click(cx.listener(move |this, _, window, cx| {
+                this.fields.snippet.update(cx, |s, cx| {
+                    s.insert(format!("{{{name}}}"), window, cx);
+                    s.focus(window, cx)
+                });
+                cx.notify()
+            }))
+        });
+        let open: Vec<_> = open.collect();
+        let typed = Self::text(&self.fields.snippet, cx);
+        // What it comes to, with somebody made up and without what was really copied.
+        let example = (!blanks(&typed).is_empty()).then(|| {
+            let mut out = fill(&typed, |blank| match blank {
+                "name" => "Lena".into(),
+                "time" => fmt::time(now(), s.clock_24h),
+                "date" => fmt::date(now()),
+                _ => "what you copied".into(),
+            });
+            if let Some(at) = out.cursor {
+                out.text.insert(at, '|');
+                out.put.iter_mut().filter(|r| r.start >= at).for_each(|r| *r = r.start + 1..r.end + 1);
+                out.put.push(at..at + 1);
+                out.put.sort_by_key(|r| (r.start, r.end));
+                out.put.dedup();
+            }
+            styled(out.text.into(), out.put.into_iter().filter(|r| !r.is_empty()).map(|r| (r, lit)).collect())
+        });
         let snippets = snippets.row(
-            row()
-                .flex_wrap()
+            col()
                 .px(px(14.))
                 .py(px(10.))
-                .gap(px(8.))
-                .child(div().flex_none().w(px(140.)).child(slash_field(&self.fields.shortcut, cx)))
-                .child(div().flex_1().min_w(px(180.)).child(entry(&self.fields.snippet, None, cx)))
-                .child(button("add-snippet", if replaces { "Replace" } else { "Add" }).disabled(!ready).on_click(cx.listener(|this, _, window, cx| this.add_snippet(window, cx)))),
+                .gap(px(10.))
+                .child(
+                    row()
+                        .flex_wrap()
+                        .gap(px(8.))
+                        .child(div().flex_none().w(px(140.)).child(slash_field(&self.fields.shortcut, cx)))
+                        .child(div().flex_1().min_w(px(180.)).child(entry(&self.fields.snippet, None, cx)))
+                        .child(button("add-snippet", if replaces { "Replace" } else { "Add" }).disabled(!ready).on_click(cx.listener(|this, _, window, cx| this.add_snippet(window, cx)))),
+                )
+                .child(row().flex_wrap().gap(px(6.)).children(open))
+                .when_some(example, |el, text| {
+                    el.child(row().items_start().gap(px(8.)).text_size(px(13.)).line_height(px(19.)).child(div().flex_none().text_color(t.text3).child("For example:")).child(grow().text_color(t.text2).child(text)))
+                }),
         );
         let gifs = section("GIFs", cx)
             .note("What you search for in the GIFs tab goes to GIPHY, which also sees this computer's address. Without a key nothing does.")
@@ -437,6 +477,12 @@ impl SettingsPane {
             .row(toggle("notify", "Notifications", "Tell me about new messages", s.notify, |s, on| s.notify = on, cx))
             .when(s.notify, |c| {
                 c.row(toggle("notify-groups", "Groups", "Mentions of you come through even when this is off", s.notify_groups, |s, on| s.notify_groups = on, cx))
+                    .row(setting(
+                        "Only once for a busy chat",
+                        "After a notification the chat stays quiet for ten minutes or until you read it. Mentions, answers to you and keywords still come through",
+                        segmented("once", Once::ALL.iter().map(|o| o.label()), Once::ALL.iter().position(|o| *o == s.notify_once).unwrap_or(0), |i, _, cx| change(cx, |s| s.notify_once = Once::ALL[i])),
+                        cx,
+                    ))
                     .row(toggle("notify-reactions", "Reactions", "When someone reacts to a message of yours", s.notify_reactions, |s, on| s.notify_reactions = on, cx))
                     .row(toggle("notify-sound", "Sound", "A short tone with each notification", s.notify_sound, |s, on| s.notify_sound = on, cx))
                     .row(toggle("notify-preview", "Show message text", "Off shows only that there is a message", s.notify_preview, |s, on| s.notify_preview = on, cx))
@@ -522,6 +568,7 @@ impl SettingsPane {
                     .text_color(t.text2)
                     .child("Tern is an independent client. It is not made by, affiliated with or endorsed by WhatsApp or Meta. Using unofficial clients can put an account at risk."),
             );
+        let head = col().gap(px(24.)).child(head).child(crate::ui::update::about(cx));
         let project = section("Project", cx)
             .row(link("maker", "user", concat!("Made by ", env!("CARGO_PKG_AUTHORS")), PROFILE.trim_start_matches("https://"), PROFILE.into(), cx))
             .row(link("source", "github-logo", "Source code", SOURCE.trim_start_matches("https://"), SOURCE.into(), cx))

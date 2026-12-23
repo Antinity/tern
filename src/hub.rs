@@ -103,6 +103,10 @@ pub struct Hub {
 
     /// The conversation on screen in a focused window; its messages are read and never announced.
     open: Option<String>,
+    /// Chats where somebody waits for an answer of mine.
+    pub waiting: HashSet<String>,
+    /// When a chat was last announced and for which message, until somebody has looked.
+    pub told: HashMap<String, (i64, String)>,
     /// Tern waits for its passcode, and until then says nothing about anybody. The shell sets this.
     pub locked: bool,
     /// My own picture.
@@ -140,6 +144,8 @@ const TYPING_TTL: Duration = Duration::from_secs(12);
 const FACELESS: Duration = Duration::from_secs(300);
 /// Reading every chat is cheap but not free, and a history sync announces thousands of changes.
 const RELOAD_EVERY: Duration = Duration::from_millis(120);
+/// Whoever has waited longer than this for an answer does not any more.
+const PATIENCE: i64 = 14 * 86_400;
 
 impl Hub {
     pub fn install(
@@ -190,6 +196,8 @@ impl Hub {
                 refused: HashMap::new(),
                 next_token: 1,
                 open: None,
+                waiting: HashSet::new(),
+                told: HashMap::new(),
                 // Until the window is there, which may be after the first messages.
                 locked: cx.settings().lock_code.is_some(),
                 face: None,
@@ -372,6 +380,7 @@ impl Hub {
         }
         self.open = chat;
         if let Some(chat) = self.open.clone() {
+            self.told.remove(&chat);
             self.send(Command::Open(chat.clone()));
             self.mark_read(&chat, cx);
         }
@@ -424,6 +433,11 @@ impl Hub {
     }
     pub fn set_locked(&mut self, chat: &str, on: bool, cx: &mut Context<Self>) {
         let r = self.store.set_flag(chat, Flag::Locked, on);
+        self.local(r, cx);
+    }
+    /// Nothing in this chat needs an answer, until something new comes; or it does after all.
+    pub fn settle(&mut self, chat: &str, on: bool, cx: &mut Context<Self>) {
+        let r = self.store.settle(chat, on);
         self.local(r, cx);
     }
     pub fn set_alert(&mut self, chat: &str, rule: AlertRule, cx: &mut Context<Self>) {
@@ -598,6 +612,8 @@ impl Hub {
     pub fn reload_chats(&mut self, cx: &mut Context<Self>) {
         self.dirty_since = Some(Instant::now());
         self.reload = None;
+        let has_unread = |hub: &Self, jid: &String| hub.chat(jid).is_some_and(|c| c.unread > 0);
+        let unread: Vec<String> = self.told.keys().filter(|jid| has_unread(self, jid)).cloned().collect();
         match self.store.chats(&self.me.jid) {
             Ok(chats) => {
                 self.chats = chats.into_iter().map(Arc::new).collect();
@@ -609,6 +625,9 @@ impl Hub {
             Ok(channels) => self.channels = channels.into_iter().map(Arc::new).collect(),
             Err(error) => log::error!("reading channels: {error:#}"),
         }
+        // Read here or on another device: the next message is news again.
+        self.told.retain(|jid, _| !unread.contains(jid) || self.by_jid.get(jid).is_some_and(|&i| self.chats[i].unread > 0));
+        self.waiting = self.store.waiting(&self.me.jid, now() - PATIENCE).unwrap_or_default().into_iter().collect();
         self.face = self.store.contact(&self.me.jid).ok().flatten().and_then(|me| me.avatar);
         self.folders = self.store.folders().unwrap_or_default();
         self.blocked = self.store.blocked().unwrap_or_default().into_iter().collect();

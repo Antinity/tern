@@ -44,6 +44,15 @@ pub static APP_ID: LazyLock<String> = LazyLock::new(|| match PRODUCT.as_str() {
     other => format!("app.tern.{}", other.to_lowercase().replace(' ', "-")),
 });
 
+/// The day weeks begin with, as it is set in Windows.
+pub fn week_starts() -> chrono::Weekday {
+    use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_IFIRSTDAYOFWEEK};
+    let mut digit = [0u16; 2];
+    // SAFETY: Windows writes one digit, from 0 for Monday on, and the zero behind it into the buffer it is given.
+    unsafe { GetLocaleInfoEx(PCWSTR::null(), LOCALE_IFIRSTDAYOFWEEK, Some(&mut digit)) };
+    chrono::Weekday::try_from(digit[0].wrapping_sub(b'0' as u16) as u8).unwrap_or(chrono::Weekday::Mon)
+}
+
 /// Whether "Show animations in Windows" is on.
 pub fn animations_on() -> bool {
     let mut on = windows::core::BOOL(1);
@@ -82,6 +91,14 @@ pub fn show(handle: isize) {
         let _ = ShowWindow(h, if IsIconic(h).as_bool() { SW_RESTORE } else { SW_SHOW });
         let _ = SetForegroundWindow(h);
     }
+}
+
+/// Lets the next program that wants to come to the front do so. Windows only allows that if the one in front agrees,
+/// and a Tern that opens again after this one has closed was not started by anybody's hand.
+pub fn give_way() {
+    use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+    // SAFETY: only says yes.
+    let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
 }
 
 pub fn is_visible(window: &Window) -> bool {
@@ -543,7 +560,8 @@ impl Instance {
 /// content or none, beside the program.
 pub static PORTABLE: LazyLock<Option<PathBuf>> = LazyLock::new(|| portable_data(&std::env::current_exe().ok()?));
 
-fn portable_data(exe: &Path) -> Option<PathBuf> {
+/// The same for a Tern that is somewhere else, such as the one that is being updated.
+pub fn portable_data(exe: &Path) -> Option<PathBuf> {
     let folder = exe.parent()?;
     folder.join("portable").is_file().then(|| folder.join("data"))
 }

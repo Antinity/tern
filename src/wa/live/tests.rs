@@ -570,6 +570,56 @@ async fn i_am_only_online_while_tern_is_in_front() {
 }
 
 #[tokio::test]
+async fn a_message_can_wait_until_somebody_is_there() {
+    use whatsapp_rust::PresenceStatus::{Available, Unavailable};
+    let f = fixture("there").await;
+    let is = |status, who: &str| {
+        let update = whatsapp_rust::types::events::PresenceUpdate::builder().from(who.parse().unwrap()).status(status).build();
+        f.app.on_event(Arc::new(Event::Presence(update)), f.client.clone());
+    };
+    let plan = |text: &str, at: i64| f.app.store.schedule_online(MAYA, text, &[], None, now() + at).unwrap();
+    let sent = async || {
+        f.app.housekeeping(false).await;
+        f.app.store.page_before(MAYA, None, 9).unwrap().into_iter().filter(|m| m.from_me).map(|m| m.text).collect::<Vec<_>>()
+    };
+    plan("one", 3600);
+    assert!(sent().await.is_empty());
+    is(Available, "15550000009@s.whatsapp.net");
+    is(Unavailable, MAYA);
+    assert!(sent().await.is_empty());
+    is(Available, MAYA);
+    assert_eq!(sent().await, ["one"]);
+    plan("two", 3600);
+    assert_eq!(sent().await, ["one", "two"], "she is still there");
+    is(Unavailable, MAYA);
+    plan("three", 3600);
+    assert_eq!(sent().await.len(), 2);
+    // Whoever writes is there, also when WhatsApp may not say so.
+    f.receive(MAYA, MAYA, None, "A", now(), wa::Message::text("are you coming?"));
+    assert_eq!(sent().await.len(), 3);
+    plan("four", 3600);
+    assert_eq!(sent().await.len(), 3, "that was a moment ago");
+    plan("five", -1);
+    assert_eq!(sent().await.last().map(String::as_str), Some("five"), "at the latest at this time");
+    assert_eq!(f.app.store.scheduled().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn old_files_are_looked_through_once_a_day() {
+    let f = fixture("tidy").await;
+    f.app.housekeeping(true).await;
+    assert!(!f.app.state.lock().tidying, "nobody asked for it");
+    f.app.policy.write().remove_files = Some(30);
+    f.app.housekeeping(false).await;
+    assert!(!f.app.state.lock().tidying);
+    f.app.housekeeping(true).await;
+    while tidy::last(&f.app.store).is_none() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(tidy::last(&f.app.store).map(|t| (t.days, t.files)), Some((30, 0)));
+}
+
+#[tokio::test]
 async fn polls_are_complete_before_they_are_sent() {
     let f = fixture("poll").await;
     for (multiple, selectable) in [(false, 1), (true, 3)] {

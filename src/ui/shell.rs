@@ -127,6 +127,7 @@ impl Shell {
                 this.remember_place(window, cx)
             }),
         ];
+        update::follow(window, cx);
         let lock = cx.settings().lock_code.is_some().then(|| cx.new(|cx| Lock::new(window, cx)));
         hub.update(cx, |h, cx| h.set_locked_up(lock.is_some(), cx));
         // Locks after a while without input, checked often enough to feel exact.
@@ -136,7 +137,7 @@ impl Shell {
                 let alive = this.update_in(cx, |this, window, cx| {
                     let s = cx.settings();
                     let after = Duration::from_secs(s.lock_after as u64 * 60);
-                    let last = popout::last_used().map_or(this.last_input, |used| used.max(this.last_input));
+                    let last = this.touched();
                     if s.lock_code.is_some() && s.lock_after > 0 && last.elapsed() >= after {
                         this.lock_now(window, cx);
                     }
@@ -506,6 +507,24 @@ impl Shell {
         });
     }
 
+    /// When something was last done, here or in the window of a chat.
+    fn touched(&self) -> Instant {
+        popout::last_used().map_or(self.last_input, |used| used.max(self.last_input))
+    }
+
+    /// Files, a recording or a change to a message, which would be lost if Tern closed now.
+    pub fn has_unsent(&self, cx: &App) -> bool {
+        self.chat.iter().chain(&self.aside).any(|c| c.read(cx).is_busy(cx)) || popout::has_unsent(cx)
+    }
+
+    /// For how long nobody has touched anything, if something may open by itself at all: not during a call, over
+    /// unfinished work, the lock or another layer, and not where nobody sees it.
+    pub fn idle(&self, window: &Window, cx: &App) -> Option<Duration> {
+        let free = self.lock.is_none() && self.onboarding.is_none() && !is_covered(window);
+        let calm = !self.has_unsent(cx) && cx.hub().read(cx).call.is_none();
+        (free && calm && crate::platform::is_visible(window)).then(|| self.touched().elapsed())
+    }
+
     fn current(&self, cx: &App) -> Option<std::sync::Arc<Chat>> {
         let jid = self.chat.as_ref()?.read(cx).jid().to_owned();
         cx.hub().read(cx).chat(&jid)
@@ -678,7 +697,11 @@ impl Render for Shell {
             NavStyle::Labels => WIDE_RAIL,
             NavStyle::Bottom => 0.,
         };
-        let room = f32::from(window.viewport_size().width) - rail_width - if show_list { width + 1. } else { 0. };
+        let view = f32::from(window.viewport_size().width);
+        let room = view - rail_width - if show_list { width + 1. } else { 0. };
+        // A new version is offered below the list, or on the rail while there is none.
+        let strip = if show_list { update::strip(if narrow { view - rail_width } else { width }, window, cx) } else { None };
+        let on_rail = if settings { super::settings::icons_only(window, cx) } else { !show_list };
         // Where both do not fit, the panel takes the place of the conversation until it is closed.
         let instead = info.is_some() && room < TALK + PANEL;
         self.covered = instead;
@@ -710,6 +733,12 @@ impl Render for Shell {
                     c.update(cx, |c, cx| c.search(window, cx))
                 }
                 None => this.sidebar.update(cx, |s, cx| s.focus_search(window, cx)),
+            }))
+            .on_action(cx.listener(|this, _: &GoToDay, window, cx| {
+                if let Some(c) = this.chat.clone() {
+                    this.uncover(cx);
+                    c.update(cx, |c, cx| c.dates(None, None, window, cx))
+                }
             }))
             .on_action(cx.listener(|_, _: &NewChat, window, cx| dialogs::new_chat(window, cx)))
             .on_action(cx.listener(|_, _: &NewGroup, window, cx| dialogs::new_group(window, cx)))
@@ -794,7 +823,7 @@ impl Render for Shell {
                 div()
                     .size_full()
                     .flex()
-                    .when(nav != NavStyle::Bottom, |el| el.child(rail(nav == NavStyle::Labels, cx)))
+                    .when(nav != NavStyle::Bottom, |el| el.child(rail(nav == NavStyle::Labels, on_rail, cx)))
                     .when(show_list, |el| {
                         el.child(
                             col()
@@ -803,6 +832,7 @@ impl Render for Shell {
                                 .map(|el| if narrow { el.flex_1().min_w_0() } else { el.w(px(width)) })
                                 .bg(t.sidebar)
                                 .child(div().flex_1().min_h_0().child(self.list_column()))
+                                .children(strip)
                                 .children(bottom_bar(cx)),
                         )
                         .when(!narrow, |el| {
@@ -1038,7 +1068,8 @@ fn nav_button((to, glyph, label, badge): (Pane, &str, &'static str, u32), wide: 
         .into_any_element()
 }
 
-fn rail(wide: bool, cx: &App) -> impl IntoElement {
+/// `news` is whether a new version is offered here.
+fn rail(wide: bool, news: bool, cx: &App) -> impl IntoElement {
     let look = cx.look();
     let mut t = look.t.clone();
     for_rail(&mut t);
@@ -1070,6 +1101,7 @@ fn rail(wide: bool, cx: &App) -> impl IntoElement {
                 .px(side)
                 .pb(px((FOOT - 40.) / 2.))
                 .gap(px(BEAT - 40.))
+                .children(update::on_rail(wide, cx).filter(|_| news))
                 .child(nav_button((Pane::Settings, "gear-six", "Settings", 0), wide, true, cx))
                 .child(me_button(&me.jid, &me.name, face.as_deref(), wide, &t, cx)),
         )

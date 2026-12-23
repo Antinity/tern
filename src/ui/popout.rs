@@ -106,6 +106,12 @@ pub fn is_active(cx: &App) -> bool {
     cx.try_global::<Windows>().is_some_and(|w| w.all.iter().any(|one| one.there.as_ref().is_some_and(|(w, _)| *w == active)))
 }
 
+/// Whether one of them holds files, a recording or a change that would be lost with it.
+pub fn has_unsent(cx: &App) -> bool {
+    let all = cx.try_global::<Windows>().map(|w| w.all.iter()).into_iter().flatten();
+    all.filter_map(|one| one.there.as_ref()?.1.upgrade()).any(|v| v.read(cx).chat.read(cx).is_busy(cx))
+}
+
 /// All of them, as Windows knows them.
 pub fn handles(cx: &mut App) -> Vec<isize> {
     let all: Vec<_> = cx.try_global::<Windows>().map(|w| w.all.iter().filter_map(|one| one.there.as_ref().map(|t| t.0)).collect()).unwrap_or_default();
@@ -361,7 +367,10 @@ impl Popout {
             cx.observe_in(&hub, window, |this, _, window, cx| this.follow(window, cx)),
             cx.observe_window_activation(window, |this, window, cx| {
                 cx.hub().read(cx).send(Command::Front(window.is_window_active()));
-                this.sync_open(window, cx)
+                this.sync_open(window, cx);
+                if !window.is_window_active() {
+                    window.defer(cx, super::shell::let_files_in);
+                }
             }),
             cx.on_focus_lost(window, Self::regain),
             cx.observe_window_bounds(window, |this, window, cx| {

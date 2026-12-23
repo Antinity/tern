@@ -1,7 +1,8 @@
 //! Puts Tern on a computer and takes it off again: `tern.exe --install` and `tern.exe --uninstall`.
 //!
 //! All of it is for one Windows account, so that nobody needs to be an administrator. The windows are in
-//! `ui/install.rs`; with `--quiet` there is none.
+//! `ui/install.rs`; with `--quiet` there is none. With `--update` a setup that Tern has fetched itself (`update.rs`)
+//! takes the place of the one that is running, and opens it again.
 
 use std::fs::{self, File};
 use std::io::{self, Read as _, Write as _};
@@ -43,6 +44,9 @@ const FRESH: &str = "tern.new";
 const ASIDE: &str = "tern.old";
 /// How long a running Tern gets to store what arrived last and close its connection.
 const PATIENCE: Duration = Duration::from_secs(15);
+/// The same when it is updated. Everything is in place by then and nobody sits in front of an installer, so a slow
+/// computer may take its time.
+const MORE_PATIENCE: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Job {
@@ -181,7 +185,7 @@ pub fn install(plan: &Plan, tell: &dyn Fn(Step)) -> anyhow::Result<Vec<String>> 
         for old in before.iter().map(|b| b.dir.join(EXE)).chain([exe.clone()]) {
             close(&old, tell)?;
         }
-        copy_all(&parts(&from), &plan.dir, tell)?
+        copy_all(&parts(&from), &plan.dir, true, tell)?
     };
 
     tell(Step::Finishing);
@@ -246,8 +250,9 @@ fn parts(exe: &Path) -> Vec<(PathBuf, PathBuf)> {
     [(exe.to_owned(), PathBuf::from(EXE))].into_iter().chain(notices).collect()
 }
 
-/// Copies the files beside their places first, and then puts them there together. Says how many bytes it was.
-fn copy_all(parts: &[(PathBuf, PathBuf)], dir: &Path, tell: &dyn Fn(Step)) -> anyhow::Result<u64> {
+/// Copies the files beside their places first, and then puts them there together. Says how many bytes it was. What
+/// is `listed` can be uninstalled again; a portable Tern goes with its folder.
+fn copy_all(parts: &[(PathBuf, PathBuf)], dir: &Path, listed: bool, tell: &dyn Fn(Step)) -> anyhow::Result<u64> {
     let fresh = dir.join(FRESH);
     let done = (|| {
         let _ = remove_tree(&fresh);
@@ -265,8 +270,10 @@ fn copy_all(parts: &[(PathBuf, PathBuf)], dir: &Path, tell: &dyn Fn(Step)) -> an
             };
             copy(from, &to, moved).map_err(|e| failed(&dir.join(name), e))?;
         }
-        let names: Vec<PathBuf> = parts.iter().map(|(_, n)| n.clone()).chain([LIST.into()]).collect();
-        fs::write(fresh.join(LIST), list(&names)).map_err(|e| failed(&dir.join(LIST), e))?;
+        let names: Vec<PathBuf> = parts.iter().map(|(_, n)| n.clone()).chain(listed.then(|| LIST.into())).collect();
+        if listed {
+            fs::write(fresh.join(LIST), list(&names)).map_err(|e| failed(&dir.join(LIST), e))?;
+        }
 
         let old = own_files(&fs::read_to_string(dir.join(LIST)).unwrap_or_default());
         // What an earlier update left may still be there, because something still uses it.
@@ -339,7 +346,7 @@ fn swap(dir: &Path, fresh: &Path, aside: &Path, names: &[PathBuf]) -> Result<(),
 ///
 /// The one of the standard library opens folders in a way that is refused below `%LOCALAPPDATA%\Programs` on
 /// some computers, even for an empty folder.
-fn remove_tree(dir: &Path) -> io::Result<()> {
+pub fn remove_tree(dir: &Path) -> io::Result<()> {
     let mut done = Ok(());
     for file in fs::read_dir(dir)?.flatten() {
         let (path, kind) = (file.path(), file.file_type());
@@ -368,7 +375,7 @@ fn remove_soon(folder: &Path) {
 /// Removes what an update had to leave in the folder of this Tern.
 pub fn tidy() {
     let Ok(dir) = home() else { return };
-    if !dir.join(LIST).is_file() {
+    if kind(&dir) == Kind::Loose && !dir.join(LIST).is_file() {
         return;
     }
     let old = fs::read_dir(dir).into_iter().flatten().flatten().filter(|f| is_aside(&f.file_name().to_string_lossy()));
@@ -377,6 +384,92 @@ pub fn tidy() {
 
 fn is_aside(name: &str) -> bool {
     name.strip_prefix(ASIDE).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+// ---- updating in place --------------------------------------------------------------------------
+
+/// What kind of Tern is in a folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Installed,
+    Portable,
+    /// Somebody built it or copied it there, and only they know how the next one gets there.
+    Loose,
+}
+
+pub fn kind(dir: &Path) -> Kind {
+    match () {
+        _ if platform::portable_data(&dir.join(EXE)).is_some() => Kind::Portable,
+        _ if installed().is_some_and(|i| same(&i.dir, dir)) => Kind::Installed,
+        _ => Kind::Loose,
+    }
+}
+
+/// Puts this Tern in the place of the one in `dir`, and opens it for every profile that was running there. The answer
+/// is that of [`quietly`], and what went wrong is in `report` afterwards, if anything did.
+///
+/// The files change places while the old Tern still runs, which Windows allows. So it is gone for no longer than the
+/// new one takes to open, and where the disk is full or somebody holds a file it has never been away.
+pub fn update(dir: &Path, report: &Path) -> i32 {
+    let done = std::env::current_exe().map_err(Into::into).and_then(|from| replace(&parts(&from), dir)).and_then(|()| reopen(dir));
+    let Err(error) = done else { return 0 };
+    log::error!("{error:#}");
+    // It is read in a narrow column, by somebody who knows where Tern is.
+    let why = error.to_string().replace(&format!("{}\\", dir.display()), "");
+    if let Err(error) = fs::write(report, why) {
+        log::error!("nobody will know: {error}");
+    }
+    if error.is::<StillRunning>() { 2 } else { 1 }
+}
+
+fn replace(parts: &[(PathBuf, PathBuf)], dir: &Path) -> anyhow::Result<()> {
+    let kind = kind(dir);
+    ensure!(kind != Kind::Loose, "{} has no Tern in it that a setup may replace.", dir.display());
+    let bytes = copy_all(parts, dir, kind == Kind::Installed, &|_| {})?;
+    if kind == Kind::Installed {
+        // The shortcuts lead to the right place already. This says the new version and size.
+        let listed = entry(dir, bytes).into_iter().try_for_each(|(name, value)| registry::set(&entry_key(), name, value));
+        if let Err(error) = listed {
+            log::warn!("Windows shows the old version in its list of apps: {error}");
+        }
+    }
+    Ok(())
+}
+
+/// Asks every Tern in `dir` to quit, and opens those again that did.
+fn reopen(dir: &Path) -> anyhow::Result<()> {
+    let exe = dir.join(EXE);
+    let gone = platform::ask_to_quit(&exe, MORE_PATIENCE);
+    let data = platform::portable_data(&exe).map_or_else(platform::data_root, Ok)?;
+    let mut opened = Ok(());
+    for words in take_notes(&data) {
+        opened = opened.and(open_with(dir, &words));
+    }
+    ensure!(gone, StillRunning);
+    opened.map_err(|e| anyhow!("The new Tern is in place but did not open: {}", reason(&e)))
+}
+
+/// In the folder of a profile, what its Tern wants to be opened again with: one word on every line.
+const NOTE: &str = "again.txt";
+
+/// Left by a Tern that makes room for an installer.
+pub fn leave_note(root: &Path, words: &[String]) -> io::Result<()> {
+    fs::write(root.join(NOTE), words.join("\n"))
+}
+
+/// An installer with a window opens nothing by itself, so its notes are still there at the next start.
+pub fn forget_note(root: &Path) {
+    let _ = fs::remove_file(root.join(NOTE));
+}
+
+/// Reads the notes of all profiles in `data`, which are gone after that.
+pub fn take_notes(data: &Path) -> Vec<Vec<String>> {
+    let notes = fs::read_dir(data).into_iter().flatten().flatten().filter_map(|profile| {
+        let words = fs::read_to_string(profile.path().join(NOTE)).ok()?;
+        forget_note(&profile.path());
+        Some(words.lines().map(str::to_owned).collect())
+    });
+    notes.collect()
 }
 
 // ---- uninstalling -------------------------------------------------------------------------------
@@ -519,12 +612,16 @@ pub fn sweep(dir: &Path) {
 
 /// Starts Tern where it was installed.
 pub fn open(dir: &Path) -> io::Result<()> {
+    open_with(dir, &[])
+}
+
+fn open_with(dir: &Path, words: &[String]) -> io::Result<()> {
     // Not in the folder this was unpacked to, which could not be removed then.
-    detached(&dir.join(EXE)).current_dir(dir).spawn().map(drop)
+    detached(&dir.join(EXE)).args(words).current_dir(dir).spawn().map(drop)
 }
 
 /// A program that keeps nothing of this one open, such as the pipe a script reads our words from.
-fn detached(exe: &Path) -> Command {
+pub fn detached(exe: &Path) -> Command {
     let mut command = Command::new(exe);
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     command
@@ -736,7 +833,7 @@ mod tests {
         from
     }
     fn copy_from(from: &Temp, to: &Temp) -> anyhow::Result<u64> {
-        copy_all(&parts(&from.0.join(EXE)), &to.0, &|_| {})
+        copy_all(&parts(&from.0.join(EXE)), &to.0, true, &|_| {})
     }
 
     #[test]
@@ -803,7 +900,7 @@ mod tests {
         // A first installation that fails leaves nothing.
         let fresh = Temp::new("fresh");
         let missing = [(fresh.0.join("no such file"), PathBuf::from(EXE))];
-        assert!(copy_all(&missing, &fresh.0.join("Tern"), &|_| {}).is_err());
+        assert!(copy_all(&missing, &fresh.0.join("Tern"), true, &|_| {}).is_err());
         assert_eq!(fresh.all(), Vec::<String>::new());
     }
 
@@ -820,6 +917,58 @@ mod tests {
         let mut kept = String::new();
         (&running).read_to_string(&mut kept).unwrap();
         assert_eq!(kept, "1");
+    }
+
+    #[test]
+    fn a_portable_tern_is_replaced_and_stays_one() {
+        let (new, to) = (download("next", "2", &["a.txt", "new.txt"]), Temp::new("portable"));
+        for (name, text) in [(EXE, "1"), ("README.md", "1"), ("licenses/a.txt", "1"), ("portable", ""), ("data/main/archive.db", "mine"), ("notes.txt", "mine")] {
+            to.write(name, text);
+        }
+        assert_eq!(kind(&to.0), Kind::Portable);
+        replace(&parts(&new.0.join(EXE)), &to.0).unwrap();
+        // No list, which would let the uninstaller of another Tern think that this one is its own.
+        let all = ["README.md", "data/", "data/main/", "data/main/archive.db", "licenses/", "licenses/a.txt", "licenses/new.txt", "notes.txt", "portable", "tern.exe"];
+        assert_eq!(to.all(), all);
+        assert!([EXE, "README.md", "licenses/a.txt"].iter().all(|f| to.read(f).as_deref() == Some("2")));
+        assert_eq!((to.read("data/main/archive.db").as_deref(), kind(&to.0)), (Some("mine"), Kind::Portable));
+        // A file that somebody holds: nothing has changed, and the old one goes on.
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(to.0.join("README.md")).unwrap();
+        let error = replace(&parts(&download("third", "3", &[]).0.join(EXE)), &to.0).unwrap_err().to_string();
+        assert!(error.contains("README.md") && error.ends_with("another program is using it."), "{error}");
+        drop(held);
+        assert!(to.all() == all && to.read(EXE).as_deref() == Some("2"));
+    }
+
+    #[test]
+    fn a_folder_that_is_no_terns_is_left_alone() {
+        let (new, to) = (download("other", "2", &[]), Temp::new("loose"));
+        to.write(EXE, "somebody built this");
+        assert_eq!(kind(&to.0), Kind::Loose);
+        assert!(replace(&parts(&new.0.join(EXE)), &to.0).is_err());
+        // Nor with a list in it, as long as Windows does not know it as the installed one.
+        to.write(LIST, "tern.exe");
+        assert_eq!(kind(&to.0), Kind::Loose);
+        assert_eq!(to.read(EXE).as_deref(), Some("somebody built this"));
+    }
+
+    #[test]
+    fn everybody_who_made_room_is_remembered_once() {
+        let data = Temp::new("notes");
+        for profile in ["main", "work", "demo", "asleep"] {
+            data.write(&format!("{profile}/archive.db"), "");
+        }
+        let words = |line: &str| line.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        for (profile, line) in [("main", ""), ("work", "--profile work --hidden"), ("demo", "--demo")] {
+            leave_note(&data.0.join(profile), &words(line)).unwrap();
+        }
+        let mut notes = take_notes(&data.0);
+        notes.sort();
+        assert_eq!(notes, [words(""), words("--demo"), words("--profile work --hidden")]);
+        assert_eq!(take_notes(&data.0), Vec::<Vec<String>>::new());
+        leave_note(&data.0.join("main"), &[]).unwrap();
+        forget_note(&data.0.join("main"));
+        assert_eq!(take_notes(&data.0.join("nothing here")).len() + take_notes(&data.0).len(), 0);
     }
 
     #[test]

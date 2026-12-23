@@ -15,6 +15,7 @@
 //! hold x1 y1 x2 y2       like drag, but the button stays down          pull x y     moves on with it down
 //! keys ctrl|shift        holds only these keys from now on, or none     drop x y     lets go of the button
 //! files x y <path>       drops this file there, as from the Explorer; the path may have spaces in it
+//! update available|downloading|ready|installing|failed|not-installed|installed|none   a made-up new version in this state
 //! ```
 //!
 //! Commands for the pointer can end in `ctrl` or `shift`, which are then held: `click 300 200 shift`.
@@ -151,6 +152,10 @@ async fn run(main: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncApp)
                     })
                 });
             }
+            "update" => cx.update(|cx| {
+                use crate::update::ActiveUpdater;
+                cx.updater().update(cx, |u, cx| u.pretend(rest, cx))
+            })?,
             "icon" => {
                 let path = rest.into();
                 cx.update(|cx| crate::icon::take(path, cx));

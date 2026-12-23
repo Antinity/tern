@@ -348,6 +348,10 @@ pub fn cover(window: &Window, on: bool) {
     });
 }
 
+pub fn is_covered(window: &Window) -> bool {
+    COVERED.with_borrow(|all| all.contains(&window.window_handle()))
+}
+
 struct Tip {
     text: Rc<dyn Fn(&App) -> SharedString>,
     keys: Option<SharedString>,
@@ -355,7 +359,7 @@ struct Tip {
 }
 impl Render for Tip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.above && COVERED.with_borrow(|all| all.contains(&window.window_handle())) {
+        if !self.above && is_covered(window) {
             return div();
         }
         let t = cx.look().t.clone();

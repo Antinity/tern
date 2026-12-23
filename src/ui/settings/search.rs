@@ -89,10 +89,11 @@ pub const INDEX: &[Entry] = &[
     e(Chats, 2, "Videos and GIFs", "automatic download"),
     e(Chats, 2, "Documents", "automatic download files pdf"),
     e(Chats, 2, "Size limit", "automatic download large files megabytes"),
-    e(Chats, 3, "Snippets", "shortcut text template quick reply"),
+    e(Chats, 3, "Snippets", "shortcut text template quick reply blank name time date clipboard cursor"),
     e(Chats, 4, "GIPHY key", "gif gifs api search privacy"),
     e(Notifications, 0, "Notifications", "alerts banner sound"),
     e(Notifications, 0, "Groups", "alerts"),
+    e(Notifications, 0, "Only once for a busy chat", "less noise quiet group many ten minutes spam"),
     e(Notifications, 0, "Reactions", "alerts emoji"),
     e(Notifications, 0, "Sound", "tone ping noise message silent"),
     e(Notifications, 0, "Show message text", "preview content"),
@@ -124,12 +125,15 @@ pub const INDEX: &[Entry] = &[
     e(Privacy, 4, "Blocked contacts", "unblock"),
     e(Storage, 0, "Space used", "disk size files"),
     e(Storage, 0, "Where it is kept", "folder location path open"),
-    e(Storage, 1, "By chat", "clear media delete files free up space"),
-    e(Storage, 1, "Everything", "clear all files free up space"),
+    e(Storage, 1, "Remove downloaded files after", "automatic clean tidy delete old media free up space days"),
+    e(Storage, 2, "By chat", "clear media delete files free up space"),
+    e(Storage, 2, "Everything", "clear all files free up space"),
     e(Shortcuts, 0, "Your own keys", "change customise rebind reset shortcuts hotkeys"),
     e(Shortcuts, 1, "Keyboard shortcuts", "keys hotkeys"),
     e(Shortcuts, 11, "Show or hide Tern", "global hotkey everywhere anywhere every program bring to front"),
     e(About, 0, "Version", "tern unofficial"),
+    e(About, 0, "Look for updates", "new version upgrade automatic download github"),
+    e(About, 0, "Check now", "updates new version upgrade latest"),
     e(About, 1, concat!("Made by ", env!("CARGO_PKG_AUTHORS")), "author maker developer contributor"),
     e(About, 1, "Source code", "github repository"),
     e(About, 1, "Report a problem", "bug issue feedback github suggest"),
@@ -211,7 +215,7 @@ mod tests {
 
     #[test]
     fn every_row_of_every_page_can_be_found() {
-        let pages: [(&[Section], &str); 8] = [
+        let pages: [(&[Section], &str); 9] = [
             (&[Account, Chats, Notifications, About], include_str!("general.rs")),
             (&[Appearance], include_str!("studio.rs")),
             (&[Appearance], include_str!("motion.rs")),
@@ -220,6 +224,7 @@ mod tests {
             (&[Calls], include_str!("calls.rs")),
             (&[Privacy], include_str!("privacy.rs")),
             (&[Storage], include_str!("storage.rs")),
+            (&[About], include_str!("../update.rs")),
         ];
         let mut seen = 0;
         for (sections, source) in pages {
@@ -243,7 +248,7 @@ mod tests {
         for (typed, wanted) in [
             ("ghost", "Ghost mode"), ("quiet", "Focus hours"), ("ringtone", "Ringtone"), ("webcam", "Camera"), ("twemoji", "Emoji"),
             ("bezier", "Your curve"), ("mp3", "Your own ringtone"), ("zoom", "Interface size"), ("dark", "Light or dark"), ("logo", "App icon"),
-            ("colours", "Palette"), ("licence", "Open source"), ("gifs", "GIPHY key"), ("photo quality", "Photos in HD"),
+            ("colours", "Palette"), ("licence", "Open source"), ("upgrade", "Look for updates"), ("gifs", "GIPHY key"), ("photo quality", "Photos in HD"),
         ] {
             assert!(find(typed).iter().any(|e| e.label == wanted), "{typed} does not find {wanted}");
         }
