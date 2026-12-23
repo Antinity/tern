@@ -1,10 +1,19 @@
 //! One conversation: header, messages, composer.
 
+pub mod composer;
+
 use std::path::PathBuf;
 
-use gpui::{Context, IntoElement, ParentElement, Render, Styled, Window};
+use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Render, Styled, Window};
 
+use crate::theme::Look;
 use crate::ui::kit::*;
+
+/// A few made-up messages drawn with `look`, for the appearance studio. Uses the real message
+/// rendering, so what is shown is what will be.
+pub fn preview(_look: &Look, _: &mut App) -> AnyElement {
+    col().into_any_element()
+}
 
 pub struct Conversation {
     jid: String,

@@ -15,8 +15,4 @@ pub fn schedule(_chat: String, _text: String, _: &mut Window, _: &mut App) {}
 pub fn remind(_chat: String, _id: String, _: &mut Window, _: &mut App) {}
 pub fn mute(_chat: String, _: &mut Window, _: &mut App) {}
 pub fn folders(_chat: Option<String>, _: &mut Window, _: &mut App) {}
-/// The look of one conversation.
-pub fn chat_look(_chat: String, _: &mut Window, _: &mut App) {}
-pub fn export(_chat: String, _: &mut Window, _: &mut App) {}
-pub fn stats(_chat: String, _: &mut Window, _: &mut App) {}
 pub fn new_status(_: &mut Window, _: &mut App) {}
