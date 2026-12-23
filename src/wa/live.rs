@@ -79,6 +79,8 @@ struct State {
     reads: Vec<(String, String, String)>,
     /// A problem that retrying will not solve; keeps its text on screen.
     fatal: bool,
+    /// There is a session that WhatsApp knows, rather than one that waits for its code to be scanned.
+    linked: bool,
 }
 
 struct Ring {
@@ -277,8 +279,9 @@ fn about_connection(event: &Event) -> bool {
 impl Live {
     // ---- connection -----------------------------------------------------------------------
 
+    /// This computer is linked, so there is something to wait for when there is no connection.
     fn has_session(&self) -> bool {
-        !self.me.read().jid.is_empty() && self.paths.session().exists()
+        self.state.lock().linked
     }
 
     /// Handles one thing from the library.
@@ -319,7 +322,14 @@ impl Live {
             let State { reads, older, serial, .. } = std::mem::take(&mut *state);
             *state = State { reads, older, serial, ..Default::default() };
         }
-        self.emit(Out::Connection(if self.has_session() {
+        // Such a session can only be linked anew. The messages do not depend on it.
+        if crate::store::is_damaged(&self.paths.session()) {
+            log::error!("the session is damaged; this computer has to be linked again");
+            self.keep(crate::store::set_aside(&self.paths.session()));
+        }
+        let linked = !self.me().is_empty() && self.paths.session().exists();
+        self.state.lock().linked = linked;
+        self.emit(Out::Connection(if linked {
             Connection::Connecting
         } else {
             Connection::Pairing { qr: None, code: None }
@@ -469,6 +479,7 @@ impl Live {
 
     fn show_pairing(&self, change: impl FnOnce(&mut State)) {
         let mut state = self.state.lock();
+        state.linked = false;
         change(&mut state);
         self.emit(Out::Connection(Connection::Pairing { qr: state.qr.clone(), code: state.code.clone() }));
     }

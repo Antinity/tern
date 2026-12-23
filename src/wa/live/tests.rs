@@ -350,6 +350,15 @@ async fn a_refused_message_says_so() {
 }
 
 #[tokio::test]
+async fn waiting_for_the_code_is_not_a_lost_connection() {
+    // The archive of this account is here, but the phone unlinked this computer.
+    let f = fixture("relink").await;
+    f.app.state.lock().linked = true;
+    f.app.show_pairing(|s| s.qr = Some("2@code".into()));
+    assert!(!f.app.has_session(), "or the code would be replaced by \"cannot be reached\" after 20 seconds");
+}
+
+#[tokio::test]
 async fn i_am_only_online_while_tern_is_in_front() {
     let f = fixture("front").await;
     assert!(!f.app.appears_online(), "started beside the clock");

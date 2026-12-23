@@ -48,6 +48,7 @@ impl Live {
                 self.emit(Out::Error("Your phone's WhatsApp is too old to link a computer. Update it and scan again.".into()));
             }
             Event::PairSuccess(pair) => {
+                self.state.lock().linked = true;
                 self.remember_me(Some(pair.id.clone()), Some(pair.lid.clone()), "");
                 self.emit(Out::Connection(Connection::Connecting));
             }

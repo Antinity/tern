@@ -102,6 +102,14 @@ fn run() -> anyhow::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let settings = Settings::load(&paths.settings());
+    if store::is_damaged(&paths.archive()) {
+        let aside = store::set_aside(&paths.archive())?;
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Warning)
+            .set_title("Tern's archive was damaged")
+            .set_description(format!("Tern starts with an empty archive. The damaged one was kept as {}.", aside.display()))
+            .show();
+    }
     let backend_store = Arc::new(Store::open(&paths.archive())?);
     // The interface reads through its own connection, so a history import never makes it wait.
     let store = Arc::new(Store::open(&paths.archive())?);

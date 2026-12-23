@@ -4,7 +4,7 @@
 //! for the screen never waits for a history import.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use parking_lot::Mutex;
@@ -153,6 +153,32 @@ impl Flag {
             Flag::MarkedUnread => "marked_unread",
         }
     }
+}
+
+/// Whether there is something in this file that SQLite cannot read. A file that is missing or locked
+/// is not damaged.
+pub fn is_damaged(path: &Path) -> bool {
+    use rusqlite::{ErrorCode, OpenFlags};
+    let read = || Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?.query_row("SELECT COUNT(*) FROM sqlite_schema", [], |_| Ok(()));
+    let code = read().err().and_then(|error| error.sqlite_error_code());
+    path.exists() && matches!(code, Some(ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt))
+}
+
+/// Moves a database out of the way with the files that belong to it; returns where it is now.
+pub fn set_aside(path: &Path) -> Result<PathBuf> {
+    let to = path.with_extension(format!("damaged-{}.db", now()));
+    let part = |path: &Path, suffix: &str| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        PathBuf::from(name)
+    };
+    std::fs::rename(path, &to)?;
+    for suffix in ["-wal", "-shm"] {
+        if part(path, suffix).exists() {
+            std::fs::rename(part(path, suffix), part(&to, suffix))?;
+        }
+    }
+    Ok(to)
 }
 
 impl Store {
@@ -1735,6 +1761,23 @@ mod tests {
             let plan = s.scheduled().unwrap().remove(0);
             assert_eq!((plan.text.as_str(), plan.mentions, plan.quote, plan.at), ("soon", vec![], None, 5));
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_file_is_set_aside_with_its_content() {
+        let dir = std::env::temp_dir().join(format!("tern-damaged-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("archive.db");
+        assert!(!is_damaged(&path), "missing is not damaged");
+        Store::open(&path).unwrap().insert(&msg(A, "1", 1, "hi"), false, false).unwrap();
+        assert!(!is_damaged(&path));
+        std::fs::write(&path, vec![0x5a; 9000]).unwrap();
+        assert!(is_damaged(&path));
+        let aside = set_aside(&path).unwrap();
+        assert_eq!(std::fs::read(&aside).unwrap(), vec![0x5a; 9000]);
+        assert!(aside.file_name().unwrap().to_string_lossy().starts_with("archive.damaged-"));
+        assert!(Store::open(&path).unwrap().chats("").unwrap().is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
