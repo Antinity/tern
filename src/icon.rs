@@ -248,7 +248,7 @@ fn tell(cx: &mut App) {
     let telling = cx.spawn(async move |cx| {
         let made = cx.background_spawn(async move {
             let make = |from, side| picture(icon, from, own.as_deref()).map(|p| png(&fit(p, side)));
-            // Windows makes this one as small as the window's.
+            // On a notification it is as small as beside the clock.
             if let Some(Err(error)) = make(SMALL, 64).map(|p| put_on_notifications(&root, &p)) {
                 log::warn!("the icon on notifications: {error:#}");
             }
@@ -269,7 +269,7 @@ fn tell(cx: &mut App) {
     cx.global_mut::<Icons>().telling = Some(telling);
 }
 
-/// Windows reads this one from a file, and remembers pictures by their names: another icon gets another name.
+/// Windows reads this one from a file. Another icon gets another name, in case Windows remembers the picture.
 fn put_on_notifications(root: &Path, png: &[u8]) -> anyhow::Result<()> {
     const NAME: &str = "notification-";
     let name = format!("{NAME}{}.png", &hex(&sha2::Sha256::digest(png))[..8]);
