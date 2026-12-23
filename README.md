@@ -64,8 +64,8 @@ and when, and it can be exported as a web page, as plain text or as JSON.
 
 Tern makes voice and video calls with one person, and voice calls in groups. A call has a small window of its
 own that stays in front of the others while you go on working. Somebody who calls you appears in the same
-place, where you can answer, decline or reply with a message. Microphone, loudspeaker and camera are chosen
-in the settings.
+place, where you can answer, decline or reply with a message. Microphone, loudspeaker, camera and the
+ringtone, which can be a sound file of yours, are chosen in the settings.
 
 ### Fit in with Windows
 
@@ -100,13 +100,15 @@ for every part:
 - **Messages**: 7 bubble shapes, corner radius, width, spacing and text size, the side yours are on, and
   where the time, the ticks and the reactions go.
 - **Background**: doodles drawn for Tern, dots, a grid, a gradient, a plain colour or your own picture.
-- **Window**: the shape of avatars, the chat list, the message field, the navigation as icons, labels or a
-  bottom bar, and window buttons in the manner of Windows or macOS.
+- **Message field**: a capsule or a box that floats over the conversation, or a strip below it. What floats is
+  solid, frosted glass or liquid glass.
+- **Window**: the shape of avatars, the chat list, the navigation as icons, labels or a bottom bar, and window
+  buttons in the manner of Windows or macOS.
 - **Emoji**: Twemoji is built in. Noto and OpenMoji are downloaded when you choose them, those of Windows and
   Apple are used if their font is on your computer, and any other font or folder of pictures can be added.
 - **Motion**: a separate effect for messages, menus, dialogs, panels, reactions and more, one speed, and an
   easing curve that you pick from a list or draw. If Windows is set to show no animations, nothing moves.
-- **Icon**: a few to choose from, or a picture of your own.
+- **Icon**: six to choose from, or a picture of your own.
 
 A single chat can have a look of its own. Looks can be saved, exported to a file and imported from one.
 
@@ -114,21 +116,39 @@ A single chat can have a look of its own. Looks can be saved, exported to a file
 
 ## Install
 
-Tern needs 64-bit Windows 10 or 11 and a phone with WhatsApp.
+Tern needs 64-bit Windows 10 or 11 and a phone with WhatsApp. There are two downloads on
+[Releases](https://github.com/Antinity/tern/releases/latest):
 
-1. Download `Tern-<version>-x64.zip` from [Releases](https://github.com/Antinity/tern/releases/latest) and
-   unzip it into a folder that can stay where it is.
-2. Run `tern.exe`. Windows SmartScreen will warn you, because the program is not signed: choose
-   **More info**, then **Run anyway**.
-3. On your phone, open WhatsApp and go to **Settings > Linked devices > Link a device**, then scan the code
+| Download | What it is |
+|---|---|
+| `Tern-Setup-<version>.exe` | Installs Tern for your Windows account. It needs no administrator rights. |
+| `Tern-<version>-portable-x64.zip` | Runs from the folder you unzip it into, and keeps everything in there. |
+
+1. Run the setup, or `tern.exe` in the unzipped folder. Windows SmartScreen will warn you, because the program is
+   not signed: choose **More info**, then **Run anyway**.
+2. On your phone, open WhatsApp and go to **Settings > Linked devices > Link a device**, then scan the code
    that Tern shows. If you cannot scan it, choose **Link with a phone number instead** and type the code
    Tern gives you on the phone.
 
 Your phone then sends your recent chats, which can take a few minutes. Older messages are asked for when you
 scroll up to them.
 
-Tern has no installer and does not look for updates. To update, quit it and replace the files; your messages
-are kept somewhere else, as described under [Privacy](#privacy).
+**Update.** Tern does not look for updates. Run the setup of a newer version: it closes Tern, replaces it and leaves
+your messages and settings as they are. For the portable version, quit Tern and unzip the new files over the old
+ones.
+
+**Uninstall.** Use the list of apps in the settings of Windows. Your messages and settings stay on the computer unless
+you choose to delete them too. A portable Tern is gone when you delete its folder. In both cases, remove the computer on
+your phone under **Settings > Linked devices** as well.
+
+**Portable.** Tern is portable when a file called `portable` lies beside `tern.exe`; the zip has one, and it is
+empty. Everything then goes into a folder `data` beside the program: a folder for each account, and `emoji fonts` for the
+fonts you download. Tern leaves the registry alone, except for the name and icon that Windows shows on its
+notifications, so it cannot start with Windows.
+
+**Scripts.** `Tern-Setup-<version>.exe --quiet` installs without a window, and `--dir <folder>` says where. The exit
+code is 0 when Tern is installed, 2 when a running Tern did not quit, and 1 for everything else.
+`tern.exe --uninstall --quiet` uninstalls it again and keeps your messages.
 
 ### Try it without an account
 
@@ -136,6 +156,8 @@ are kept somewhere else, as described under [Privacy](#privacy).
 anywhere, so every button can be tried. The pictures on this page show this account; its people are invented.
 
 ## Keyboard
+
+These are the keys Tern starts with. **Settings > Shortcuts** changes each of them.
 
 | Keys | |
 |---|---|
@@ -247,7 +269,8 @@ to the archive first; the interface is then told what changed and reads it from 
 
 ## Credits and licence
 
-Tern is under the [MIT licence](LICENSE). [whatsapp-rust](https://github.com/oxidezap/whatsapp-rust) does the
+Tern is made by [Lakshya Kumar](https://github.com/Antinity) and is under the [MIT licence](LICENSE).
+[whatsapp-rust](https://github.com/oxidezap/whatsapp-rust) does the
 talking to WhatsApp, [GPUI](https://crates.io/crates/gpui) and
 [gpui-component](https://crates.io/crates/gpui-component) the drawing, and [SQLite](https://sqlite.org) the
 storing. The typeface is [Inter](https://rsms.me/inter/), the icons are

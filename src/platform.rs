@@ -1,22 +1,43 @@
 //! What Tern asks of Windows directly.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
 use gpui::Window;
-use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, WAIT_ABANDONED, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_MORE_DATA, GetLastError, HANDLE, HWND, LPARAM, WAIT_ABANDONED, WAIT_OBJECT_0, WPARAM,
+};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
 };
 use windows::Win32::System::Threading::{CreateEventW, CreateMutexW, INFINITE, SetEvent, WaitForSingleObject};
+use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
 use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconFromResourceEx, DestroyIcon, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx, HICON, HWND_NOTOPMOST,
-    HWND_TOPMOST, IsIconic, IsWindowVisible, LR_DEFAULTCOLOR, SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_RESTORE, SW_SHOW,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow, SetWindowDisplayAffinity,
-    SetWindowPos, ShowWindow, SystemParametersInfoW, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    HWND_TOPMOST, ICON_BIG, ICON_SMALL, IsIconic, IsWindowVisible, LR_DEFAULTCOLOR, SM_CXICON, SM_CXSMICON, SPI_GETCLIENTAREAANIMATION,
+    SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SYSTEM_METRICS_INDEX, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    SendMessageW, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, SystemParametersInfoW,
+    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_SETICON,
 };
 use windows::core::{HSTRING, PCWSTR, w};
+
+/// The name of Tern's folders, shortcuts and registry entries. Only a development build can be told another
+/// one, so that installing can be tried beside a Tern that is in use.
+pub static PRODUCT: LazyLock<String> = LazyLock::new(|| {
+    let other = if cfg!(debug_assertions) { std::env::var("TERN_PRODUCT").ok() } else { None };
+    other.filter(|name| !name.is_empty()).unwrap_or_else(|| "Tern".into())
+});
+
+/// What makes Windows see the windows, the shortcuts and the notifications of Tern as one program.
+pub static APP_ID: LazyLock<String> = LazyLock::new(|| match PRODUCT.as_str() {
+    // It may run beside one that is installed, and has an icon of its own.
+    "Tern" if PORTABLE.is_some() => "app.tern.portable".into(),
+    "Tern" => "app.tern.desktop".into(),
+    other => format!("app.tern.{}", other.to_lowercase().replace(' ', "-")),
+});
 
 /// Whether "Show animations in Windows" is on.
 pub fn animations_on() -> bool {
@@ -100,8 +121,8 @@ pub fn system_scale(handle: isize) -> f32 {
 /// everything larger or smaller together, text included, and as sharp as ever. Must not be called while
 /// the app is being updated: the toolkit answers at once.
 pub fn announce_scale(handle: isize, zoom: f32) {
-    use windows::Win32::Foundation::{LPARAM, RECT, WPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsZoomed, SWP_NOZORDER, SendMessageW, WM_DPICHANGED};
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsZoomed, SWP_NOZORDER, WM_DPICHANGED};
     let h = HWND(handle as *mut _);
     let dpi = (system_scale(handle) * zoom * 96.).round() as usize;
     let mut rect = RECT::default();
@@ -185,25 +206,91 @@ fn badge_png(unread: u32) -> Vec<u8> {
     out.into_inner()
 }
 
+// ---- the icon -----------------------------------------------------------------------------------
+
+/// An icon for a window. The window does not copy it, so it has to be kept until there is another one.
+pub struct Icon(HICON);
+
+impl Icon {
+    /// From a PNG of `side` by `side` pixels.
+    pub fn new(png: &[u8], side: u32) -> Option<Self> {
+        // SAFETY: the bytes are only read.
+        unsafe { CreateIconFromResourceEx(png, true, 0x0003_0000, side as i32, side as i32, LR_DEFAULTCOLOR) }.ok().map(Self)
+    }
+}
+impl Drop for Icon {
+    fn drop(&mut self) {
+        // SAFETY: this is the only handle to it.
+        let _ = unsafe { DestroyIcon(self.0) };
+    }
+}
+
+fn metric(index: SYSTEM_METRICS_INDEX, dpi: u32) -> u32 {
+    // SAFETY: only asks; a number Windows does not know gives 0.
+    unsafe { GetSystemMetricsForDpi(index, dpi) }.max(16) as u32
+}
+
+/// How wide the small and the large icon of this window are.
+pub fn icon_sides(handle: isize) -> [u32; 2] {
+    let dpi = (system_scale(handle) * 96.) as u32;
+    [metric(SM_CXSMICON, dpi), metric(SM_CXICON, dpi)]
+}
+
+/// How wide an icon beside the clock is.
+pub fn tray_side() -> u32 {
+    // SAFETY: only asks.
+    metric(SM_CXSMICON, unsafe { GetDpiForSystem() })
+}
+
+/// Gives a window its icons. Windows calls into the window meanwhile, as with [`show`].
+pub fn wear(handle: isize, small: &Icon, large: &Icon) {
+    for (which, icon) in [(ICON_SMALL, small), (ICON_BIG, large)] {
+        // SAFETY: a window that is gone by now is refused by Windows.
+        unsafe { SendMessageW(HWND(handle as *mut _), WM_SETICON, Some(WPARAM(which as usize)), Some(LPARAM(icon.0.0 as isize))) };
+    }
+}
+
+/// The picture beside the name on our notifications, for all profiles. The toolkit puts the name there.
+pub fn set_notification_icon(file: &std::path::Path) -> windows::core::Result<()> {
+    let app = HSTRING::from(format!("Software\\Classes\\AppUserModelId\\{}", *APP_ID));
+    let path = HSTRING::from(file);
+    let bytes = (path.len() as u32 + 1) * 2;
+    // SAFETY: the string is null-terminated and `bytes` counts the terminator.
+    unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &app, w!("IconUri"), REG_SZ.0, Some(path.as_ptr() as *const _), bytes) }.ok()
+}
+
 // ---- starting with Windows ----------------------------------------------------------------------
 
 const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 
 pub fn starts_with_windows() -> bool {
-    // SAFETY: only the presence of the value is asked for.
-    unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN, w!("Tern"), RRF_RT_REG_SZ, None, None, None) }.is_ok()
+    sign_in_command().is_some()
+}
+
+/// What Windows starts for us when somebody signs in.
+pub fn sign_in_command() -> Option<String> {
+    let (name, mut text, mut bytes) = (HSTRING::from(PRODUCT.as_str()), [0u16; 1024], 2048);
+    // SAFETY: the buffer is as long as is said, and Windows ends the text with a zero.
+    let read = unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN, &name, RRF_RT_REG_SZ, None, Some(text.as_mut_ptr().cast()), Some(&mut bytes)) };
+    // A text that is too long for this is there all the same.
+    (read.is_ok() || read == ERROR_MORE_DATA).then(|| String::from_utf16_lossy(text.split(|c| *c == 0).next().unwrap_or_default()))
 }
 
 pub fn start_with_windows(on: bool) -> anyhow::Result<()> {
+    start_at_sign_in(&std::env::current_exe()?, on)
+}
+
+/// The same for a Tern that is somewhere else, such as the one that is being installed.
+pub fn start_at_sign_in(exe: &Path, on: bool) -> anyhow::Result<()> {
+    let name = HSTRING::from(PRODUCT.as_str());
     if on {
-        let exe = std::env::current_exe()?;
         let command = HSTRING::from(format!("\"{}\" --hidden", exe.display()));
         let bytes = (command.len() as u32 + 1) * 2;
         // SAFETY: the string is null-terminated and `bytes` counts the terminator.
-        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, RUN, w!("Tern"), REG_SZ.0, Some(command.as_ptr() as *const _), bytes) }.ok()?;
+        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, RUN, &name, REG_SZ.0, Some(command.as_ptr() as *const _), bytes) }.ok()?;
     } else if starts_with_windows() {
         // SAFETY: deletes only Tern's own value.
-        unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, w!("Tern")) }.ok()?;
+        unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, &name) }.ok()?;
     }
     Ok(())
 }
@@ -214,6 +301,7 @@ pub fn start_with_windows(on: bool) -> anyhow::Result<()> {
 pub struct Instance {
     _mutex: HANDLE,
     show: HANDLE,
+    quit: HANDLE,
 }
 // SAFETY: kernel handles may be used from any thread.
 unsafe impl Send for Instance {}
@@ -225,8 +313,55 @@ pub fn only_instance(profile: &str) -> Option<Instance> {
     claim(profile, 5000)
 }
 
+/// A short name for a place on the disk, for where the place itself cannot be written.
+fn mark(path: &Path) -> String {
+    use sha2::Digest as _;
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    crate::settings::hex(&sha2::Sha256::digest(path.to_string_lossy().to_lowercase()))[..16].to_owned()
+}
+
+/// What the Tern of a profile holds while it runs. A portable one has messages of its own, and may run
+/// beside another Tern with a profile of the same name.
+fn held(what: &str, profile: &str) -> HSTRING {
+    let place = PORTABLE.as_deref().and_then(Path::parent).map(|folder| format!("-{}", mark(folder))).unwrap_or_default();
+    HSTRING::from(format!("Local\\{}-{what}-{profile}{place}", *PRODUCT))
+}
+
+/// Whether some Tern runs with this profile.
+pub fn is_running(profile: &str) -> bool {
+    use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+    // SAFETY: the name is a valid string, and the handle is closed again.
+    unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &held("one", profile)).and_then(|m| CloseHandle(m)) }.is_ok()
+}
+
+fn quit_name(exe: &Path) -> HSTRING {
+    HSTRING::from(format!("Local\\{}-quit-{}", *PRODUCT, mark(exe)))
+}
+
+/// Asks every Tern that was started from this file to quit and waits until it has. False when one is still
+/// there in the end.
+pub fn ask_to_quit(exe: &Path, patience: Duration) -> bool {
+    use windows::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, ResetEvent};
+    let (name, end) = (quit_name(exe), Instant::now() + patience);
+    loop {
+        // The event is there for as long as somebody who listens to it is.
+        // SAFETY: the name is a valid string, and the handle is closed after its last use.
+        unsafe {
+            let Ok(event) = OpenEventW(EVENT_MODIFY_STATE, false, &name) else { return true };
+            let late = Instant::now() >= end;
+            // Whoever is started after this was given up must not be sent away by it.
+            let _ = if late { ResetEvent(event) } else { SetEvent(event) };
+            let _ = CloseHandle(event);
+            if late {
+                return false;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn claim(profile: &str, wait_ms: u32) -> Option<Instance> {
-    let name = |what: &str| HSTRING::from(format!("Local\\Tern-{what}-{profile}"));
+    let name = |what: &str| held(what, profile);
     // SAFETY: names are valid strings; a failed call only means we go on without the guard.
     unsafe {
         let show = CreateEventW(None, false, false, &name("show")).ok()?;
@@ -238,7 +373,9 @@ fn claim(profile: &str, wait_ms: u32) -> Option<Instance> {
                 return None;
             }
         }
-        Some(Instance { _mutex: mutex, show })
+        // Without it the installer has to ask people to quit Tern themselves.
+        let quit = std::env::current_exe().ok().and_then(|exe| CreateEventW(None, true, false, &quit_name(&exe)).ok());
+        Some(Instance { _mutex: mutex, show, quit: quit.unwrap_or_default() })
     }
 }
 
@@ -256,16 +393,65 @@ impl Instance {
             }
         });
     }
+
+    /// Calls back when the installer needs the program file.
+    pub fn on_quit(&self, f: impl FnOnce() + Send + 'static) {
+        let quit = self.quit.0 as usize;
+        std::thread::spawn(move || {
+            // SAFETY: as above.
+            if unsafe { WaitForSingleObject(HANDLE(quit as *mut _), INFINITE) } == WAIT_OBJECT_0 {
+                f();
+            }
+        });
+    }
 }
 
 // ---- places -------------------------------------------------------------------------------------
 
-/// `%APPDATA%\Tern\<profile>`: archive, session, settings and media.
+/// Where a portable Tern keeps everything. Tern is portable when there is a file named `portable`, with any
+/// content or none, beside the program.
+pub static PORTABLE: LazyLock<Option<PathBuf>> = LazyLock::new(|| portable_data(&std::env::current_exe().ok()?));
+
+fn portable_data(exe: &Path) -> Option<PathBuf> {
+    let folder = exe.parent()?;
+    folder.join("portable").is_file().then(|| folder.join("data"))
+}
+
+fn app_data() -> anyhow::Result<directories::BaseDirs> {
+    directories::BaseDirs::new().ok_or_else(|| anyhow::anyhow!("Windows did not say where app data goes"))
+}
+
+/// The folder with a folder for every profile: `%APPDATA%\Tern`, or the one beside a portable Tern.
+pub fn data_root() -> anyhow::Result<PathBuf> {
+    match &*PORTABLE {
+        Some(data) => Ok(data.clone()),
+        None => Ok(app_data()?.data_dir().join(PRODUCT.as_str())),
+    }
+}
+
+/// The archive, session, settings and media of a profile.
 pub fn data_dir(profile: &str) -> anyhow::Result<PathBuf> {
-    let base = directories::BaseDirs::new().ok_or_else(|| anyhow::anyhow!("Windows did not say where app data goes"))?;
-    let dir = base.data_dir().join("Tern").join(profile);
-    std::fs::create_dir_all(&dir)?;
+    let dir = data_root()?.join(profile);
+    let probe = dir.join("probe.tmp");
+    let made = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&probe, [])).and_then(|()| std::fs::remove_file(&probe));
+    if let Err(error) = made {
+        let advice = if PORTABLE.is_some() {
+            " This is the portable Tern, which keeps everything beside the program. Move its folder to a place where you can save files."
+        } else {
+            ""
+        };
+        anyhow::bail!("Tern cannot save anything in {}: {}{advice}", dir.display(), crate::install::reason(&error));
+    }
     Ok(dir)
+}
+
+/// Where emoji fonts go that were downloaded, for all profiles.
+pub fn emoji_dir() -> anyhow::Result<PathBuf> {
+    Ok(match &*PORTABLE {
+        // No profile can have a space in its name, so this is not the folder of one.
+        Some(data) => data.join("emoji fonts"),
+        None => app_data()?.data_local_dir().join(PRODUCT.as_str()).join("emoji"),
+    })
 }
 
 /// The text in a picture, read by the recogniser built into Windows.
@@ -302,6 +488,45 @@ mod tests {
             assert!(image.pixels().any(|p| p.0 == [255, 255, 255, 255]), "{n} has no digits");
             assert_eq!(image.get_pixel(0, 0).0[3], 0, "corners are clear");
         }
+    }
+
+    #[test]
+    fn a_file_beside_the_program_makes_it_portable() {
+        let dir = std::env::temp_dir().join(format!("tern-portable-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("tern.exe");
+        assert_eq!(portable_data(&exe), None);
+        // A folder of that name is somebody's own.
+        std::fs::create_dir(dir.join("portable")).unwrap();
+        assert_eq!(portable_data(&exe), None);
+        std::fs::remove_dir(dir.join("portable")).unwrap();
+        std::fs::write(dir.join("portable"), []).unwrap();
+        assert_eq!(portable_data(&exe), Some(dir.join("data")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn whoever_runs_from_a_file_can_be_asked_to_quit() {
+        let dir = std::env::temp_dir().join(format!("tern-quit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("tern.exe");
+        std::fs::write(&exe, []).unwrap();
+        assert!(ask_to_quit(&exe, Duration::ZERO), "nobody is there");
+        // SAFETY: the name is a valid string.
+        let quit = unsafe { CreateEventW(None, true, false, &quit_name(&exe)) }.unwrap();
+        assert!(!ask_to_quit(&exe, Duration::from_millis(120)), "it does not listen");
+        // SAFETY: the event is open.
+        assert_ne!(unsafe { WaitForSingleObject(quit, 0) }, WAIT_OBJECT_0, "the question is taken back");
+        let handle = quit.0 as usize;
+        let listens = std::thread::spawn(move || {
+            let quit = HANDLE(handle as *mut _);
+            // SAFETY: this is the only one to close it, as a process does when it ends.
+            unsafe { WaitForSingleObject(quit, 5000) == WAIT_OBJECT_0 && CloseHandle(quit).is_ok() }
+        });
+        // The name of a file is the same in any case.
+        assert!(ask_to_quit(&dir.join("TERN.exe"), Duration::from_secs(5)));
+        assert!(listens.join().unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

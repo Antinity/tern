@@ -16,7 +16,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use anyhow::Context as _;
 use gpui::{App, AppContext as _, Bounds, Pixels, Point, RenderImage, SharedString, TextAlign, TextLayout, TextRun, Window, WrapBoundary, point, px, size};
 use parking_lot::Mutex;
 use sha2::Digest as _;
@@ -70,12 +69,6 @@ pub fn source(set: EmojiSet) -> Option<&'static Source> {
     }
 }
 
-/// Fetched fonts are shared by all profiles.
-fn folder() -> anyhow::Result<PathBuf> {
-    let base = directories::BaseDirs::new().context("Windows did not say where app data goes")?;
-    Ok(base.data_local_dir().join("Tern").join("emoji"))
-}
-
 /// Fetches a font into memory, telling how far it is from 0 to 1, and checks that it is the right one.
 fn fetch(source: &Source, mut progress: impl FnMut(f32)) -> anyhow::Result<Vec<u8>> {
     use whatsapp_rust::http::{HttpClient, HttpRequest, UreqHttpClient};
@@ -101,7 +94,7 @@ fn fetch(source: &Source, mut progress: impl FnMut(f32)) -> anyhow::Result<Vec<u
 fn open(set: EmojiSet, own: Option<&Path>) -> Result<(Pack, Option<Vec<u8>>), String> {
     let path = match set {
         EmojiSet::Twemoji => return Err(String::new()),
-        EmojiSet::Noto | EmojiSet::OpenMoji => source(set).and_then(|s| Some(folder().ok()?.join(s.file))),
+        EmojiSet::Noto | EmojiSet::OpenMoji => source(set).and_then(|s| Some(crate::platform::emoji_dir().ok()?.join(s.file))),
         EmojiSet::Windows => Some(pack::windows_fonts().join("seguiemj.ttf")),
         EmojiSet::Apple => pack::find_apple(),
         EmojiSet::Custom => own.map(Path::to_owned),
@@ -297,7 +290,7 @@ pub fn download(set: EmojiSet, cx: &mut App) {
         let data = fetch(source, |p| {
             ALL.lock().sets.insert(set, State::Fetching(p));
         })?;
-        let dir = folder()?;
+        let dir = crate::platform::emoji_dir()?;
         std::fs::create_dir_all(&dir)?;
         // A crash never leaves half a font under the name that is looked for.
         let part = dir.join(format!("{}.part", source.file));

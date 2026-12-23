@@ -6,10 +6,15 @@ What changed for people who use Tern. The format follows
 
 ## [Unreleased]
 
-## [0.2.0] - 2026-12-23
+## [1.0.0] - 2026-12-23
+
+The first version that is published.
 
 ### Added
 
+- A setup that installs Tern without administrator rights, with shortcuts and an entry in the list of apps, updates
+  an older version in place, and uninstalls it again. Your messages stay unless you choose to delete them too.
+- A portable version that keeps messages, settings and fonts in its own folder.
 - Voice and video calls with one person, and voice calls in groups. A call has a small window of its own that
   stays in front. Somebody who calls you appears there too, and you can answer, decline or reply with a message.
 - Settings for calls: microphone, loudspeaker, camera and ringtone, each with a way to try it.
@@ -23,7 +28,12 @@ What changed for people who use Tern. The format follows
   a key everything in the box turns into the opposite of what it was.
 - Deleting several messages at once can take back yours for everyone and hide the others' only here, in one step.
 - Menus, dialogs and photos grow out of the place they are opened from. The effect can be changed for each.
-- The icon of the app can be changed, also to a picture of your own.
+- The message field floats over the conversation, which goes on behind it. The field and its buttons can be
+  solid, frosted glass or liquid glass, for which the bubbles and photos behind shine through.
+- Six icons for the app, or any picture you have.
+- Every keyboard shortcut can be changed.
+- More ringtones, or a sound file of your own.
+- Who made Tern, its source and a place to report problems, under **Settings > About**.
 - A card that shows who reacted with what, when the pointer rests on the reactions of a message.
 - A card behind your own picture, with your status, ghost mode, discreet mode and your other accounts.
 - Folders can be renamed and put in another order.
@@ -38,6 +48,7 @@ What changed for people who use Tern. The format follows
 - Discreet mode covers names, messages and pictures without changing the size of anything.
 - Status updates play by themselves, videos and voice messages included, and the next one is loaded ahead.
 - The conversation makes room smoothly when the info panel opens beside it.
+- The button that discards a voice recording is beside the one that sends it.
 - You are shown as online only while Tern is in front, not all day while it runs in the tray.
 
 ### Fixed
@@ -73,5 +84,5 @@ The first version.
 - The tray, Windows notifications with keywords and focus hours, and several accounts side by side.
 - Incoming calls were shown and could be declined, but not answered.
 
-[Unreleased]: https://github.com/Antinity/tern/compare/v0.2.0...HEAD
-[0.2.0]: https://github.com/Antinity/tern/releases/tag/v0.2.0
+[Unreleased]: https://github.com/Antinity/tern/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/Antinity/tern/releases/tag/v1.0.0

@@ -142,7 +142,7 @@ fn open(call: Call, cx: &mut App) {
         window_background: WindowBackgroundAppearance::Transparent,
         // It is never the active window while one does something else, and still shows a moving picture.
         inactive_frame_interval: None,
-        app_id: Some("app.tern.desktop".into()),
+        app_id: Some(platform::APP_ID.clone()),
         ..Default::default()
     };
     let opened = cx.open_window(options, move |window, cx| cx.new(|cx| CallView::new(call, main, window, cx)));

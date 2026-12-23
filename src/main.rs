@@ -6,6 +6,8 @@ mod audio;
 mod call;
 mod emoji;
 mod hub;
+mod icon;
+mod install;
 mod model;
 mod motion;
 mod notify;
@@ -19,12 +21,14 @@ mod ui;
 mod video;
 mod wa;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Context as _;
 use gpui::{App, AppContext, Bounds, QuitMode, TitlebarOptions, Window, WindowBounds, WindowOptions, point, px, size};
 
 use crate::hub::{ActiveHub, Hub};
+use crate::install::Job;
 use crate::settings::{Settings, SettingsGlobal};
 use crate::store::Store;
 use crate::ui::nav;
@@ -39,6 +43,14 @@ struct Args {
     profile: Option<String>,
     /// Script for the off-screen driver, and where it saves its pictures.
     shots: Option<(String, String)>,
+    /// To put this Tern on the computer or take it off again, instead of running it.
+    job: Option<Job>,
+    /// Without a window, for scripts.
+    quiet: bool,
+    /// Where to install it.
+    dir: Option<PathBuf>,
+    /// The folder whose last file the uninstaller leaves to a copy of itself.
+    sweep: Option<PathBuf>,
 }
 
 impl Args {
@@ -58,9 +70,17 @@ impl Args {
                     let script = args.next().context("--shots needs a script")?;
                     out.shots = Some((script, args.next().unwrap_or_else(|| "shots".into())));
                 }
+                "--install" => out.job = Some(Job::Install),
+                "--uninstall" => out.job = Some(Job::Uninstall),
+                "--quiet" => out.quiet = true,
+                // Windows takes the backslash in "C:\Some folder\" to say that the quote belongs to the name.
+                "--dir" => out.dir = Some(args.next().context("--dir needs a folder")?.trim_end_matches('"').into()),
+                "--sweep" => out.sweep = Some(args.next().context("--sweep needs a folder")?.into()),
                 other => anyhow::bail!("unknown option {other}"),
             }
         }
+        anyhow::ensure!(out.dir.is_none() || out.job == Some(Job::Install), "--dir only goes with --install");
+        anyhow::ensure!(!out.quiet || out.job.is_some(), "--quiet only goes with --install or --uninstall");
         Ok(out)
     }
 }
@@ -69,17 +89,27 @@ fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,tern=info")).init();
     if let Err(error) = run() {
         log::error!("{error:#}");
-        rfd::MessageDialog::new()
-            .set_level(rfd::MessageLevel::Error)
-            .set_title("Tern could not start")
-            .set_description(format!("{error:#}"))
-            .show();
+        // A script would wait for ever for somebody to close it.
+        if !std::env::args().any(|a| a == "--quiet") {
+            rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title("Tern could not start")
+                .set_description(format!("{error:#}"))
+                .show();
+        }
         std::process::exit(1);
     }
 }
 
 fn run() -> anyhow::Result<()> {
     let args = Args::parse(std::env::args().skip(1))?;
+    if let Some(dir) = &args.sweep {
+        install::sweep(dir);
+        return Ok(());
+    }
+    if let Some(job) = args.job {
+        std::process::exit(if args.quiet { install::quietly(job, args.dir) } else { ui::install::show(job, args.dir, args.shots) });
+    }
     let profile = args.profile.clone().unwrap_or_else(|| if args.demo { "demo" } else { "main" }.into());
     let scripted = args.shots.is_some();
     let instance = if scripted {
@@ -90,6 +120,13 @@ fn run() -> anyhow::Result<()> {
             None => return Ok(()),
         }
     };
+    if !scripted {
+        // Not at once: an installer that has just started this may still be at work.
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(10));
+            install::tidy();
+        });
+    }
     // The driver starts from nothing every time, so its pictures can be compared.
     let root = if scripted {
         let dir = std::env::temp_dir().join(format!("tern-shots-{}", std::process::id()));
@@ -120,9 +157,10 @@ fn run() -> anyhow::Result<()> {
 
     let app = gpui_platform::application().with_assets(assets::Assets).with_quit_mode(QuitMode::Explicit);
     app.run(move |cx: &mut App| {
-        cx.set_app_identity("app.tern.desktop", "Tern");
+        cx.set_app_identity(&platform::APP_ID, &platform::PRODUCT);
         assets::load_fonts(cx);
         cx.set_global(SettingsGlobal { value: settings.clone(), path: paths.settings() });
+        icon::install(root.clone(), cx);
         ui::init(cx);
 
         let hub = Hub::install(store, backend, events, root.clone(), args.demo, cx);
@@ -215,7 +253,7 @@ fn window_options(s: &Settings, hidden: bool, scripted: bool, cx: &App) -> Windo
         window_min_size: Some(size(px(480.), px(440.))),
         focus: !hidden && !scripted,
         show: !hidden && !scripted,
-        app_id: Some("app.tern.desktop".into()),
+        app_id: Some(platform::APP_ID.clone()),
         ..Default::default()
     }
 }
@@ -239,10 +277,24 @@ mod tray {
     }
 
     struct Tray {
-        _icon: tray_icon::TrayIcon,
+        icon: tray_icon::TrayIcon,
         _instance: Option<platform::Instance>,
     }
     impl gpui::Global for Tray {}
+
+    fn from_picture(picture: image::RgbaImage) -> Option<tray_icon::Icon> {
+        let (w, h) = picture.dimensions();
+        tray_icon::Icon::from_rgba(picture.into_raw(), w, h).ok()
+    }
+
+    /// Shows another picture beside the clock.
+    pub fn set_icon(picture: image::RgbaImage, cx: &App) {
+        if let (Some(tray), Some(icon)) = (cx.try_global::<Tray>(), from_picture(picture))
+            && let Err(error) = tray.icon.set_icon(Some(icon))
+        {
+            log::warn!("tray icon: {error}");
+        }
+    }
 
     pub fn install(window: &mut Window, instance: Option<platform::Instance>, cx: &mut App) {
         let (tx, rx) = async_channel::unbounded();
@@ -261,29 +313,27 @@ mod tray {
             }
         }));
         if let Some(i) = &instance {
+            let sender = tx.clone();
+            i.on_quit(move || {
+                let _ = sender.try_send(Ask::Quit);
+            });
             i.on_show(move || {
                 let _ = tx.try_send(Ask::Show);
             });
         }
-        let icon = assets::Assets::get("app/tray.png")
-            .and_then(|f| image::load_from_memory(&f.data).ok())
-            .map(|i| i.into_rgba8())
-            .and_then(|i| {
-                let (w, h) = i.dimensions();
-                tray_icon::Icon::from_rgba(i.into_raw(), w, h).ok()
-            });
         let mut builder = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("Tern").with_menu_on_left_click(false);
-        if let Some(icon) = icon {
+        if let Some(icon) = icon::beside_the_clock(cx).and_then(from_picture) {
             builder = builder.with_icon(icon);
         }
         match builder.build() {
-            Ok(icon) => cx.set_global(Tray { _icon: icon, _instance: instance }),
+            Ok(icon) => cx.set_global(Tray { icon, _instance: instance }),
             Err(error) => {
                 log::error!("tray icon: {error}");
                 // Without it a hidden window could not be brought back.
                 ui::shell::bring_back(window, cx);
             }
         }
+        icon::follow(window, cx);
 
         window
             .spawn(cx, async move |cx| {
@@ -354,6 +404,10 @@ mod tests {
         assert_eq!(parse("--profile work").unwrap().profile.as_deref(), Some("work"));
         assert!(parse("--profile ../x").is_err());
         assert!(parse("--nope").is_err());
+        let args = parse("--install --quiet --dir C:\\Apps\\Tern\\\"").unwrap();
+        assert!(args.job == Some(Job::Install) && args.quiet);
+        assert_eq!(args.dir, Some("C:\\Apps\\Tern\\".into()));
+        assert!(parse("--uninstall --dir C:\\Apps").is_err() && parse("--quiet").is_err() && parse("--install --dir").is_err());
     }
 
     #[test]

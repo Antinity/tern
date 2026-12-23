@@ -7426,7 +7426,7 @@ dependencies = [
 
 [[package]]
 name = "tern"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -7470,6 +7470,14 @@ dependencies = [
  "whatsapp-rust",
  "windows 0.62.2",
  "windows-future 0.3.2",
+]
+
+[[package]]
+name = "tern-setup"
+version = "1.0.0"
+dependencies = [
+ "embed-resource",
+ "windows 0.62.2",
 ]
 
 [[package]]

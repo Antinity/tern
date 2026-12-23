@@ -15,6 +15,7 @@ use gpui::{
 };
 
 use super::text::{self, Follow, Ink, Target};
+use super::select::Drawn;
 use super::{Conversation, media, outline};
 use crate::hub::ActiveHub;
 use crate::model::*;
@@ -35,6 +36,9 @@ const BESIDE: f32 = 8.;
 const ROOM: f32 = 100.;
 /// The picture of who wrote it.
 const FACE: f32 = 28.;
+/// The marks at the left while messages are being selected, and the gap after them.
+const MARK: f32 = 20.;
+const MARKED: f32 = MARK + 12.;
 
 type Shared<K, V> = Rc<RefCell<HashMap<K, V>>>;
 
@@ -50,9 +54,14 @@ pub struct Ctx {
     /// What the search bar is looking for.
     pub query: String,
     pub thumbs: Shared<String, Option<Arc<Image>>>,
+    /// The colours of a picture's upper and lower half, for glass it lies behind.
+    tones: Shared<String, Option<(Hsla, Hsla)>>,
     pub faces: Shared<String, Option<String>>,
     /// Files already asked for, so a failing download is not repeated every frame.
     pub asked: Rc<RefCell<HashSet<String>>>,
+    pub drawn: Rc<RefCell<Drawn>>,
+    /// How far the marks for selecting have come in: 0 away, 1 in their place.
+    pub marks: f32,
 }
 
 impl Ctx {
@@ -65,10 +74,28 @@ impl Ctx {
             below: None,
             query: String::new(),
             thumbs: Rc::default(),
+            tones: Rc::default(),
             faces: Rc::default(),
             asked: Rc::default(),
+            drawn: Rc::default(),
+            marks: 0.,
         }
     }
+    /// Tells the glass above, if there is any, that a picture is here.
+    pub fn shine(&self, m: &Message, radius: f32, cx: &App) -> Option<impl IntoElement + use<>> {
+        let below = self.below.clone()?;
+        let known = self.tones.borrow().get(&m.id).copied();
+        let tone = known.unwrap_or_else(|| {
+            let bytes = m.has_thumb.then(|| cx.hub().read(cx).store.thumb(&m.chat, &m.id).ok().flatten()).flatten();
+            let tone = bytes.and_then(|b| crate::ui::glass::tone(&b));
+            self.tones.borrow_mut().insert(m.id.clone(), tone);
+            tone
+        });
+        let (top, bottom) = tone?;
+        let tell = move |bounds, _: &mut Window, _: &mut App| below.borrow_mut().add(crate::ui::glass::Shape { bounds, radius, top, bottom });
+        Some(canvas(tell, |_, _, _, _| {}).absolute().inset_0().size_full())
+    }
+
     pub fn thumb(&self, chat: &str, id: &str, has: bool, cx: &App) -> Option<Arc<Image>> {
         if !has || self.view.is_none() {
             return None;
@@ -191,6 +218,18 @@ impl Colors {
 /// Where rows of this look start: Flat and left-sided looks keep everything on one side.
 pub fn on_right(look: &Look, own: bool) -> bool {
     own && look.a.own_side == Side::Right && look.a.bubble != BubbleShape::Flat
+}
+
+/// Remembers where its parent is drawn, for the box that selects messages: as what stands for the message `id`,
+/// as something that a press on it is meant for, or as both.
+fn note(ctx: &Ctx, id: Option<&str>, solid: bool) -> impl IntoElement {
+    let (drawn, id) = (ctx.drawn.clone(), id.map(str::to_owned));
+    let put = move |b: Bounds<Pixels>, _: &mut Window, _: &mut App| {
+        let mut drawn = drawn.borrow_mut();
+        drawn.bubbles.extend(id.map(|id| (id, b)));
+        drawn.solid.extend(solid.then_some(b));
+    };
+    canvas(put, |_, _, _, _| {}).absolute().inset_0().size_full()
 }
 
 fn with_view(view: &Option<WeakEntity<Conversation>>, cx: &mut App, f: impl FnOnce(&mut Conversation, &mut gpui::Context<Conversation>)) {
@@ -520,6 +559,7 @@ fn reactions(ctx: &Ctx, m: &Arc<Message>) -> Option<Stateful<Div>> {
             .flex_wrap()
             .gap(px(4.))
             .child(canvas(move |b, _, _| set.set(b), |_, _, _, _| {}).absolute().inset_0().size_full())
+            .child(note(ctx, None, true))
             .on_hover(move |on, _, cx| if *on { rest(false, cx) } else { with_view(&leave, cx, |v, cx| v.unwho(cx)) })
             .children(pills)
             .when(more > 0, |el| el.child(div().text_size(px(11.)).text_color(t.text2).child(format!("+{more}")))),
@@ -541,17 +581,19 @@ fn follow(ctx: &Ctx) -> Option<Follow> {
     }))
 }
 
-fn failure(m: &Arc<Message>, look: &Look, right: bool) -> AnyElement {
-    let t = &look.t;
+fn failure(ctx: &Ctx, m: &Arc<Message>, right: bool) -> AnyElement {
+    let t = &ctx.look.t;
     let why = m.detail.error.clone().filter(|e| !e.is_empty()).unwrap_or_else(|| "This message was not sent.".into());
     let msg = m.clone();
     row()
+        .relative()
         .mt(px(3.))
         .gap(px(6.))
         .when(right, |el| el.justify_end())
         .text_size(px(12.))
         .line_height(px(16.))
         .text_color(t.danger)
+        .child(note(ctx, None, true))
         .child(icon("warning-circle-fill", 14., t.danger))
         .child(div().min_w_0().child(why))
         .child(
@@ -821,6 +863,7 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
             el.child(canvas(tell, |_, _, _, _| {}).absolute().inset_0().size_full())
         })
         .when(gone && kept, |el| el.opacity(0.75))
+        .child(note(ctx, (!flat).then_some(m.id.as_str()), true))
         .text_size(px(a.text_size.min(15.)))
         .text_color(c.text)
         .children(parts);
@@ -877,7 +920,7 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
         .map(|el| if right { el.items_end() } else { el.items_start() })
         .child(framed)
         .children(below.map(|b| b.mt(px(3.)).px(px(4.))))
-        .when(m.status == Delivery::Failed && own, |el| el.child(failure(m, look, right)));
+        .when(m.status == Delivery::Failed && own, |el| el.child(failure(ctx, m, right)));
     if flat {
         let line_ = flat_row(ctx, m, s, faces, hide, column, cx);
         return outer(ctx, m, s, line_, cx);
@@ -923,6 +966,7 @@ fn face(ctx: &Ctx, m: &Arc<Message>, s: &State, cx: &App) -> Option<AnyElement> 
             .absolute()
             .left(px(-(FACE + face_gap(ctx.look.a.bubble))))
             .map(|el| if top { el.top_0() } else { el.bottom_0() })
+            .child(note(ctx, None, true))
             .cursor_pointer()
             .child(avatar(&m.sender, &m.sender_name, ctx.face(&m.sender, cx).as_deref(), FACE))
             .on_click(move |_, window, cx| {
@@ -998,6 +1042,7 @@ fn beside(ctx: &Ctx, m: &Arc<Message>, s: &State, bottom: f32, cx: &App) -> Opti
         .p(px(1.))
         .rounded(px(10.))
         .when(flat, |el| el.absolute().top(px(-TOOLS / 2.)).right_0())
+        .child(note(ctx, None, true))
         .bg(t.popover)
         .border_1()
         .border_color(t.line)
@@ -1043,8 +1088,19 @@ fn outer(ctx: &Ctx, m: &Arc<Message>, s: &State, inner: Div, cx: &mut App) -> An
     let choosing = s.selected.is_some();
     let double = cx.settings().double_click;
     let ring = t.accent;
+    // Bubbles make room for the marks without being laid out again, so that nothing changes its height: one at the
+    // left moves into the space that is kept free at its right, and beside one at the right there is some already.
+    let inner = match MARKED * ctx.marks {
+        0. => inner,
+        room if flat => inner.pl(px(room)),
+        room if !on_right(look, m.from_me) => inner.relative().left(px(room)),
+        _ => inner,
+    };
     let inner = match s.selected {
-        Some(on) => row().w_full().gap(px(12.)).child(icon(if on { "check-circle-fill" } else { "circle-dashed" }, 20., if on { t.accent } else { t.text3 })).child(grow().child(inner)),
+        Some(on) => {
+            let mark = icon(if on { "check-circle-fill" } else { "circle" }, MARK, if on { t.accent } else { t.text3 });
+            div().relative().w_full().child(inner).child(row().absolute().left_0().top_0().h_full().opacity(ctx.marks.clamp(0., 1.)).child(mark))
+        }
         None => inner,
     };
     base.role(Role::ListItem)
@@ -1057,6 +1113,7 @@ fn outer(ctx: &Ctx, m: &Arc<Message>, s: &State, inner: Div, cx: &mut App) -> An
         .when(s.selected == Some(true), |el| el.bg(t.accent.opacity(0.14)))
         .when(flash, |el| el.bg(t.accent.opacity(0.2)))
         .child(canvas(move |b, _, _| put.set(b), |_, _, _, _| {}).absolute().inset_0().size_full())
+        .when(flat, |el| el.child(note(ctx, Some(&m.id), false)))
         .child(inner)
         .on_hover(move |on, _, cx| {
             let id = id1.clone();
@@ -1087,8 +1144,9 @@ fn outer(ctx: &Ctx, m: &Arc<Message>, s: &State, inner: Div, cx: &mut App) -> An
                 v4.update(cx, |v, cx| v.menu(&m4, place.get().into(), window, cx)).ok();
             }
         })
+        // By key: the sheet above the rows takes the clicks.
         .when(choosing, |el| {
-            el.cursor_pointer().on_click(move |_: &ClickEvent, _, cx| {
+            el.on_click(move |_: &ClickEvent, _, cx| {
                 v5.update(cx, |v, cx| v.toggle(&id5, cx)).ok();
             })
         })

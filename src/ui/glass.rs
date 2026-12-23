@@ -2,7 +2,7 @@
 //!
 //! The toolkit cannot read back what it has drawn, so what lies behind the glass is drawn a second time: very
 //! small, as plain shapes, then blurred and, for liquid glass, bent at the rim as a thick lens would. That
-//! picture is stretched under a tint of the surface's own colour, which keeps text on it readable.
+//! picture, tinted with the surface's own colour so that text on it stays readable, is then stretched to size.
 
 use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -57,6 +57,25 @@ struct Pane {
     rim: Option<(u64, Arc<RenderImage>)>,
 }
 
+/// The average colours of the upper and the lower half of a small JPEG or PNG.
+pub fn tone(picture: &[u8]) -> Option<(Hsla, Hsla)> {
+    let small = image::load_from_memory(picture).ok()?.thumbnail(16, 16).to_rgb8();
+    let (rows, width) = (small.height(), small.width());
+    let half = |from: u32, to: u32| {
+        let mut sum = [0u32; 3];
+        let to = to.max(from + 1).min(rows);
+        for y in from..to {
+            for x in 0..width {
+                let p = small.get_pixel(x, y).0;
+                (0..3).for_each(|k| sum[k] += p[k] as u32);
+            }
+        }
+        let n = ((to - from) * width).max(1) as f32 * 255.;
+        Hsla::from(Rgba { r: sum[0] as f32 / n, g: sum[1] as f32 / n, b: sum[2] as f32 / n, a: 1. })
+    };
+    Some((half(0, rows / 2), half(rows / 2, rows)))
+}
+
 /// How a kind of glass treats what is behind it.
 struct Kind {
     /// One pixel of the small picture, in pixels of the interface.
@@ -83,9 +102,10 @@ pub fn surface(id: &'static str, radius: f32, look: &Look, below: &Below) -> Div
     let base = div().absolute().inset_0();
     let (t, material) = (&look.t, look.a.material);
     let Some(kind) = kind(material) else {
-        return base.rounded(px(radius)).bg(t.popover).border_1().border_color(t.line);
+        return base.rounded(px(radius)).bg(t.popover).border_1().border_color(t.line).shadow_sm();
     };
-    let (below, ground, tint, dark) = (below.clone(), Ground::of(look), t.popover.opacity(if look.dark { kind.tint.1 } else { kind.tint.0 }), look.dark);
+    let (below, ground, dark) = (below.clone(), Ground::of(look), look.dark);
+    let coat = Coat { colour: rgb(t.popover), share: if dark { kind.tint.1 } else { kind.tint.0 }, dark };
     base.child(
         canvas(
             |_, _, _| {},
@@ -106,8 +126,7 @@ pub fn surface(id: &'static str, radius: f32, look: &Look, below: &Below) -> Div
                     panes.len() - 1
                 });
                 let pane = &mut panes[at];
-                back(pane, b, f32::from(round), &kind, shapes, &ground, window, cx);
-                window.paint_quad(gpui::fill(b, tint).corner_radii(round));
+                back(pane, b, f32::from(round), &kind, &coat, shapes, &ground, window, cx);
                 if material == Material::Liquid {
                     rim(pane, b, f32::from(round), dark, window, cx);
                 } else {
@@ -131,6 +150,28 @@ impl Ground {
     fn at(&self, share: f32) -> Colour {
         mix(self.0, self.1, share.clamp(0., 1.))
     }
+}
+
+/// The colour of the surface, as it lies on the glass.
+struct Coat {
+    colour: Colour,
+    share: f32,
+    dark: bool,
+}
+
+impl Coat {
+    /// Text stands on the glass, so what is behind it may not come close to the colour of text.
+    fn over(&self, behind: Colour) -> Colour {
+        let c = mix(behind, self.colour, self.share);
+        let (is, own) = (grey(c), grey(self.colour));
+        let (over, room) = if self.dark { (is - 0.36, is - own) } else { (0.72 - is, own - is) };
+        if over <= 0. || room <= 0. { c } else { mix(c, self.colour, (over / room).min(1.)) }
+    }
+}
+
+/// How light a colour looks.
+fn grey(c: Colour) -> f32 {
+    0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]
 }
 
 fn rgb(c: Hsla) -> Colour {
@@ -170,7 +211,8 @@ struct Spot {
 
 /// Draws the small picture: `w` by `h` of the interface with `pad` around it, in cells of `kind.cell`.
 /// Four bytes for each cell: blue, green, red, opaque.
-fn compose(w: f32, h: f32, r: f32, pad: f32, kind: &Kind, spots: &[Spot], ground: impl Fn(f32) -> Colour) -> (u32, u32, Vec<u8>) {
+#[allow(clippy::too_many_arguments)]
+fn compose(w: f32, h: f32, r: f32, pad: f32, kind: &Kind, coat: &Coat, spots: &[Spot], ground: impl Fn(f32) -> Colour) -> (u32, u32, Vec<u8>) {
     let (columns, rows) = (((w + 2. * pad) / kind.cell).ceil() as usize, ((h + 2. * pad) / kind.cell).ceil() as usize);
     let place = |i: usize| (i as f32 + 0.5) * kind.cell - pad;
     let mut cells: Vec<Colour> = Vec::with_capacity(columns * rows);
@@ -215,9 +257,9 @@ fn compose(w: f32, h: f32, r: f32, pad: f32, kind: &Kind, spots: &[Spot], ground
                 (x, y) = (x + nx * pull, y + ny * pull);
             }
             let c = sample(x, y);
-            let grey = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
-            let byte = |v: f32| ((grey + (v - grey) * kind.colour).clamp(0., 1.) * 255.).round() as u8;
-            out.extend([byte(c[2]), byte(c[1]), byte(c[0]), 255]);
+            let plain = grey(c);
+            let [r, g, b] = coat.over(c.map(|v| (plain + (v - plain) * kind.colour).clamp(0., 1.))).map(|v| (v * 255.).round() as u8);
+            out.extend([b, g, r, 255]);
         }
     }
     (columns as u32, rows as u32, out)
@@ -246,7 +288,7 @@ fn average(from: &[Colour], to: &mut [Colour], columns: usize, rows: usize, reac
 
 /// Paints what is behind the glass, made anew only when it has changed.
 #[allow(clippy::too_many_arguments)]
-fn back(pane: &mut Pane, b: Bounds<Pixels>, r: f32, kind: &Kind, shapes: &[Shape], ground: &Ground, window: &mut Window, cx: &mut App) {
+fn back(pane: &mut Pane, b: Bounds<Pixels>, r: f32, kind: &Kind, coat: &Coat, shapes: &[Shape], ground: &Ground, window: &mut Window, cx: &mut App) {
     let pad = (kind.blur * 2.4 + kind.bend).max(kind.cell);
     let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
     let view = f32::from(window.viewport_size().height).max(1.);
@@ -262,8 +304,8 @@ fn back(pane: &mut Pane, b: Bounds<Pixels>, r: f32, kind: &Kind, shapes: &[Shape
         .collect();
     let mut hash = DefaultHasher::new();
     let mut note = |v: f32| ((v * 4.).round() as i32).hash(&mut hash);
-    [w, h, r, f32::from(b.top()), view, kind.cell].into_iter().for_each(&mut note);
-    let colours = [ground.0, ground.1];
+    [w, h, r, f32::from(b.top()), view, kind.cell, coat.share * 100.].into_iter().for_each(&mut note);
+    let colours = [ground.0, ground.1, coat.colour];
     colours.iter().flatten().for_each(|v| note(v * 255.));
     for s in &spots {
         [s.x, s.y, s.w, s.h, s.r].into_iter().for_each(&mut note);
@@ -272,7 +314,7 @@ fn back(pane: &mut Pane, b: Bounds<Pixels>, r: f32, kind: &Kind, shapes: &[Shape
     let key = hash.finish();
     if pane.back.as_ref().is_none_or(|(k, _)| *k != key) {
         let top = f32::from(b.top());
-        let (columns, rows, bytes) = compose(w, h, r, pad, kind, &spots, |y| ground.at((top + y) / view));
+        let (columns, rows, bytes) = compose(w, h, r, pad, kind, coat, &spots, |y| ground.at((top + y) / view));
         let Some(image) = crate::video::render_image(columns, rows, bytes) else { return };
         if let Some((_, old)) = pane.back.replace((key, image)) {
             cx.defer(move |cx| cx.drop_image(old, None));
@@ -341,6 +383,7 @@ mod tests {
 
     const WHITE: Colour = [1.; 3];
     const BLUE: Colour = [0., 0.4, 1.];
+    const CLEAR: Coat = Coat { colour: WHITE, share: 0., dark: false };
 
     fn pixel(image: &(u32, u32, Vec<u8>), i: usize, j: usize) -> [u8; 3] {
         let at = (j * image.0 as usize + i) * 4;
@@ -360,7 +403,7 @@ mod tests {
     fn nothing_behind_leaves_the_ground_as_it_is() {
         for material in [Material::Frosted, Material::Liquid] {
             let kind = kind(material).unwrap();
-            let image = compose(300., 40., 20., 40., &kind, &[], |_| WHITE);
+            let image = compose(300., 40., 20., 40., &kind, &CLEAR, &[], |_| WHITE);
             assert_eq!(image.2.len(), (image.0 * image.1 * 4) as usize);
             assert!(image.2.iter().all(|&v| v == 255));
         }
@@ -370,10 +413,10 @@ mod tests {
     fn a_bubble_shines_through_softly() {
         let spot = Spot { x: 80., y: 0., w: 120., h: 60., r: 12., top: BLUE, bottom: BLUE };
         let kind = kind(Material::Frosted).unwrap();
-        let image = compose(400., 40., 20., 32., &kind, &[spot], |_| WHITE);
+        let image = compose(400., 40., 20., 32., &kind, &CLEAR, &[spot], |_| WHITE);
         let row = (32. / kind.cell) as usize + 1;
         let at = |x: f32| pixel(&image, ((x + 32.) / kind.cell) as usize, row);
-        assert!(at(80.)[0] < 120, "in the middle it is blue: {:?}", at(80.));
+        assert!(at(80.)[0] < 170 && at(80.)[2] == 255, "in the middle it is blue: {:?}", at(80.));
         assert_eq!(at(350.), [255; 3], "far away there is nothing of it");
         // No edge: red falls step by step.
         let reds: Vec<i32> = (0..14).map(|i| at(140. + i as f32 * 4.)[0] as i32).collect();
@@ -387,7 +430,7 @@ mod tests {
         let mut kind = kind(Material::Liquid).unwrap();
         kind.blur = 0.1;
         let row = (40. / kind.cell) as usize + 1;
-        let middle = |k: &Kind| pixel(&compose(400., 40., 4., 40., k, &[Spot { ..spot_like(&spot) }], |_| WHITE), 120, row);
+        let middle = |k: &Kind| pixel(&compose(400., 40., 4., 40., k, &CLEAR, &[Spot { ..spot_like(&spot) }], |_| WHITE), 120, row);
         let bent = middle(&kind);
         kind.bend = 0.;
         let straight = middle(&kind);
@@ -396,6 +439,30 @@ mod tests {
 
     fn spot_like(s: &Spot) -> Spot {
         Spot { top: s.top, bottom: s.bottom, ..*s }
+    }
+
+    #[test]
+    fn text_on_the_glass_stays_readable_whatever_is_behind() {
+        for share in [0., 0.3, 0.6] {
+            let light = Coat { colour: WHITE, share, dark: false };
+            let dark = Coat { colour: [0.12, 0.13, 0.14], share, dark: true };
+            for behind in [[0.; 3], [0.1, 0.05, 0.], BLUE, [1., 0.9, 0.2], WHITE] {
+                assert!(grey(light.over(behind)) > 0.71, "{behind:?} under {share} of white");
+                assert!(grey(dark.over(behind)) < 0.37, "{behind:?} under {share} of black");
+            }
+        }
+        // What does no harm is left alone.
+        assert_eq!(CLEAR.over([0.9, 0.95, 0.9]), [0.9, 0.95, 0.9]);
+    }
+
+    #[test]
+    fn a_picture_has_the_colours_of_its_halves() {
+        let picture = image::RgbImage::from_fn(40, 40, |_, y| image::Rgb(if y < 20 { [255, 0, 0] } else { [0, 0, 255] }));
+        let mut bytes = std::io::Cursor::new(vec![]);
+        picture.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        let (top, bottom) = tone(bytes.get_ref()).unwrap();
+        assert!(rgb(top)[0] > 0.9 && rgb(top)[2] < 0.1 && rgb(bottom)[2] > 0.9 && rgb(bottom)[0] < 0.1);
+        assert!(tone(b"no picture").is_none());
     }
 
     #[test]

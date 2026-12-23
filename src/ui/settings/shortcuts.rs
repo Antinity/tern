@@ -18,7 +18,7 @@ use crate::ui::nav::{self, Toast};
 const BESIDE: f32 = 600.;
 
 /// The groups from top to bottom.
-const GROUPS: [&str; 10] = ["Find", "Chats", "Writing", "Lists and menus", "Pictures and videos", "Status", "Calls", "View", "Privacy", "App"];
+const GROUPS: [&str; 11] = ["Find", "Chats", "Writing", "Selecting messages", "Lists and menus", "Pictures and videos", "Status", "Calls", "View", "Privacy", "App"];
 
 /// Keys that mean something only in one place, which reads them itself. A comma stands between keys that
 /// belong together, such as one for each direction.
@@ -29,6 +29,12 @@ const HERE: &[(&str, &str, &str)] = &[
     ("Writing", "Tab, Shift+Tab", "Next or previous file, before you send several"),
     ("Writing", "Delete", "Take that file out, when it has no caption"),
     ("Writing", "Esc", "Leave a reply, an edit, a recording or files"),
+    ("Selecting messages", "Ctrl", "While you drag a box: only select"),
+    ("Selecting messages", "Shift", "While you drag a box: only deselect"),
+    ("Selecting messages", "Shift+Click", "All from the last one you clicked"),
+    ("Selecting messages", "Ctrl+A", "All that are loaded"),
+    ("Selecting messages", "Delete", "Ask how to delete them"),
+    ("Selecting messages", "Esc", "Give up the box, or stop selecting"),
     ("Lists and menus", "Up, Down", "Move through a list, a menu or search results"),
     ("Lists and menus", "Enter", "Open or choose; on a message, its menu"),
     ("Lists and menus", "Shift+F10", "Menu of the chat you moved to"),

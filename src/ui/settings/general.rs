@@ -2,9 +2,9 @@
 
 use gpui::{
     AnyElement, App, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
-    SystemNotification, Window, div, img, prelude::FluentBuilder, px,
+    SystemNotification, Window, div, prelude::FluentBuilder, px,
 };
-use gpui::{AppContext, ObjectFit, StyledImage};
+use gpui::AppContext;
 
 use gpui_component::input::{Input, InputState};
 
@@ -14,6 +14,7 @@ use crate::hub::ActiveHub;
 use crate::model::*;
 use crate::settings::{ActiveSettings, DoubleClick, change};
 use crate::theme::ActiveLook;
+use crate::ui::chat::text::open_url;
 use crate::ui::kit::*;
 use crate::ui::nav::{self, Toast};
 use crate::ui::picker::{Picked, Picker};
@@ -134,7 +135,8 @@ impl SettingsPane {
             );
 
         let general = section("General", cx)
-            .row(setting(
+            // It is written to the registry, which a portable Tern leaves alone.
+            .rows(crate::platform::PORTABLE.is_none().then(|| setting(
                 "Start with Windows",
                 "Tern starts in the tray when you sign in",
                 switch(
@@ -153,7 +155,7 @@ impl SettingsPane {
                     },
                 ),
                 cx,
-            ))
+            ).into_any_element()))
             .row(toggle("tray", "Keep running when closed", "The window goes away, messages keep arriving", s.close_to_tray, |s, on| s.close_to_tray = on, cx))
             .row(toggle("hidden", "Start hidden", "Open Tern from its icon in the tray", s.start_hidden, |s, on| s.start_hidden = on, cx))
             .row(setting(
@@ -467,7 +469,7 @@ impl SettingsPane {
             .pt(px(20.))
             .pb(px(8.))
             .gap(px(4.))
-            .child(img("app/tern.png").size(px(88.)).object_fit(ObjectFit::Contain))
+            .child(crate::icon::mark(88.))
             .child(div().mt(px(8.)).child(title("Tern", cx)))
             .child(div().text_color(t.text2).child(format!("Version {}", env!("CARGO_PKG_VERSION"))))
             .child(
@@ -479,6 +481,11 @@ impl SettingsPane {
                     .text_color(t.text2)
                     .child("Tern is an independent client. It is not made by, affiliated with or endorsed by WhatsApp or Meta. Using unofficial clients can put an account at risk."),
             );
+        let project = section("Project", cx)
+            .row(link("maker", "user", concat!("Made by ", env!("CARGO_PKG_AUTHORS")), PROFILE.trim_start_matches("https://"), PROFILE.into(), cx))
+            .row(link("source", "github-logo", "Source code", SOURCE.trim_start_matches("https://"), SOURCE.into(), cx))
+            .row(link("problem", "chat-circle-dots", "Report a problem", "Or suggest something. Never include messages, codes or phone numbers", format!("{SOURCE}/issues"), cx))
+            .row(link("new", "sparkle", "What is new", "Every version, and what changed in it", format!("{SOURCE}/releases"), cx));
         let mut card = section("Open source", cx).note("Thank you to everyone who works on these.");
         for (i, (name, what, licence, text)) in CREDITS.iter().enumerate() {
             let open = self.licence == Some(i);
@@ -530,8 +537,35 @@ impl SettingsPane {
                     }),
             );
         }
-        vec![head.into_any_element(), card.into_any_element()]
+        vec![head.into_any_element(), project.into_any_element(), card.into_any_element()]
     }
+}
+
+const SOURCE: &str = env!("CARGO_PKG_REPOSITORY");
+const PROFILE: &str = "https://github.com/Antinity";
+
+/// A row that opens a page in the browser.
+fn link(id: &'static str, glyph: &'static str, label: &'static str, about: &'static str, url: String, cx: &App) -> impl IntoElement {
+    let t = cx.look().t.clone();
+    row()
+        .id(id)
+        .min_h(px(48.))
+        .px(px(13.))
+        .py(px(8.))
+        .gap(px(12.))
+        .rounded(px(11.))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .cursor_pointer()
+        .tab_index(0)
+        .focus_visible(move |s| s.border_color(t.accent))
+        .hover(move |s| s.bg(t.hover))
+        .role(gpui::Role::Link)
+        .aria_label(label)
+        .child(icon(glyph, 18., t.text2))
+        .child(grow().child(label).child(hint(about, cx)))
+        .child(icon("arrow-square-out", 16., t.text3))
+        .on_click(move |_, _, _| open_url(&url))
 }
 
 /// Name, what it does here, licence, and its text when Tern carries the work itself.

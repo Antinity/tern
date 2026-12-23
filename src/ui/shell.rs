@@ -104,7 +104,17 @@ impl Shell {
         let sidebar = cx.new(|cx| Sidebar::new(window, cx));
         let subs = vec![
             cx.subscribe_in(&hub, window, Self::on_hub),
-            cx.observe_window_activation(window, |this, window, cx| this.sync_open(window, cx)),
+            cx.observe_window_activation(window, |this, window, cx| {
+                this.sync_open(window, cx);
+                // Windows makes the button on the taskbar a moment after the window, and it starts without a count.
+                if window.is_window_active() {
+                    cx.spawn_in(window, async move |_, cx| {
+                        cx.background_executor().timer(Duration::from_secs(1)).await;
+                        cx.update(|window, cx| crate::platform::set_badge(window, cx.hub().read(cx).unread_total())).ok();
+                    })
+                    .detach();
+                }
+            }),
             cx.observe_window_appearance(window, |_, _, cx| cx.defer(apply_look)),
             // What had the keyboard is not on screen any more: without this, no shortcut would work.
             cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx)),
@@ -827,7 +837,10 @@ fn captions(t: &crate::theme::Tokens, window: &Window) -> gpui::Div {
     };
     row()
         .child(one("minimise", "Minimise", "minus", WindowControlArea::Min))
-        .child(one("maximise", "Maximise", if window.is_maximized() { "copy-simple" } else { "square" }, WindowControlArea::Max))
+        // The installer has only one size.
+        .when(window.is_resizable(), |el| {
+            el.child(one("maximise", "Maximise", if window.is_maximized() { "copy-simple" } else { "square" }, WindowControlArea::Max))
+        })
         .child(one("close", "Close", "x", WindowControlArea::Close))
 }
 

@@ -3,10 +3,13 @@
 pub mod composer;
 
 mod bubble;
+mod delete;
 mod flow;
 pub(crate) mod media;
 mod outline;
-mod text;
+mod pick;
+mod select;
+pub mod text;
 pub mod wallpaper;
 mod who;
 
@@ -37,7 +40,7 @@ use crate::ui::kit::*;
 use crate::ui::nav::{Menu, MenuAt, Toast};
 use crate::ui::picker::{Picked, Picker};
 use crate::ui::shell::{chat_captions_width, lights_width};
-use crate::ui::{ArchiveChat, PinChat, SearchChat, ToggleInfo, dialogs, extras, fmt, keys, nav};
+use crate::ui::{ArchiveChat, PinChat, SearchChat, ToggleInfo, dialogs, extras, fmt, glass, keys, nav};
 use crate::wa::Command;
 
 /// How much further out than its content a highlight reaches.
@@ -53,7 +56,6 @@ const TYPED: Duration = Duration::from_millis(120);
 const RUN: i64 = 5 * 60;
 const ALBUM: i64 = 2 * 60;
 const EDIT_WINDOW: i64 = 15 * 60;
-const REVOKE_WINDOW: i64 = 48 * 3600;
 
 /// Paints a translucent colour onto an opaque one, for things that overlap others.
 fn over(top: Hsla, below: Hsla) -> Hsla {
@@ -394,6 +396,11 @@ pub struct Conversation {
     /// Has the keyboard while messages are being selected and there is no field to write in.
     focus: FocusHandle,
     chosen: Option<HashSet<String>>,
+    /// The one that was selected or deselected last, where Shift+click goes on from.
+    turned: Option<String>,
+    /// Selected messages of a part of the chat that is not loaded any more.
+    away: Vec<Arc<Message>>,
+    band: Option<select::Band>,
     search: Option<Search>,
     /// Looks for what was typed last. A new one takes its place, and with it goes its answer.
     finding: Option<Task<()>>,
@@ -492,6 +499,9 @@ impl Conversation {
             composer,
             focus: cx.focus_handle(),
             chosen: None,
+            turned: None,
+            away: vec![],
+            band: None,
             search: None,
             finding: None,
             flash: None,
@@ -638,7 +648,10 @@ impl Conversation {
                 self.failed.remove(&m.id);
             }
         }
+        // What is missing now has been deleted, unlike what is left behind on the way to another part of the chat.
+        let away: HashSet<String> = self.away.iter().map(|m| m.id.clone()).collect();
         self.replace(next);
+        self.away.retain(|m| away.contains(&m.id));
         self.read_pins(cx);
         // One that was shown already does not take whoever has scrolled up back to the end.
         let mine = arrived.iter().any(|(id, me)| *me && self.fresh.contains(id));
@@ -687,6 +700,12 @@ impl Conversation {
         for i in changed {
             self.list.remeasure_items(i..i + 1);
         }
+        let mut picked = self.picked();
+        if !picked.is_empty() {
+            let here: HashSet<&str> = msgs.iter().map(|m| m.id.as_str()).collect();
+            picked.retain(|m| !here.contains(m.id.as_str()));
+        }
+        self.away = picked;
         (self.msgs, self.rows, self.keys) = (msgs, rows, keys);
     }
 
@@ -825,6 +844,8 @@ impl Conversation {
             ("pagedown", false) => self.page(true, cx),
             ("home", true) => self.go_to_start(cx),
             ("end", true) => self.go_to_end(cx),
+            ("a", true) if self.chosen.is_some() => self.choose_all(cx),
+            ("delete", false) if self.chosen.is_some() => self.delete_picked(window, cx),
             _ => {
                 let held = k.modifiers.control || k.modifiers.alt || k.modifiers.platform;
                 let letter = k.key_char.clone().filter(|c| !held && !c.trim().is_empty() && !c.contains(char::is_control));
@@ -996,6 +1017,9 @@ impl Conversation {
     }
     /// Leaves the innermost mode (selection, search, reply, edit). False when there was none.
     pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.drop_band(window, cx) {
+            return true;
+        }
         if self.who.take().is_some() {
             cx.notify();
             return true;
@@ -1040,18 +1064,6 @@ impl Conversation {
         let view = cx.new(|cx| Quick { message: m.clone(), at, focus: cx.focus_handle() });
         nav::popover(view, at, window, cx);
     }
-    /// Starts, changes or ends selecting. The bar for it takes the place of the composer, so the keyboard
-    /// moves along.
-    fn choose(&mut self, to: Option<HashSet<String>>, window: &mut Window, cx: &mut Context<Self>) {
-        cx.set_global(Choosing(to.is_some()));
-        match (&self.chosen, &to) {
-            (None, Some(_)) => self.focus.focus(window, cx),
-            (Some(_), None) => self.focus_composer(window, cx),
-            _ => {}
-        }
-        self.chosen = to;
-        cx.notify();
-    }
     /// A message with the others of its album, which are drawn as one.
     fn together(&self, id: &str) -> Vec<Arc<Message>> {
         match self.row_of(id).map(|i| &self.rows[i]) {
@@ -1059,21 +1071,6 @@ impl Conversation {
             _ => vec![],
         }
     }
-    fn toggle(&mut self, id: &str, cx: &mut Context<Self>) {
-        // An album is chosen as a whole; what is not sent yet not at all.
-        let ids: Vec<String> = self.together(id).into_iter().filter(|m| !is_held(m)).map(|m| m.id.clone()).collect();
-        if ids.is_empty() {
-            return;
-        }
-        if let Some(set) = &mut self.chosen {
-            let on = ids.iter().all(|i| set.contains(i));
-            for id in ids {
-                if on { set.remove(&id) } else { set.insert(id) };
-            }
-        }
-        cx.notify();
-    }
-
     /// Who chose this option of a poll, in words.
     fn voters(&self, id: &str, option: &str) -> String {
         let votes = self.msgs.iter().find(|m| m.id == id).map(|m| m.votes.as_slice()).unwrap_or_default();
@@ -1089,11 +1086,11 @@ impl Conversation {
         if all.len() < 2 {
             return self.menu_of_one(m, at, window, cx);
         }
-        let ids: Vec<String> = all.iter().map(|m| m.id.clone()).collect();
+        let to_forward: Vec<String> = all.iter().map(|m| m.id.clone()).collect();
         let (chat, last, view) = (m.chat.clone(), m.clone(), cx.entity().downgrade());
         let starred = all.iter().all(|m| m.starred);
         let pictures = all.iter().all(|m| m.kind == Kind::Image);
-        let (to_forward, to_star, to_choose, mine, everybody) = (ids.clone(), ids.clone(), ids, all.clone(), all.clone());
+        let (to_star, to_choose, to_delete) = (to_forward.clone(), m.id.clone(), all.clone());
         let (view2, chat2) = (view.clone(), chat.clone());
         let menu = Menu::new()
             .label(if pictures { fmt::plural(all.len(), "photo") } else { format!("{} photos and videos", all.len()) })
@@ -1107,14 +1104,11 @@ impl Conversation {
                 }
             })
             .item("check-square", "Select", move |window, cx| {
-                view2.update(cx, |v, cx| v.choose(Some(to_choose.iter().cloned().collect()), window, cx)).ok();
+                view2.update(cx, |v, cx| v.choose_from(&to_choose, window, cx)).ok();
             })
             .line()
-            .item("trash", "Delete for me", move |window, cx| delete(mine.clone(), false, window, cx))
-            .danger()
-            .when(all.iter().all(|m| can_revoke(m)), |menu| {
-                menu.item("trash", "Delete for everyone", move |window, cx| delete(everybody.clone(), true, window, cx)).danger()
-            });
+            .item("trash", "Delete", move |window, cx| delete::ask(to_delete.clone(), window, cx))
+            .danger();
         nav::menu(menu, at, window, cx);
     }
 
@@ -1188,7 +1182,7 @@ impl Conversation {
                 .item("star", if m.starred { "Remove star" } else { "Star" }, send(Command::Star { chat: chat.clone(), id: id.clone(), on: !m.starred }))
                 .item("push-pin", if m.pinned { "Unpin" } else { "Pin" }, send(Command::PinMessage { chat: chat.clone(), id: id.clone(), on: !m.pinned }))
             })
-            .item("check-square", "Select", on_view(|v, m, window, cx| v.choose(Some(HashSet::from([m.id.clone()])), window, cx)))
+            .item("check-square", "Select", on_view(|v, m, window, cx| v.choose_from(&m.id, window, cx)))
             .when(live, |menu| {
                 let (c, i) = (chat.clone(), id.clone());
                 menu.item("alarm", "Remind me", move |window, cx| dialogs::remind(c.clone(), i.clone(), window, cx))
@@ -1201,12 +1195,8 @@ impl Conversation {
                     .item("folder", "Show in folder", move |_, _| media::show_in_folder(&file))
             })
             .line()
-            .item("trash", "Delete for me", move |window, cx| delete(vec![m2.clone()], false, window, cx))
-            .danger()
-            .when(can_revoke(m), |menu| {
-                let m = m.clone();
-                menu.item("trash", "Delete for everyone", move |window, cx| delete(vec![m.clone()], true, window, cx)).danger()
-            });
+            .item("trash", "Delete", move |window, cx| delete::ask(vec![m2.clone()], window, cx))
+            .danger();
         nav::menu(menu, at, window, cx);
     }
 
@@ -1499,60 +1489,12 @@ impl Conversation {
         Some(motion::enter(el, "search-bar", crate::theme::Effect::Fade, 0., 140, look))
     }
 
-    fn selection_bar(&self, set: &HashSet<String>, look: &Look, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
-        let t = &look.t;
-        let list: Vec<Arc<Message>> = self.msgs.iter().filter(|m| set.contains(&m.id)).cloned().collect();
-        let none = list.is_empty();
-        let all_starred = !none && list.iter().all(|m| m.starred);
-        let (l1, l2, l3, l4) = (list.clone(), list.clone(), list.clone(), list.clone());
-        let view = cx.entity().downgrade();
-        let done = move |window: &mut Window, cx: &mut App| {
-            view.update(cx, |v, cx| v.choose(None, window, cx)).ok();
-        };
-        let (d1, d2, d3) = (done.clone(), done.clone(), done);
-        let jid = self.jid.clone();
-        row()
-            .flex_none()
-            .w_full()
-            .relative()
-            .h(px(FOOT))
-            .pl(px(EDGE))
-            .pr(px(GUTTER))
-            .gap(px(4.))
-            .bg(t.panel)
-            .child(hairline(cx).absolute().top_0().left_0())
-            .child(icon_button("choose-end", "x", "Stop selecting").keys("Esc").on_click(cx.listener(|this, _, window, cx| this.choose(None, window, cx))))
-            .child(grow().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(t.text).child(if narrow { set.len().to_string() } else { format!("{} selected", set.len()) }))
-            .child(icon_button("choose-star", if all_starred { "star-fill" } else { "star" }, if all_starred { "Remove stars" } else { "Star" }).disabled(none).on_click(move |_, window, cx| {
-                for m in &l1 {
-                    cx.hub().read(cx).send(Command::Star { chat: m.chat.clone(), id: m.id.clone(), on: !all_starred });
-                }
-                d1(window, cx)
-            }))
-            .child(icon_button("choose-copy", "copy", "Copy").disabled(none).on_click(move |_, window, cx| {
-                let many = l2.len() > 1;
-                let h24 = cx.settings().clock_24h;
-                let text = l2.iter().filter(|m| !name_text(m).is_empty()).map(|m| {
-                    if many { format!("[{}] {}: {}", fmt::moment(m.ts, now(), h24), if m.from_me { "You" } else { &m.sender_name }, name_text(m)) } else { name_text(m) }
-                });
-                nav::copy(text.collect::<Vec<_>>().join("\n"), if many { "Messages" } else { "Message" }, window, cx);
-                d2(window, cx)
-            }))
-            .child(icon_button("choose-delete", "trash", "Delete").disabled(none).on_click(move |_, window, cx| delete(l3.clone(), false, window, cx)))
-            .child(button("choose-forward", "Forward").primary().icon("share-fat").disabled(none).on_click(move |_, window, cx| {
-                // The dialog gives the keyboard back to where it was, so that is decided first.
-                d3(window, cx);
-                dialogs::forward(jid.clone(), l4.iter().filter(|m| !m.deleted).map(|m| m.id.clone()).collect(), window, cx)
-            }))
-            .into_any_element()
-    }
-
     fn row(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let look = self.ctx.look.clone();
         let t = &look.t;
         let Some(row_) = self.rows.get(i).cloned() else { return div().into_any_element() };
         let chip = |text: String| {
-            div().px(px(12.)).py(px(4.)).rounded(px(13.)).bg(over(t.other.opacity(0.92), t.chat)).shadow_xs().text_size(px(12.)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).text_color(t.text2).child(text)
+            div().px(px(12.)).py(px(4.)).rounded(px(13.)).bg(over(t.other.opacity(0.92), t.chat)).shadow_xs().text_size(px(12.)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).text_color(t.text2).child(words(text))
         };
         let pad = if i + 1 == self.rows.len() { 14. } else { 0. };
         match row_ {
@@ -1631,38 +1573,9 @@ fn can_edit(m: &Message) -> bool {
     let words = m.kind == Kind::Text || (m.kind.is_visual() && !m.text.is_empty());
     m.from_me && words && !m.deleted && m.status >= Delivery::Sent && now() - m.ts < EDIT_WINDOW
 }
-fn can_revoke(m: &Message) -> bool {
-    m.from_me && !m.deleted && m.status >= Delivery::Sent && !matches!(m.kind, Kind::Call | Kind::Notice) && now() - m.ts < REVOKE_WINDOW
-}
 /// The text to copy, with names where the wire has numbers.
 fn name_text(m: &Message) -> String {
     crate::store::name_mentions(&m.text, &m.detail.mentions)
-}
-
-fn delete(list: Vec<Arc<Message>>, everyone: bool, window: &mut Window, cx: &mut App) {
-    let n = list.len();
-    let what = if n == 1 { "message".to_owned() } else { format!("{n} messages") };
-    let (title, text) = if everyone {
-        (format!("Delete {what} for everyone?"), if n == 1 { "Everyone in this chat will see that a message was deleted." } else { "Everyone in this chat will see that messages were deleted." })
-    } else {
-        (format!("Delete {what} for you?"), if n == 1 { "It disappears from your devices. Others keep their copy." } else { "They disappear from your devices. Others keep their copies." })
-    };
-    nav::confirm(
-        title,
-        text,
-        if everyone { "Delete for everyone" } else { "Delete for me" },
-        move |_, cx| {
-            for m in &list {
-                let (chat, id) = (m.chat.clone(), m.id.clone());
-                cx.hub().read(cx).send(if everyone { Command::Revoke { chat, id } } else { Command::DeleteForMe { chat, id } });
-            }
-            if is_choosing(cx) {
-                cx.set_global(Choosing(false));
-            }
-        },
-        window,
-        cx,
-    );
 }
 
 fn chat_menu(jid: &str, at: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
@@ -1744,15 +1657,18 @@ impl Render for Conversation {
         (self.ctx.look, self.ctx.narrow) = (look.clone(), narrow);
         // A confirmed deletion ends selecting from outside this view.
         if self.chosen.is_some() && !is_choosing(cx) {
-            self.chosen = None;
-            cx.defer_in(window, |this, window, cx| this.focus_composer(window, cx));
+            cx.defer_in(window, |this, window, cx| this.choose(None, window, cx));
         }
+        self.ctx.marks = gpui_base::motion::Presence::new("marks", self.chosen.is_some()).transition(look.transition(180)).sample(window, cx).progress;
+        // The box goes by the frame that is on screen, whose places are then forgotten for those of this one.
+        self.follow_band(window, cx);
+        self.ctx.drawn.take();
         // The field floats over the messages, which go on behind it; a strip of its own colour does not.
         let floats = self.chosen.is_none() && look.a.composer != ComposerStyle::Flush && !self.composer.read(cx).is_closed(cx);
         let foot_height = if floats { self.foot.get() } else { 0. };
         let below = self.composer.read(cx).below.clone();
         below.borrow_mut().clear();
-        self.ctx.below = (floats && look.a.material != Material::Solid).then_some(below);
+        self.ctx.below = (floats && look.a.material != Material::Solid).then(|| below.clone());
         let t = look.t.clone();
         let away = (self.below || !self.at_end()) && !self.msgs.is_empty();
         let waiting = self.waiting;
@@ -1777,6 +1693,7 @@ impl Render for Conversation {
             .overflow_hidden()
             .child(wallpaper::paper(&look))
             .child(motion::enter(div().size_full().child(messages), SharedString::from(format!("open-{}-{}", self.jid, self.opened)), look.a.motion.chat_open, 1., 200, &look))
+            .when(!self.msgs.is_empty(), |el| el.child(self.sheet(&look, cx)))
             .when_some(day.filter(|_| away), |el, ts| {
                 let chip = div().px(px(12.)).py(px(4.)).rounded(px(13.)).bg(over(t.other.opacity(0.95), t.chat)).shadow_md().text_size(px(12.)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).text_color(t.text2).child(fmt::day(ts, now()));
                 el.child(row().absolute().top(px(8.)).left_0().w_full().justify_center().child(motion::enter(chip, "day-chip", crate::theme::Effect::Fade, 0., 140, &look)))
@@ -1785,15 +1702,15 @@ impl Render for Conversation {
                 let button = div()
                     .relative()
                     .child(
-                        div().rounded_full().shadow_md().child(
-                            icon_button("to-end", "caret-down", "Newest messages").round().size(40., 18.).fill(t.popover).color(t.text2).on_click(cx.listener(|this, _, _, cx| this.go_to_end(cx))),
+                        div().relative().rounded_full().block_mouse_except_scroll().child(glass::surface("end-glass", 20., &look, &below)).child(
+                            icon_button("to-end", "caret-down", "Newest messages").round().size(40., 18.).color(t.text2).on_click(cx.listener(|this, _, _, cx| this.go_to_end(cx))),
                         ),
                     )
                     .when(waiting > 0, |el| el.child(count(waiting as u32, false, cx).absolute().top(px(-8.)).right(px(-2.))));
                 el.child(div().absolute().bottom(px(12. + foot_height)).right(px(GUTTER)).child(motion::enter(button, "to-end-in", crate::theme::Effect::Fade, 0., 140, &look)))
             });
-        let foot = match self.chosen.clone() {
-            Some(set) => self.selection_bar(&set, &look, narrow, cx),
+        let foot = match self.chosen {
+            Some(_) => self.selection_bar(&look, cx),
             None if floats => {
                 let (known, weak) = (self.foot.clone(), cx.weak_entity());
                 let measure = move |b: Bounds<Pixels>, window: &mut Window, _: &mut App| {
@@ -1809,6 +1726,8 @@ impl Render for Conversation {
                     .bottom_0()
                     .left_0()
                     .w_full()
+                    // The wheel still turns the conversation; nothing else reaches what is behind.
+                    .block_mouse_except_scroll()
                     .child(self.composer.clone())
                     .child(canvas(measure, |_, _, _, _| {}).absolute().inset_0().size_full())
                     .into_any_element()
@@ -1845,6 +1764,8 @@ impl Render for Conversation {
                 }
             }))
             .on_key_down(cx.listener(Self::on_key))
+            // A key can change what a box does while the pointer rests.
+            .when(self.band.is_some(), |el| el.on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify())))
             .child(self.header(&look, narrow, cx))
             .children(washes)
             .when(!strips.is_empty(), |el| {

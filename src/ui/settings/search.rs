@@ -74,6 +74,8 @@ pub const INDEX: &[Entry] = &[
     e(Appearance, 9, "Indicators", "motion animation effect toast corner"),
     e(Appearance, 9, "Someone is typing", "dots bounce pulse wave text"),
     e(Appearance, 10, "Your looks", "save rename update export import file theme"),
+    e(Appearance, 11, "App icon", "logo symbol taskbar tray window green blue sunset monochrome bubble"),
+    e(Appearance, 11, "Your own icon", "app logo png picture file custom upload"),
     e(Chats, 0, "Enter sends", "return key new line"),
     e(Chats, 0, "Double-click a message", "react reply"),
     e(Chats, 0, "Undo send", "take back delay seconds"),
@@ -123,7 +125,11 @@ pub const INDEX: &[Entry] = &[
     e(Shortcuts, 0, "Your own keys", "change customise rebind reset shortcuts hotkeys"),
     e(Shortcuts, 1, "Keyboard shortcuts", "keys hotkeys"),
     e(About, 0, "Version", "tern unofficial"),
-    e(About, 1, "Open source", "licences licenses legal credits"),
+    e(About, 1, concat!("Made by ", env!("CARGO_PKG_AUTHORS")), "author maker developer contributor"),
+    e(About, 1, "Source code", "github repository"),
+    e(About, 1, "Report a problem", "bug issue feedback github suggest"),
+    e(About, 1, "What is new", "changelog versions releases update"),
+    e(About, 2, "Open source", "licences licenses legal credits"),
 ];
 
 /// Settings whose name or other words contain every word of `query`; matches in the name come first.
@@ -199,11 +205,12 @@ mod tests {
 
     #[test]
     fn every_row_of_every_page_can_be_found() {
-        let pages: [(&[Section], &str); 7] = [
+        let pages: [(&[Section], &str); 8] = [
             (&[Account, Chats, Notifications, About], include_str!("general.rs")),
             (&[Appearance], include_str!("studio.rs")),
             (&[Appearance], include_str!("motion.rs")),
             (&[Appearance], include_str!("emoji.rs")),
+            (&[Appearance], include_str!("icon.rs")),
             (&[Calls], include_str!("calls.rs")),
             (&[Privacy], include_str!("privacy.rs")),
             (&[Storage], include_str!("storage.rs")),
@@ -229,7 +236,7 @@ mod tests {
     fn what_people_type_leads_somewhere() {
         for (typed, wanted) in [
             ("ghost", "Ghost mode"), ("quiet", "Focus hours"), ("ringtone", "Ringtone"), ("webcam", "Camera"), ("twemoji", "Emoji"),
-            ("bezier", "Your curve"), ("zoom", "Interface size"), ("dark", "Light or dark"), ("colours", "Palette"), ("licence", "Open source"),
+            ("bezier", "Your curve"), ("zoom", "Interface size"), ("dark", "Light or dark"), ("logo", "App icon"), ("colours", "Palette"), ("licence", "Open source"),
         ] {
             assert!(find(typed).iter().any(|e| e.label == wanted), "{typed} does not find {wanted}");
         }

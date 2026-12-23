@@ -1,15 +1,29 @@
 [package]
 name = "tern"
-version = "0.2.0"
-edition = "2024"
-rust-version = "1.100"
-license = "MIT"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
 description = "Tern: a fast, native WhatsApp client for Windows"
 publish = false
 
 [[bin]]
 name = "tern"
 path = "src/main.rs"
+
+[workspace]
+# The program that is downloaded, which unpacks Tern and lets it install itself.
+members = ["setup"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+authors = ["Lakshya Kumar"]
+repository = "https://github.com/Antinity/tern"
 
 [features]
 # Off-screen driver that plays a script against the real interface and saves PNGs. Development only.
@@ -125,3 +139,11 @@ tern.opt-level = "s"
 waproto.opt-level = "s"
 whatsapp-rust.opt-level = "s"
 whatsapp-rust-sqlite-storage.opt-level = "s"
+
+# For the setup, where every byte is downloaded before anything of Tern is.
+[profile.setup]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
