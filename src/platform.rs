@@ -191,7 +191,7 @@ fn badge_png(unread: u32) -> Vec<u8> {
 
 // ---- the icon -----------------------------------------------------------------------------------
 
-/// An icon in the hands of Windows. Whoever shows it does not copy it, so it is kept until it has another.
+/// An icon for a window. The window does not copy it, so it has to be kept until there is another one.
 pub struct Icon(HICON);
 
 impl Icon {
@@ -213,7 +213,7 @@ fn metric(index: SYSTEM_METRICS_INDEX, dpi: u32) -> u32 {
     unsafe { GetSystemMetricsForDpi(index, dpi) }.max(16) as u32
 }
 
-/// How wide the small icon of this window is and the large one, which the taskbar and Alt+Tab show.
+/// How wide the small and the large icon of this window are.
 pub fn icon_sides(handle: isize) -> [u32; 2] {
     let dpi = (system_scale(handle) * 96.) as u32;
     [metric(SM_CXSMICON, dpi), metric(SM_CXICON, dpi)]

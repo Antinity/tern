@@ -43,8 +43,8 @@ struct Icons {
     /// Why the last file cannot be the icon.
     problem: Option<SharedString>,
     window: Option<isize>,
-    /// What Windows was told, and the icons it was given, which it does not copy.
-    told: Option<(AppIcon, usize)>,
+    /// What Windows was told and in which sizes, and the icons it was given, which it does not copy.
+    told: Option<(AppIcon, usize, [u32; 2])>,
     given: Vec<platform::Icon>,
     telling: Option<Task<()>>,
 }
@@ -236,17 +236,19 @@ pub fn follow(window: &Window, cx: &mut App) {
 fn tell(cx: &mut App) {
     let icon = now(cx);
     let icons = cx.global_mut::<Icons>();
-    let what = (icon, icons.turn);
+    let Some(window) = icons.window else { return };
+    // They differ on a monitor with another scale. A window that was moved there saved its place, which leads here.
+    let sides = platform::icon_sides(window);
+    let what = (icon, icons.turn, sides);
     if icons.told.replace(what) == Some(what) {
         return;
     }
-    let (Some(window), own, root) = (icons.window, icons.own.clone(), icons.root.clone()) else { return };
-    let sides = platform::icon_sides(window);
+    let (own, root) = (icons.own.clone(), icons.root.clone());
     // Another choice made before this one is through takes its place.
     let telling = cx.spawn(async move |cx| {
         let made = cx.background_spawn(async move {
             let make = |from, side| picture(icon, from, own.as_deref()).map(|p| png(&fit(p, side)));
-            // Windows makes this one as small as the window's.
+            // On a notification it is as small as beside the clock.
             if let Some(Err(error)) = make(SMALL, 64).map(|p| put_on_notifications(&root, &p)) {
                 log::warn!("the icon on notifications: {error:#}");
             }
@@ -267,7 +269,7 @@ fn tell(cx: &mut App) {
     cx.global_mut::<Icons>().telling = Some(telling);
 }
 
-/// Windows reads this one from a file, and remembers pictures by their names: another icon gets another name.
+/// Windows reads this one from a file. Another icon gets another name, in case Windows remembers the picture.
 fn put_on_notifications(root: &Path, png: &[u8]) -> anyhow::Result<()> {
     const NAME: &str = "notification-";
     let name = format!("{NAME}{}.png", &hex(&sha2::Sha256::digest(png))[..8]);
