@@ -3,19 +3,24 @@
 pub mod composer;
 
 mod bubble;
+mod flow;
 mod media;
+mod outline;
 mod text;
 pub mod wallpaper;
+mod who;
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
     InteractiveElement, IntoElement, ListAlignment, ListOffset, ListState, ParentElement, Pixels, Render, Rgba, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, WindowControlArea, div, list, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas, div, point, prelude::FluentBuilder, px, size,
 };
 use gpui_component::input::{InputEvent, InputState};
 
@@ -34,6 +39,8 @@ use crate::ui::shell::{chat_captions_width, lights_width};
 use crate::ui::{dialogs, extras, fmt, nav};
 use crate::wa::Command;
 
+/// How much further out than its content a highlight reaches.
+const REACH: f32 = 8.;
 const PAGE: usize = 80;
 /// Messages closer together than this look like one breath.
 const RUN: i64 = 5 * 60;
@@ -318,6 +325,8 @@ pub struct Conversation {
     rows: Vec<Row>,
     keys: Vec<String>,
     list: ListState,
+    /// Older messages on their way up to make room.
+    glide: Rc<RefCell<flow::Glide>>,
     unread: Option<(String, usize)>,
     past: Past,
     composer: Entity<Composer>,
@@ -337,6 +346,11 @@ pub struct Conversation {
     pin: usize,
     pins: Vec<Message>,
     opened: u64,
+    /// The card with who reacted, and what the pointer is about to show or hide.
+    who: Option<who::Who>,
+    who_next: Option<Task<()>>,
+    /// Counts the seconds of a call in this chat.
+    second: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
 
@@ -403,6 +417,7 @@ impl Conversation {
             rows,
             keys,
             list,
+            glide: Rc::default(),
             unread: line,
             past,
             composer,
@@ -420,6 +435,9 @@ impl Conversation {
             pin: 0,
             pins: vec![],
             opened: now() as u64,
+            who: None,
+            who_next: None,
+            second: None,
             _subs: subs,
         };
         this.read_pins(cx);
@@ -449,6 +467,7 @@ impl Conversation {
             }
             HubEvent::DownloadFailed { chat, id, error } if *chat == self.jid => {
                 self.failed.insert(id.clone(), error.clone());
+                self.hold(id);
                 self.remeasure(id);
                 cx.notify();
             }
@@ -467,7 +486,7 @@ impl Conversation {
                 cx.notify();
             }
             HubEvent::Activity(chat) | HubEvent::Presence(chat) | HubEvent::Group(chat) if *chat == self.jid => cx.notify(),
-            HubEvent::Voice | HubEvent::Connection => cx.notify(),
+            HubEvent::Voice | HubEvent::Connection | HubEvent::Call => cx.notify(),
             _ => {}
         }
     }
@@ -479,6 +498,13 @@ impl Conversation {
 
     fn at_end(&self) -> bool {
         self.list.is_scrolled_to_end() == Some(true) || self.list.logical_scroll_top().item_ix >= self.rows.len()
+    }
+
+    /// The last row is about to change its height because of `id`: the ones above will glide.
+    fn hold(&self, id: &str) {
+        if self.at_end() && self.row_of(id) == self.rows.len().checked_sub(1) {
+            self.glide.borrow_mut().hold(&self.keys);
+        }
     }
 
     /// Reads the shown part of the chat again and changes only what is different.
@@ -564,6 +590,11 @@ impl Conversation {
                 })
             })
             .collect();
+        // Something new at the end, or a last row that changed, pushes the older ones up.
+        let pushes = self.keys.last() != keys.last() || changed.last() == rows.len().checked_sub(1).as_ref();
+        if pushes && self.at_end() {
+            self.glide.borrow_mut().hold(&self.keys);
+        }
         if let Some((range, n)) = difference(&self.keys, &keys) {
             self.list.splice(range, n);
             if let Some(i) = anchor.and_then(|k| keys.iter().position(|x| *x == k)) {
@@ -596,6 +627,8 @@ impl Conversation {
     }
 
     fn scrolled(&mut self, top: usize, cx: &mut Context<Self>) {
+        // What the card stood beside has moved away.
+        (self.who, self.who_next) = (None, None);
         if top < 14 && self.past == Past::Here {
             self.older(cx);
         }
@@ -750,6 +783,10 @@ impl Conversation {
     }
     /// Leaves the innermost mode (selection, search, reply, edit). False when there was none.
     pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.who.take().is_some() {
+            cx.notify();
+            return true;
+        }
         if self.chosen.is_some() {
             self.choose(None, cx);
             return true;
@@ -774,6 +811,7 @@ impl Conversation {
         cx.notify();
     }
     fn expand(&mut self, id: String, cx: &mut Context<Self>) {
+        self.hold(&id);
         self.remeasure(&id);
         self.expanded.insert(id);
         cx.notify();
@@ -935,8 +973,6 @@ impl Conversation {
             .pr(px(EDGE) + chat_captions_width(cx))
             .gap(px(4.))
             .bg(t.panel)
-            .border_b_1()
-            .border_color(t.line)
             .when(narrow, |el| {
                 el.child(icon_button("back", "caret-left", "Back to chats").on_bar().on_click(|_, window, cx| nav::shell(window, cx, |s, w, cx| s.close_chat(w, cx))))
             })
@@ -996,16 +1032,17 @@ impl Conversation {
             row()
                 .id("pinned")
                 .flex_none()
-                .w_full()
-                .h(px(40.))
-                .pl(px(16.))
-                .pr(px(10.))
-                .gap(px(10.))
-                .bg(t.panel)
-                .border_b_1()
-                .border_color(t.line)
+                .h(px(STRIP))
+                .mx(px(REACH))
+                .pl(px(REACH - 1.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .gap(px(8.))
                 .cursor_pointer()
-                .hover(|s| s.bg(over(t.hover, t.panel)))
+                .hover(|s| s.bg(t.hover))
+                .tab_index(0)
+                .focus_visible(|s| s.border_color(t.accent))
                 .role(Role::Button)
                 .aria_label("Go to the pinned message")
                 .child(col().gap(px(2.)).children((0..n.min(4)).map(|i| {
@@ -1017,13 +1054,48 @@ impl Conversation {
                     grow().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.)).line_height(px(18.)).text_color(t.text).child(shown(&text, cx)),
                 )
                 .when(n > 1, |el| el.child(div().flex_none().text_size(px(11.)).text_color(t.text3).child(format!("{} of {n}", at + 1))))
-                .child(icon_button("unpin", "x", "Unpin").size(26., 14.).on_click(move |_, _, cx| {
+                .child(icon_button("unpin", "x", "Unpin").size(STRIP - 2., 14.).on_click(move |_, _, cx| {
                     cx.hub().read(cx).send(Command::PinMessage { chat: chat.clone(), id: unpin.clone(), on: false })
                 }))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.reveal(&id, window, cx);
                     this.pin = (at + 1) % n;
                 }))
+                .into_any_element(),
+        )
+    }
+
+    /// A call that is going on in this chat, for as long as it does.
+    fn call_strip(&mut self, look: &Look, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let hub = cx.hub();
+        let line = hub.read(cx).call.as_ref().filter(|c| c.chat == self.jid).and_then(|c| call_line(&c.phase, chrono::Utc::now().timestamp_millis()));
+        let Some((line, wait)) = line else {
+            self.second = None;
+            return None;
+        };
+        if let Some(wait) = wait {
+            self.second = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                this.update(cx, |_, cx| cx.notify()).ok();
+            }));
+        }
+        let t = &look.t;
+        Some(
+            row()
+                .id("in-call")
+                .flex_none()
+                .w_full()
+                .h(px(STRIP))
+                .px(px(GUTTER))
+                .gap(px(6.))
+                .justify_center()
+                .bg(t.accent)
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(t.accent_text)
+                .role(Role::Status)
+                .child(icon("phone-fill", 14., t.accent_text))
+                .child(line)
                 .into_any_element(),
         )
     }
@@ -1043,8 +1115,8 @@ impl Conversation {
             row()
                 .flex_none()
                 .w_full()
-                .h(px(24.))
-                .px(px(16.))
+                .h(px(STRIP))
+                .px(px(GUTTER))
                 .gap(px(6.))
                 .justify_center()
                 .bg(over(ink.opacity(0.1), t.panel))
@@ -1070,14 +1142,10 @@ impl Conversation {
             row()
                 .relative()
                 .flex_none()
-                .w_full()
-                .h(px(40.))
-                .px(px(10.))
+                .h(px(STRIP))
+                .mx(px(REACH))
                 .gap(px(8.))
-                .bg(t.panel)
-                .border_b_1()
-                .border_color(t.line)
-                .child(icon_button("player", if on { "pause-fill" } else { "play-fill" }, if on { "Pause" } else { "Play" }).size(28., 16.).color(t.accent_ink).on_click(move |_, _, cx| {
+                .child(icon_button("player", if on { "pause-fill" } else { "play-fill" }, if on { "Pause" } else { "Play" }).size(STRIP, 16.).color(t.accent_ink).on_click(move |_, _, cx| {
                     let hub = cx.hub();
                     let path = hub.read(cx).store.message(&p.chat, &p.id).ok().flatten().and_then(|m| m.detail.media).and_then(|m| m.path);
                     if let Some(path) = path {
@@ -1098,8 +1166,8 @@ impl Conversation {
                 )
                 .child(div().flex_none().text_size(px(11.)).text_color(t.text3).child(format!("{} / {}", clock(at), clock(p.seconds))))
                 .child(media::speed_chip("player-speed".into(), cx.settings().voice_speed, t.text, t.field))
-                .child(icon_button("player-close", "x", "Stop playing").size(28., 14.).on_click(|_, _, cx| cx.hub().update(cx, |h, cx| h.stop_voice(cx))))
-                .child(div().absolute().left_0().bottom_0().h(px(2.)).w(gpui::relative(share.clamp(0., 1.))).bg(t.accent))
+                .child(icon_button("player-close", "x", "Stop playing").size(STRIP, 14.).on_click(|_, _, cx| cx.hub().update(cx, |h, cx| h.stop_voice(cx))))
+                .child(div().absolute().left(px(REACH)).right(px(REACH)).bottom(px(-3.)).h(px(2.)).rounded(px(1.)).bg(t.text.opacity(0.1)).child(div().h_full().rounded(px(1.)).bg(t.accent).w(gpui::relative(share.clamp(0., 1.)))))
                 .into_any_element(),
         )
     }
@@ -1115,15 +1183,12 @@ impl Conversation {
         let none = s.hits.is_empty();
         let el = row()
             .flex_none()
-            .w_full()
-            .h(px(48.))
-            .px(px(12.))
-            .gap(px(6.))
-            .bg(t.panel)
-            .border_b_1()
-            .border_color(t.line)
-            .child(grow().child(field(&s.input, Some("magnifying-glass"), cx)))
-            .child(div().flex_none().min_w(px(64.)).text_right().text_size(px(12.)).text_color(t.text2).child(count))
+            .h(px(STRIP))
+            .pl(px(GUTTER))
+            .pr(px(EDGE))
+            .gap(px(4.))
+            .child(grow().mr(px(4.)).child(field(&s.input, Some("magnifying-glass"), cx)))
+            .child(div().flex_none().text_right().mr(px(4.)).text_size(px(12.)).text_color(t.text2).child(count))
             .child(icon_button("older-hit", "caret-up", "Older match").keys("Enter").disabled(none).on_click(cx.listener(|this, _, window, cx| this.step(1, window, cx))))
             .child(icon_button("newer-hit", "caret-down", "Newer match").keys("Shift+Enter").disabled(none).on_click(cx.listener(|this, _, window, cx| this.step(-1, window, cx))))
             .child(icon_button("end-search", "x", "Close search").keys("Esc").on_click(cx.listener(|this, _, window, cx| this.end_search(window, cx))));
@@ -1145,12 +1210,13 @@ impl Conversation {
         row()
             .flex_none()
             .w_full()
-            .h(px(60.))
-            .px(px(14.))
+            .relative()
+            .h(px(FOOT))
+            .pl(px(EDGE))
+            .pr(px(GUTTER))
             .gap(px(4.))
             .bg(t.panel)
-            .border_t_1()
-            .border_color(t.line)
+            .child(hairline(cx).absolute().top_0().left_0())
             .child(icon_button("choose-end", "x", "Stop selecting").keys("Esc").on_click(cx.listener(|this, _, _, cx| this.choose(None, cx))))
             .child(grow().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(t.text).child(if narrow { set.len().to_string() } else { format!("{} selected", set.len()) }))
             .child(icon_button("choose-star", if all_starred { "star-fill" } else { "star" }, if all_starred { "Remove stars" } else { "Star" }).disabled(none).on_click(move |_, _, cx| {
@@ -1199,7 +1265,7 @@ impl Conversation {
                 .w_full()
                 .pt(px(14.))
                 .pb(px(4.))
-                .px(px(24.))
+                .px(px(GUTTER))
                 .gap(px(12.))
                 .child(div().flex_1().h(px(1.)).bg(t.accent.opacity(0.35)))
                 .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(crate::theme::readable(t.accent, t.chat, 4.5)).child(fmt::plural(n, "unread message")))
@@ -1210,7 +1276,7 @@ impl Conversation {
                 row()
                     .w_full()
                     .justify_center()
-                    .px(px(40.))
+                    .px(px(GUTTER))
                     .pt(px(8.))
                     .pb(px(pad))
                     .child(chip(private(&crate::store::name_mentions(&m.text, &m.detail.mentions), cx)).font_weight(FontWeight::NORMAL).text_center().max_w(px(460.)).min_w_0())
@@ -1242,6 +1308,21 @@ impl Conversation {
             }
         }
     }
+}
+
+/// What the strip about a call says and how long that stays true. Nothing while somebody is still
+/// calling, which the popup is for, or when it is over.
+fn call_line(phase: &CallPhase, now: i64) -> Option<(String, Option<Duration>)> {
+    Some(match phase {
+        CallPhase::Ringing | CallPhase::Ended(_) => return None,
+        CallPhase::Calling { rings: true } => ("Call, ringing".into(), None),
+        CallPhase::Calling { .. } | CallPhase::Connecting => ("Call, connecting".into(), None),
+        CallPhase::Reconnecting { .. } => ("Call, reconnecting".into(), None),
+        CallPhase::Active { since } => {
+            let ms = (now - since).max(0);
+            (format!("Call, {}", clock((ms / 1000) as u32)), Some(Duration::from_millis((1000 - ms % 1000) as u64)))
+        }
+    })
 }
 
 fn phone_if_unnamed(jid: &str, chat: Option<&Chat>, _: &App) -> String {
@@ -1381,7 +1462,7 @@ impl Render for Conversation {
                 .child(div().px(px(24.)).py(px(18.)).rounded(px(16.)).bg(over(t.other.opacity(0.92), t.chat)).child(empty("hand-waving-fill", "No messages yet", format!("Write something to start talking with {name}."), cx)))
                 .into_any_element()
         } else {
-            list(self.list.clone(), cx.processor(|this, i, window, cx| this.row(i, window, cx))).size_full().into_any_element()
+            flow::flow(self.list.clone(), self.glide.clone(), &self.keys, &look, cx.processor(|this, i, window, cx| this.row(i, window, cx))).into_any_element()
         };
         let body = div()
             .relative()
@@ -1400,27 +1481,32 @@ impl Render for Conversation {
                     .relative()
                     .child(
                         div().rounded_full().shadow_md().child(
-                            icon_button("to-end", "caret-down", "Newest messages").round().size(38., 18.).fill(t.popover).color(t.text2).on_click(cx.listener(|this, _, _, cx| this.to_end(cx))),
+                            icon_button("to-end", "caret-down", "Newest messages").round().size(40., 18.).fill(t.popover).color(t.text2).on_click(cx.listener(|this, _, _, cx| this.to_end(cx))),
                         ),
                     )
                     .when(waiting > 0, |el| el.child(count(waiting as u32, false, cx).absolute().top(px(-8.)).right(px(-2.))));
-                el.child(div().absolute().bottom(px(14.)).right(px(18.)).child(motion::enter(button, "to-end-in", crate::theme::Effect::Fade, 0., 140, &look)))
+                el.child(div().absolute().bottom(px(12.)).right(px(GUTTER)).child(motion::enter(button, "to-end-in", crate::theme::Effect::Fade, 0., 140, &look)))
             });
         let foot = match self.chosen.clone() {
             Some(set) => self.selection_bar(&set, &look, narrow, cx),
             None => self.composer.clone().into_any_element(),
         };
+        // Below the header: first what tints the whole width, then strips on the lines of the grid.
+        let washes: Vec<_> = self.call_strip(&look, cx).into_iter().chain(self.connection(&look, cx)).collect();
+        let strips: Vec<_> = [self.search_bar(&look, cx), self.player(&look, cx), self.pinned(&look, cx)].into_iter().flatten().collect();
+        let after = !washes.is_empty();
         col()
             .size_full()
             .min_w_0()
             .bg(t.chat)
             .child(self.header(&look, narrow, cx))
-            .children(self.connection(&look, cx))
-            .children(self.search_bar(&look, cx))
-            .children(self.player(&look, cx))
-            .children(self.pinned(&look, cx))
-            .child(body)
+            .children(washes)
+            .when(!strips.is_empty(), |el| {
+                el.child(col().flex_none().w_full().gap(px(BEAT - STRIP)).when(after, |el| el.pt(px(BEAT - STRIP))).pb(px(8.)).bg(t.panel).children(strips))
+            })
+            .child(body.child(hairline(cx).absolute().top_0().left_0()))
             .child(foot)
+            .children(self.who_card(window, cx))
     }
 }
 
@@ -1490,6 +1576,15 @@ mod tests {
         assert_eq!(rows(&[pic("1", 0, ""), pic("2", 5, "")]), [(0, 1), (1, 1)]);
         assert_eq!(rows(&[pic("1", 0, ""), pic("2", 5, ""), pic("3", 9, ""), pic("4", 10, "look")]), [(0, 3), (3, 1)]);
         assert_eq!(rows(&[pic("1", 0, ""), pic("2", 5, ""), pic("3", 400, "")]), [(0, 1), (1, 1), (2, 1)]);
+    }
+
+    #[test]
+    fn the_strip_counts_whole_seconds() {
+        let at = |ms: i64| call_line(&CallPhase::Active { since: 1_000 }, 1_000 + ms).unwrap();
+        assert_eq!(at(133_400), ("Call, 2:13".into(), Some(Duration::from_millis(600))));
+        assert_eq!(at(0).1, Some(Duration::from_millis(1000)));
+        assert_eq!(at(-50).0, "Call, 0:00");
+        assert!(call_line(&CallPhase::Ringing, 0).is_none());
     }
 
     #[test]

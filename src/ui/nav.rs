@@ -7,10 +7,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyView, App, AppContext, Bounds, ClipboardItem, Context, DismissEvent, Entity, FocusHandle, Focusable, FontWeight,
-    Global, InteractiveElement, IntoElement, ManagedView, MouseButton, ParentElement, Pixels, Point, Render, Role,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, anchored, deferred, div,
-    point, prelude::FluentBuilder, px,
+    AnyElement, AnyView, App, AppContext, Bounds, ClipboardItem, Context, DismissEvent, Element, ElementId, Entity,
+    FocusHandle, Focusable, FontWeight, Global, GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId,
+    ManagedView, MouseButton, ParentElement, Pixels, Point, Render, Role, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, WeakEntity, Window, anchored, deferred, div, point, prelude::FluentBuilder, px,
 };
 use gpui_base::motion::Presence;
 
@@ -308,6 +308,7 @@ impl Render for Layers {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = cx.look().clone();
         let t = look.t.clone();
+        COVERED.set(self.items.iter().any(|l| l.open));
         let mut gone = vec![];
         let mut layers = vec![];
         for l in &self.items {
@@ -325,7 +326,7 @@ impl Render for Layers {
             };
             let id = l.id;
             let close = cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| this.close(id, window, cx));
-            let content = div().occlude().child(l.view.clone());
+            let content = div().occlude().child(Within(l.view.clone().into_any_element()));
             let el = match l.place {
                 Place::Full => div().size_full().occlude().child(look.place(content.size_full(), effect, p, 1.)).into_any_element(),
                 Place::Centre => div()
@@ -443,6 +444,58 @@ impl Render for Layers {
                     .with_priority(100),
                 )
             })
+    }
+}
+
+/// Marks what is laid out in it as part of a layer (see [`tip`]).
+struct Within(AnyElement);
+
+impl Element for Within {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let before = ABOVE.replace(true);
+        let id = self.0.request_layout(window, cx);
+        ABOVE.set(before);
+        (id, ())
+    }
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        // Lists make their rows only now.
+        let before = ABOVE.replace(true);
+        self.0.prepaint(window, cx);
+        ABOVE.set(before);
+    }
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.0.paint(window, cx);
     }
 }
 
@@ -679,13 +732,11 @@ impl Render for MenuView {
                             .justify_center()
                             .rounded(px(18.))
                             .cursor_pointer()
-                            .text_size(px(21.))
-                            .font_family(EMOJI)
                             .when(on, |el| el.bg(t.accent.opacity(0.22)))
                             .hover(move |s| s.bg(t.press))
                             .role(Role::Button)
                             .aria_label(emoji.clone())
-                            .child(emoji.clone())
+                            .child(crate::ui::kit::emoji(emoji.clone(), 24.))
                             .on_click(cx.listener(move |_, _, window, cx| {
                                 cx.emit(DismissEvent);
                                 let (pick, chosen) = (pick.clone(), chosen.clone());

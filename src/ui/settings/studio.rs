@@ -9,17 +9,18 @@ use gpui::{
 };
 
 use super::looks;
-use super::motion::{section_card, typing_dots};
-use super::{SettingsPane, slider_with_value, tile, tile_label};
+use super::motion::{effects, typing_dots};
+use super::{Cells, SettingsPane, entry, flush, room, slider_with_value, stepper, tile, tile_label};
 use crate::motion;
 use crate::settings::{ActiveSettings, change};
 use crate::theme::*;
 use crate::ui::chat::{self, wallpaper};
 use crate::ui::kit::*;
 use crate::ui::nav::{self, Toast};
+use crate::ui::zoom;
 
 /// Changes the appearance. Every control of the studio ends here.
-fn edit(cx: &mut App, f: impl FnOnce(&mut Appearance)) {
+pub(super) fn edit(cx: &mut App, f: impl FnOnce(&mut Appearance)) {
     change(cx, |s| f(&mut s.appearance))
 }
 
@@ -36,17 +37,20 @@ fn take_over(new: Appearance, said: impl Into<SharedString>, window: &mut Window
 
 /// A part of the look: its name, the app its current choice comes from, and its options below.
 pub(super) fn part_row(label: &'static str, about: &'static str, from: Option<Style>, cx: &App) -> Div {
-    col()
-        .px(px(14.))
-        .py(px(11.))
-        .gap(px(8.))
-        .child(
-            row()
-                .gap(px(8.))
-                .child(div().text_size(px(13.)).line_height(px(18.)).child(label))
-                .child(tag(from, cx))
-                .when(!about.is_empty(), |el| el.child(grow().child(hint(about, cx).text_right()))),
-        )
+    titled(label, about, Some(tag(from, cx)), cx)
+}
+/// The same for what belongs to the person and not to a style.
+pub(super) fn plain_row(label: &'static str, about: &'static str, cx: &App) -> Div {
+    titled(label, about, None, cx)
+}
+fn titled(label: &'static str, about: &'static str, tag: Option<Div>, cx: &App) -> Div {
+    col().px(px(14.)).pt(px(12.)).pb(px(8.)).gap(px(8.)).child(
+        row()
+            .gap(px(8.))
+            .child(div().flex_none().text_size(px(13.)).line_height(px(18.)).child(label))
+            .children(tag)
+            .when(!about.is_empty(), |el| el.child(grow().child(hint(about, cx).text_right()))),
+    )
 }
 fn tag(from: Option<Style>, cx: &App) -> Div {
     let t = &cx.look().t;
@@ -59,9 +63,6 @@ fn tag(from: Option<Style>, cx: &App) -> Div {
         .line_height(px(16.))
         .text_color(t.text2)
         .child(from.map_or("Custom", Style::label))
-}
-fn tiles(all: Vec<AnyElement>) -> Div {
-    row().flex_wrap().items_start().gap(px(6.)).children(all)
 }
 /// A part with a control at its end instead of tiles.
 fn line(label: &'static str, about: &'static str, from: Option<Style>, control: impl IntoElement, cx: &App) -> Div {
@@ -120,7 +121,7 @@ fn mini_line(look: &Look, own: bool, w: f32, h: f32) -> Div {
 }
 
 /// The chat background without its pattern.
-fn ground(look: &Look) -> gpui::Background {
+pub(super) fn ground(look: &Look) -> gpui::Background {
     let t = &look.t;
     if look.a.wallpaper == Wallpaper::Gradient {
         gpui::linear_gradient(160., gpui::linear_color_stop(t.chat, 0.), gpui::linear_color_stop(t.chat_to, 1.))
@@ -183,23 +184,23 @@ pub fn wallpaper_tile(kind: Wallpaper, look: &Look, image: Option<&str>, w: f32,
 }
 
 /// Four colours that tell a palette apart at a glance.
-pub fn swatch(p: Palette, dark: bool) -> Div {
+pub fn swatch(p: Palette, dark: bool, w: f32) -> Div {
     let a = Appearance { palette: p, accent: None, mode: if dark { Mode::Dark } else { Mode::Light }, ..Appearance::default() };
     let look = Look::resolve(&a, dark, true);
     let t = &look.t;
     div()
         .relative()
         .flex_none()
-        .w(px(64.))
-        .h(px(40.))
+        .w(px(w))
+        .h(px(44.))
         .rounded(px(8.))
         .overflow_hidden()
         .border_1()
         .border_color(t.line)
         .bg(t.chat)
         .child(div().absolute().left_0().top_0().w(px(14.)).h_full().bg(t.rail))
-        .child(div().absolute().left(px(20.)).top(px(8.)).w(px(24.)).h(px(9.)).rounded(px(4.5)).bg(t.other))
-        .child(div().absolute().right(px(5.)).bottom(px(8.)).w(px(28.)).h(px(9.)).rounded(px(4.5)).bg(t.own))
+        .child(div().absolute().left(px(21.)).top(px(9.)).w(px((w - 26.) * 0.55)).h(px(10.)).rounded(px(5.)).bg(t.other))
+        .child(div().absolute().right(px(7.)).bottom(px(9.)).w(px((w - 26.) * 0.6)).h(px(10.)).rounded(px(5.)).bg(t.own))
         .child(div().absolute().left(px(4.)).bottom(px(6.)).size(px(6.)).rounded(px(3.)).bg(t.accent))
 }
 
@@ -209,35 +210,38 @@ fn bar(w: f32, color: Hsla) -> Div {
 
 // ---- options, drawn ----------------------------------------------------------------------------------
 
-/// A row of tiles for one part. `draw` pictures an option; the look it gets has that option on.
+/// The options of one part as tiles. `draw` pictures an option at the width it is given.
 fn options<T: Copy + PartialEq + 'static>(
     id: &'static str,
+    cells: Cells,
     all: &'static [T],
     now: T,
     label: fn(T) -> &'static str,
-    draw: impl Fn(T) -> AnyElement,
+    draw: impl Fn(T, f32) -> AnyElement,
     set: fn(&mut Appearance, T),
     cx: &App,
 ) -> Div {
-    let list = all.iter().enumerate().map(|(i, &v)| {
+    cells.grid(all.iter().enumerate().map(|(i, &v)| {
         let on = v == now;
         tile((id, i), label(v), on, cx)
-            .child(draw(v))
+            .child(draw(v, cells.picture))
             .child(tile_label(label(v), on, cx))
             .on_click(move |_, _, cx| edit(cx, |a| set(a, v)))
             .into_any_element()
-    });
-    tiles(list.collect())
+    }))
 }
 
-fn density_picture(d: Density, look: &Look, faces: bool) -> AnyElement {
+/// How high the pictures of options are.
+pub const HIGH: f32 = 52.;
+
+fn density_picture(d: Density, look: &Look, faces: bool, w: f32) -> AnyElement {
     let t = &look.t;
     let (n, gap) = match d {
         Density::Compact => (4, 2.),
         Density::Cozy => (3, 5.),
         Density::Roomy => (2, 10.),
     };
-    stage(look, 78., 48.)
+    stage(look, w, HIGH)
         .gap(px(gap))
         .when(faces, |el| el.bg(t.sidebar))
         .children((0..n).map(|i| {
@@ -250,11 +254,11 @@ fn density_picture(d: Density, look: &Look, faces: bool) -> AnyElement {
         .into_any_element()
 }
 
-fn time_picture(v: TimePlace, look: &Look) -> AnyElement {
+fn time_picture(v: TimePlace, look: &Look, w: f32) -> AnyElement {
     let t = &look.t;
     let bubble = || mini_bubble(look, true, 52., 20.);
     let stamp = |c: Hsla| div().text_size(px(8.)).line_height(px(10.)).text_color(c).child("9:41");
-    let end = |el: Div| stage(look, 84., 48.).items_end().child(el);
+    let end = |el: Div| stage(look, w, HIGH).items_end().child(el);
     match v {
         TimePlace::Inside => end(bubble().flex().items_end().justify_end().px(px(4.)).pb(px(2.)).child(stamp(if look.a.bubble == BubbleShape::Outline || look.a.bubble == BubbleShape::Flat { t.text2 } else { t.own_text2 }))),
         TimePlace::Below => end(col().items_end().gap(px(2.)).child(bubble()).child(stamp(t.text2))),
@@ -263,7 +267,7 @@ fn time_picture(v: TimePlace, look: &Look) -> AnyElement {
     .into_any_element()
 }
 
-fn ticks_picture(v: Ticks, look: &Look) -> AnyElement {
+fn ticks_picture(v: Ticks, look: &Look, w: f32) -> AnyElement {
     let t = &look.t;
     let sign = match v {
         Ticks::Checks => icon("checks-bold", 18., t.accent_ink).into_any_element(),
@@ -271,10 +275,10 @@ fn ticks_picture(v: Ticks, look: &Look) -> AnyElement {
         Ticks::Words => div().text_size(px(11.)).font_weight(gpui::FontWeight::MEDIUM).text_color(t.accent_ink).child("Read").into_any_element(),
         Ticks::Hidden => icon("eye-slash", 16., t.text3).into_any_element(),
     };
-    div().w(px(70.)).h(px(36.)).rounded(px(7.)).bg(t.field).flex().items_center().justify_center().child(sign).into_any_element()
+    div().w(px(w)).h(px(HIGH)).rounded(px(7.)).bg(t.field).flex().items_center().justify_center().child(sign).into_any_element()
 }
 
-fn reactions_picture(v: ReactionPlace, look: &Look) -> AnyElement {
+fn reactions_picture(v: ReactionPlace, look: &Look, w: f32) -> AnyElement {
     let t = &look.t;
     let mark = || {
         div().flex().items_center().justify_center().size(px(13.)).rounded(px(6.5)).bg(t.popover).border_1().border_color(t.line).child(icon("heart-fill", 7., t.danger))
@@ -285,10 +289,10 @@ fn reactions_picture(v: ReactionPlace, look: &Look) -> AnyElement {
         ReactionPlace::Corner => bubble.child(div().absolute().right(px(-5.)).top(px(-6.)).child(mark())),
         ReactionPlace::Row => col().gap(px(2.)).child(bubble).child(mark()),
     };
-    stage(look, 84., 48.).child(row().child(el)).into_any_element()
+    stage(look, w, HIGH).child(row().child(el)).into_any_element()
 }
 
-fn avatars_picture(v: AvatarIn, look: &Look) -> AnyElement {
+fn avatars_picture(v: AvatarIn, look: &Look, w: f32) -> AnyElement {
     let t = &look.t;
     let face = |on: bool| div().flex_none().size(px(11.)).when(on, |el| el.rounded(look.avatar_radius(px(11.))).bg(look.person("maya", t.chat)));
     let (one, many) = match v {
@@ -299,13 +303,13 @@ fn avatars_picture(v: AvatarIn, look: &Look) -> AnyElement {
     let half = |glyph: &'static str, on: bool| {
         col().gap(px(4.)).items_center().child(icon(glyph, 11., t.text3)).child(row().gap(px(3.)).when(on, |el| el.child(face(true))).child(mini_bubble(look, false, 22., 11.)))
     };
-    stage(look, 96., 48.).child(row().justify_around().child(half("user", one)).child(half("users-three", many))).into_any_element()
+    stage(look, w, HIGH).child(row().justify_around().child(half("user", one)).child(half("users-three", many))).into_any_element()
 }
 
-fn composer_picture(v: ComposerStyle, look: &Look) -> AnyElement {
+fn composer_picture(v: ComposerStyle, look: &Look, w: f32) -> AnyElement {
     let t = &look.t;
     let inside = |el: Div| el.flex().items_center().justify_between().px(px(6.)).child(bar(30., t.text3.opacity(0.5))).child(div().size(px(9.)).rounded(px(4.5)).bg(t.accent));
-    let base = stage(look, 96., 48.).justify_end();
+    let base = stage(look, w, HIGH).justify_end();
     match v {
         ComposerStyle::Capsule => base.child(inside(div().w_full().h(px(17.)).rounded(px(8.5)).bg(t.popover).border_1().border_color(t.line))),
         ComposerStyle::Boxed => base.child(inside(div().w_full().h(px(20.)).rounded(px(4.)).bg(t.popover).border_1().border_color(t.text3))),
@@ -314,7 +318,7 @@ fn composer_picture(v: ComposerStyle, look: &Look) -> AnyElement {
     .into_any_element()
 }
 
-fn list_picture(v: ListStyle, look: &Look) -> AnyElement {
+fn list_picture(v: ListStyle, look: &Look, w: f32) -> AnyElement {
     let t = &look.t;
     let line = |on: bool| {
         row()
@@ -325,7 +329,7 @@ fn list_picture(v: ListStyle, look: &Look) -> AnyElement {
             .child(div().flex_none().size(px(8.)).rounded(look.avatar_radius(px(8.))).bg(t.text3))
             .child(bar(36., t.text3.opacity(0.45)))
     };
-    let base = stage(look, 88., 52.).bg(t.sidebar).gap(px(1.));
+    let base = stage(look, w, HIGH).bg(t.sidebar).gap(px(1.));
     match v {
         ListStyle::Inset => base.child(line(false).rounded(px(4.))).child(line(true).rounded(px(4.))).child(line(false).rounded(px(4.))),
         ListStyle::Edge => base.p(px(0.)).children((0..3).map(|i| line(i == 1).h(px(16.)).when(i > 0, |el| el.border_t_1().border_color(t.line)))),
@@ -334,10 +338,10 @@ fn list_picture(v: ListStyle, look: &Look) -> AnyElement {
     .into_any_element()
 }
 
-fn nav_picture(v: NavStyle, look: &Look) -> AnyElement {
+fn nav_picture(v: NavStyle, look: &Look, w: f32) -> AnyElement {
     let t = &look.t;
     let spot = |on: bool| div().flex_none().size(px(6.)).rounded(px(3.)).bg(if on { t.accent } else { t.text3 });
-    let base = div().flex_none().w(px(88.)).h(px(52.)).rounded(px(7.)).overflow_hidden().border_1().border_color(t.line).bg(t.sidebar).flex();
+    let base = div().flex_none().w(px(w)).h(px(HIGH)).rounded(px(7.)).overflow_hidden().border_1().border_color(t.line).bg(t.sidebar).flex();
     match v {
         NavStyle::Rail => base.child(col().h_full().w(px(14.)).bg(t.rail).items_center().pt(px(8.)).gap(px(5.)).children([spot(true), spot(false), spot(false)])),
         NavStyle::Labels => base.child(col().h_full().w(px(38.)).bg(t.rail).pl(px(5.)).pt(px(8.)).gap(px(5.)).children(
@@ -348,9 +352,9 @@ fn nav_picture(v: NavStyle, look: &Look) -> AnyElement {
     .into_any_element()
 }
 
-fn controls_picture(v: Controls, look: &Look) -> AnyElement {
+fn controls_picture(v: Controls, look: &Look, w: f32) -> AnyElement {
     let t = &look.t;
-    let base = div().flex_none().w(px(96.)).h(px(40.)).rounded(px(7.)).overflow_hidden().border_1().border_color(t.line).bg(t.sidebar).flex().px(px(7.)).pt(px(7.));
+    let base = div().flex_none().w(px(w)).h(px(HIGH)).rounded(px(7.)).overflow_hidden().border_1().border_color(t.line).bg(t.sidebar).flex().px(px(7.)).pt(px(7.));
     match v {
         // The colours of the buttons themselves, the same in every palette.
         Controls::Mac => base.child(row().h(px(8.)).gap(px(4.)).children([0xff5f57, 0xfebc2e, 0x28c840].map(|c| div().size(px(8.)).rounded(px(4.)).bg(gpui::rgb(c))))),
@@ -359,35 +363,38 @@ fn controls_picture(v: Controls, look: &Look) -> AnyElement {
     .into_any_element()
 }
 
-fn face_picture(v: AvatarShape, look: &Look) -> AnyElement {
+fn face_picture(v: AvatarShape, look: &Look, w: f32) -> AnyElement {
     let mut l = look.clone();
     l.a.avatar_shape = v;
     let ink = l.person("maya", l.t.sidebar);
-    div()
-        .size(px(40.))
-        .mx(px(10.))
-        .rounded(l.avatar_radius(px(40.)))
+    let face = div()
+        .size(px(36.))
+        .rounded(l.avatar_radius(px(36.)))
         .bg(ink.opacity(0.24))
         .flex()
         .items_center()
         .justify_center()
-        .child(icon("user-fill", 20., ink))
-        .into_any_element()
+        .child(icon("user-fill", 18., ink));
+    div().w(px(w)).h(px(HIGH)).rounded(px(7.)).bg(l.t.field).flex().items_center().justify_center().child(face).into_any_element()
 }
 
 // ---- the page -------------------------------------------------------------------------------------------
 
 impl SettingsPane {
     pub(super) fn studio(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let room = room(window, cx);
+        // One set of columns for the whole page, so that the tiles of all parts stand below each other.
+        let cells = Cells::fit(room, 100.);
         vec![
             self.preview(cx),
-            self.styles(cx),
-            self.colours(cx),
-            bubbles(cx),
-            details(cx),
-            background(cx),
-            layout(cx),
-            section_card(window, cx),
+            self.styles(room, cx),
+            self.colours(cells, cx),
+            bubbles(cells, cx),
+            details(cells, cx),
+            background(cells, cx),
+            layout(cells, cx),
+            self.easing(room, window, cx),
+            effects(room, window, cx),
             self.saved(cx),
         ]
     }
@@ -454,42 +461,47 @@ impl SettingsPane {
         .detach();
     }
 
-    fn styles(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn styles(&self, room: f32, cx: &mut Context<Self>) -> AnyElement {
         let look = cx.look().clone();
         let active = looks::active_style(&look.a);
+        let cells = Cells::of(room, if room < 420. { 2 } else { 3 });
         let cards = Style::ALL.iter().enumerate().map(|(i, &style)| {
             let on = active == Some(style);
             let a = looks::keep_personal(style.appearance(), &look.a);
             let small = Look::resolve(&a, look.dark, true);
             tile(("style", i), style.label(), on, cx)
-                .p(px(5.))
-                .child(mini_chat(&small, 156., 92.))
-                .child(tile_label(style.label(), on, cx).pb(px(2.)))
+                .child(mini_chat(&small, cells.picture, 96.))
+                .child(tile_label(style.label(), on, cx))
                 .on_click(move |_, window, cx| take_over(a.clone(), format!("{} style", style.label()), window, cx))
                 .into_any_element()
         });
-        let cards: Vec<_> = cards.collect();
-        col()
-            .gap(px(9.))
-            .child(
-                row()
-                    .child(grow().child(div().font_weight(gpui::FontWeight::SEMIBOLD).text_size(px(14.)).child("Start from a style")).child(hint("Everything below can then be changed on its own. Text size and light or dark stay as they are.", cx)))
-                    .child(button("surprise", "Surprise me").icon("shuffle").on_click(|_, window, cx| {
-                        let now = cx.settings().appearance.clone();
-                        take_over(looks::surprise(rand::random(), &now), "A new mix", window, cx)
-                    })),
+        section("Start from a style", cx)
+            .row(
+                col()
+                    .px(px(14.))
+                    .py(px(12.))
+                    .gap(px(12.))
+                    .child(
+                        row()
+                            .gap(px(16.))
+                            .child(grow().child(hint("Everything below can then be changed on its own. Text size, light or dark, emoji and movement stay as they are.", cx)))
+                            .child(button("surprise", "Surprise me").icon("shuffle").on_click(|_, window, cx| {
+                                let now = cx.settings().appearance.clone();
+                                take_over(looks::surprise(rand::random(), &now), "A new mix", window, cx)
+                            })),
+                    )
+                    .child(cells.grid(cards)),
             )
-            .child(row().flex_wrap().gap(px(8.)).children(cards))
             .into_any_element()
     }
 
-    fn colours(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn colours(&self, cells: Cells, cx: &mut Context<Self>) -> AnyElement {
         let look = cx.look().clone();
         let a = &look.a;
         let palettes = Palette::ALL.iter().enumerate().map(|(i, &p)| {
             let on = p == a.palette;
             tile(("palette", i), p.label(), on, cx)
-                .child(swatch(p, look.dark))
+                .child(swatch(p, look.dark, cells.picture))
                 .child(tile_label(p.label(), on, cx))
                 .on_click(move |_, _, cx| edit(cx, |a| a.palette = p))
                 .into_any_element()
@@ -497,15 +509,22 @@ impl SettingsPane {
         let typed = Self::text(&self.fields.accent, cx);
         let bad = !typed.is_empty() && looks::parse_hex(&typed).is_none();
         section("Colours", cx)
-            .row(part_row("Palette", "", looks::origin(a, |a| a.palette), cx).child(tiles(palettes.collect())))
+            .row(part_row("Palette", "", looks::origin(a, |a| a.palette), cx).child(cells.grid(palettes)))
             .row(
                 part_row("Accent", "Also colours your own messages", if a.accent.is_none() { looks::origin(a, |a| a.palette) } else { None }, cx).child(
                     row()
                         .flex_wrap()
-                        .gap(px(6.))
-                        .children(accents(a.accent, cx, |v, _, cx| edit(cx, |a| a.accent = v)))
-                        .child(div().flex_none().w(px(130.)).ml(px(6.)).child(field(&self.fields.accent, Some("hash"), cx)))
-                        .child(button("hex", "Use").small().disabled(looks::parse_hex(&typed).is_none()).on_click(cx.listener(|this, _, window, cx| this.apply_hex(window, cx)))),
+                        .gap(px(8.))
+                        .child(row().ml(px(-4.)).gap(px(3.)).children(accents(a.accent, cx, |v, _, cx| edit(cx, |a| a.accent = v))))
+                        .child(div().flex_1())
+                        // The field and its button stay together, whatever is beside them.
+                        .child(
+                            row()
+                                .flex_none()
+                                .gap(px(8.))
+                                .child(div().w(px(108.)).child(entry(&self.fields.accent, Some("hash"), cx)))
+                                .child(button("hex", "Use").disabled(looks::parse_hex(&typed).is_none()).on_click(cx.listener(|this, _, window, cx| this.apply_hex(window, cx)))),
+                        ),
                 )
                 .when(bad, |el| el.child(hint("A colour is three or six of 0 to 9 and A to F, like 1DAA61.", cx).text_color(look.t.danger))),
             )
@@ -537,9 +556,9 @@ impl SettingsPane {
                     .gap(px(12.))
                     .child(mini_chat(&small, 84., 50.))
                     .child(grow().child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label.clone())).when(on, |el| el.child(hint("In use", cx))))
-                    .child(button(("apply", i), "Apply").small().disabled(on).on_click(move |_, window, cx| take_over(apply.clone(), format!("{title} applied"), window, cx)))
+                    .child(button(("apply", i), "Apply").disabled(on).on_click(move |_, window, cx| take_over(apply.clone(), format!("{title} applied"), window, cx)))
                     .child(icon_button(("export-look", i), "export", "Export to a file").size(28., 16.).on_click(move |_, window, cx| export_look(label_export.clone(), export.clone(), window, cx)))
-                    .child(icon_button(("delete-look", i), "trash", "Delete look").size(28., 16.).on_click(move |_, window, cx| delete_look(label_delete.clone(), window, cx))),
+                    .child(flush(icon_button(("delete-look", i), "trash", "Delete look").on_click(move |_, window, cx| delete_look(label_delete.clone(), window, cx)))),
             );
         }
         if saved.is_empty() {
@@ -551,7 +570,7 @@ impl SettingsPane {
                 .px(px(14.))
                 .py(px(10.))
                 .gap(px(8.))
-                .child(div().flex_1().min_w(px(160.)).child(field(&self.fields.look, None, cx)))
+                .child(div().flex_1().min_w(px(160.)).child(entry(&self.fields.look, None, cx)))
                 .child(button("save-look", "Save current look").primary().disabled(name.is_empty()).on_click(cx.listener(|this, _, window, cx| this.save_look(window, cx))))
                 .child(button("import-look", "Import…").icon("download-simple").on_click(import_look)),
         )
@@ -660,24 +679,25 @@ fn replay_stage(look: &Look, round: usize, step: u8, cx: &App) -> AnyElement {
     )
 }
 
-fn bubbles(cx: &App) -> AnyElement {
+fn bubbles(cells: Cells, cx: &App) -> AnyElement {
     let look = cx.look().clone();
     let a = look.a.clone();
     let shapes = options(
         "shape",
+        cells,
         BubbleShape::ALL,
         a.bubble,
         BubbleShape::label,
-        |v| {
+        |v, w| {
             let mut l = look.clone();
             (l.a.bubble, l.a.radius) = (v, 14.);
-            stage(&l, 84., 50.).child(mini_line(&l, false, 42., 14.)).child(mini_line(&l, true, 46., 14.)).into_any_element()
+            stage(&l, w, HIGH).child(mini_line(&l, false, w * 0.48, 14.)).child(mini_line(&l, true, w * 0.54, 14.)).into_any_element()
         },
         |a, v| a.bubble = v,
         cx,
     );
     let side = Side::ALL.iter().position(|s| *s == a.own_side).unwrap_or(0);
-    let density = options("density", Density::ALL, a.density, Density::label, |v| density_picture(v, &look, false), |a, v| a.density = v, cx);
+    let density = options("density", cells, Density::ALL, a.density, Density::label, |v, w| density_picture(v, &look, false, w), |a, v| a.density = v, cx);
     let drawn = !matches!(a.bubble, BubbleShape::Flat | BubbleShape::Outline);
     section("Bubbles", cx)
         .row(part_row("Bubble shape", "", looks::origin(&a, |a| a.bubble), cx).child(shapes))
@@ -707,33 +727,33 @@ fn bubbles(cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn details(cx: &App) -> AnyElement {
+fn details(cells: Cells, cx: &App) -> AnyElement {
     let look = cx.look().clone();
     let a = look.a.clone();
     section("Messages", cx)
         .row(setting(
             "Text size",
-            "Also Ctrl+= and Ctrl+-",
+            "Of messages. Interface size, below, makes everything larger",
             slider_with_value(slider("text", "Text size", a.text_size, 11.0..22., 1., |v, _, cx| edit(cx, |a| a.text_size = v)), format!("{:.0} px", a.text_size), cx),
             cx,
         ))
-        .row(part_row("Avatar shape", "", looks::origin(&a, |a| a.avatar_shape), cx).child(options("face", AvatarShape::ALL, a.avatar_shape, AvatarShape::label, |v| face_picture(v, &look), |a, v| a.avatar_shape = v, cx)))
-        .row(part_row("Avatars in chats", "One person, and a group", looks::origin(&a, |a| a.avatars), cx).child(options("avatars", AvatarIn::ALL, a.avatars, AvatarIn::label, |v| avatars_picture(v, &look), |a, v| a.avatars = v, cx)))
-        .row(part_row("Time", "", looks::origin(&a, |a| a.time), cx).child(options("time", TimePlace::ALL, a.time, TimePlace::label, |v| time_picture(v, &look), |a, v| a.time = v, cx)))
-        .row(part_row("Ticks", "", looks::origin(&a, |a| a.ticks), cx).child(options("ticks", Ticks::ALL, a.ticks, Ticks::label, |v| ticks_picture(v, &look), |a, v| a.ticks = v, cx)))
-        .row(part_row("Reactions", "", looks::origin(&a, |a| a.reactions), cx).child(options("reactions", ReactionPlace::ALL, a.reactions, ReactionPlace::label, |v| reactions_picture(v, &look), |a, v| a.reactions = v, cx)))
+        .row(part_row("Avatar shape", "", looks::origin(&a, |a| a.avatar_shape), cx).child(options("face", cells, AvatarShape::ALL, a.avatar_shape, AvatarShape::label, |v, w| face_picture(v, &look, w), |a, v| a.avatar_shape = v, cx)))
+        .row(part_row("Avatars in chats", "One person, and a group", looks::origin(&a, |a| a.avatars), cx).child(options("avatars", cells, AvatarIn::ALL, a.avatars, AvatarIn::label, |v, w| avatars_picture(v, &look, w), |a, v| a.avatars = v, cx)))
+        .row(part_row("Time", "", looks::origin(&a, |a| a.time), cx).child(options("time", cells, TimePlace::ALL, a.time, TimePlace::label, |v, w| time_picture(v, &look, w), |a, v| a.time = v, cx)))
+        .row(part_row("Ticks", "", looks::origin(&a, |a| a.ticks), cx).child(options("ticks", cells, Ticks::ALL, a.ticks, Ticks::label, |v, w| ticks_picture(v, &look, w), |a, v| a.ticks = v, cx)))
+        .row(part_row("Reactions", "", looks::origin(&a, |a| a.reactions), cx).child(options("reactions", cells, ReactionPlace::ALL, a.reactions, ReactionPlace::label, |v, w| reactions_picture(v, &look, w), |a, v| a.reactions = v, cx)))
         .row(line("Coloured names", "In groups everyone's name has its own colour", looks::origin(&a, |a| a.coloured_names), switch("names", "Coloured names", a.coloured_names, |on, _, cx| edit(cx, |a| a.coloured_names = on)), cx))
         .row(line("Big emoji", "Messages of only a few emoji are shown large", looks::origin(&a, |a| a.big_emoji), switch("big-emoji", "Big emoji", a.big_emoji, |on, _, cx| edit(cx, |a| a.big_emoji = on)), cx))
         .into_any_element()
 }
 
-fn background(cx: &App) -> AnyElement {
+fn background(cells: Cells, cx: &App) -> AnyElement {
     let look = cx.look().clone();
     let a = look.a.clone();
     let papers = Wallpaper::ALL.iter().enumerate().map(|(i, &w)| {
         let on = w == a.wallpaper;
         tile(("wallpaper", i), w.label(), on, cx)
-            .child(wallpaper_tile(w, &look, a.wallpaper_image.as_deref(), 88., 58.))
+            .child(wallpaper_tile(w, &look, a.wallpaper_image.as_deref(), cells.picture, HIGH))
             .child(tile_label(w.label(), on, cx))
             .on_click(move |_, window, cx| match (w, cx.settings().appearance.wallpaper_image.is_some()) {
                 (Wallpaper::Image, false) => choose_picture(window, cx),
@@ -744,7 +764,7 @@ fn background(cx: &App) -> AnyElement {
     let patterned = !matches!(a.wallpaper, Wallpaper::Plain);
     section("Wallpaper", cx)
         .row(
-            part_row("Wallpaper", "", looks::origin(&a, |a| a.wallpaper), cx).child(tiles(papers.collect())).when(a.wallpaper == Wallpaper::Image, |el| {
+            part_row("Wallpaper", "", looks::origin(&a, |a| a.wallpaper), cx).child(cells.grid(papers)).when(a.wallpaper == Wallpaper::Image, |el| {
                 el.child(row().child(button("picture", "Choose another picture…").small().icon("image").on_click(|_, window, cx| choose_picture(window, cx))))
             }),
         )
@@ -758,15 +778,22 @@ fn background(cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn layout(cx: &App) -> AnyElement {
+fn layout(cells: Cells, cx: &App) -> AnyElement {
     let look = cx.look().clone();
     let a = look.a.clone();
+    let size = cx.settings().zoom;
     section("Layout", cx)
-        .row(part_row("Composer", "", looks::origin(&a, |a| a.composer), cx).child(options("composer", ComposerStyle::ALL, a.composer, ComposerStyle::label, |v| composer_picture(v, &look), |a, v| a.composer = v, cx)))
-        .row(part_row("Chat list", "", looks::origin(&a, |a| a.list), cx).child(options("list", ListStyle::ALL, a.list, ListStyle::label, |v| list_picture(v, &look), |a, v| a.list = v, cx)))
-        .row(part_row("Chat list spacing", "", looks::origin(&a, |a| a.list_density), cx).child(options("list-density", Density::ALL, a.list_density, Density::label, |v| density_picture(v, &look, true), |a, v| a.list_density = v, cx)))
-        .row(part_row("Navigation", "", looks::origin(&a, |a| a.nav), cx).child(options("nav", NavStyle::ALL, a.nav, NavStyle::label, |v| nav_picture(v, &look), |a, v| a.nav = v, cx)))
-        .row(part_row("Window buttons", "", None, cx).child(options("controls", Controls::ALL, a.controls, Controls::label, |v| controls_picture(v, &look), |a, v| a.controls = v, cx)))
+        .row(setting(
+            "Interface size",
+            "Ctrl++ and Ctrl+- anywhere, Ctrl+0 for the normal size",
+            stepper("zoom", "Interface size", ["smaller", "larger"], format!("{:.0} %", size * 100.), zoom::by, cx),
+            cx,
+        ))
+        .row(part_row("Composer", "", looks::origin(&a, |a| a.composer), cx).child(options("composer", cells, ComposerStyle::ALL, a.composer, ComposerStyle::label, |v, w| composer_picture(v, &look, w), |a, v| a.composer = v, cx)))
+        .row(part_row("Chat list", "", looks::origin(&a, |a| a.list), cx).child(options("list", cells, ListStyle::ALL, a.list, ListStyle::label, |v, w| list_picture(v, &look, w), |a, v| a.list = v, cx)))
+        .row(part_row("Chat list spacing", "", looks::origin(&a, |a| a.list_density), cx).child(options("list-density", cells, Density::ALL, a.list_density, Density::label, |v, w| density_picture(v, &look, true, w), |a, v| a.list_density = v, cx)))
+        .row(part_row("Navigation", "", looks::origin(&a, |a| a.nav), cx).child(options("nav", cells, NavStyle::ALL, a.nav, NavStyle::label, |v, w| nav_picture(v, &look, w), |a, v| a.nav = v, cx)))
+        .row(plain_row("Window buttons", "", cx).child(options("controls", cells, Controls::ALL, a.controls, Controls::label, |v, w| controls_picture(v, &look, w), |a, v| a.controls = v, cx)))
         .into_any_element()
 }
 
@@ -858,6 +885,7 @@ fn import_look(_: &gpui::ClickEvent, window: &mut Window, cx: &mut App) {
             cx.update(|window, cx| match read {
                 Ok((name, a)) => {
                     let name = looks::free_name(&name, &cx.settings().looks);
+                    let a = looks::keep_personal(a, &cx.settings().appearance);
                     change(cx, |s| s.looks.push((name.clone(), a.clone())));
                     take_over(a, format!("{name} imported and applied"), window, cx)
                 }

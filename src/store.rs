@@ -4,7 +4,7 @@
 //! for the screen never waits for a history import.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use parking_lot::Mutex;
@@ -36,18 +36,29 @@ CREATE TABLE IF NOT EXISTS messages(
 CREATE INDEX IF NOT EXISTS messages_page ON messages(chat, ts, id);
 CREATE INDEX IF NOT EXISTS messages_starred ON messages(starred) WHERE starred = 1;
 CREATE INDEX IF NOT EXISTS messages_kind ON messages(chat, kind, ts);
+CREATE INDEX IF NOT EXISTS messages_hidden ON messages(sender) WHERE sender LIKE '%@lid';
+CREATE INDEX IF NOT EXISTS messages_expiring ON messages(ts + json_extract(detail, '$.ephemeral'))
+  WHERE json_extract(detail, '$.ephemeral') IS NOT NULL;
+CREATE INDEX IF NOT EXISTS messages_file ON messages(json_extract(detail, '$.media.path'))
+  WHERE json_extract(detail, '$.media.path') IS NOT NULL;
 CREATE TABLE IF NOT EXISTS reactions(
   chat TEXT NOT NULL, id TEXT NOT NULL, sender TEXT NOT NULL, emoji TEXT NOT NULL,
   ts INTEGER NOT NULL, PRIMARY KEY(chat, id, sender)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS reactions_hidden ON reactions(sender) WHERE sender LIKE '%@lid';
 CREATE TABLE IF NOT EXISTS votes(
   chat TEXT NOT NULL, id TEXT NOT NULL, voter TEXT NOT NULL, options TEXT NOT NULL,
   ts INTEGER NOT NULL, PRIMARY KEY(chat, id, voter)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS votes_hidden ON votes(voter) WHERE voter LIKE '%@lid';
 CREATE TABLE IF NOT EXISTS receipts(
   chat TEXT NOT NULL, id TEXT NOT NULL, who TEXT NOT NULL, status INTEGER NOT NULL,
   ts INTEGER NOT NULL, PRIMARY KEY(chat, id, who, status)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS receipts_hidden ON receipts(who) WHERE who LIKE '%@lid';
 CREATE TABLE IF NOT EXISTS edits(
   chat TEXT NOT NULL, id TEXT NOT NULL, ts INTEGER NOT NULL, text TEXT NOT NULL,
   PRIMARY KEY(chat, id, ts)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS late(
+  chat TEXT NOT NULL, id TEXT NOT NULL, sender TEXT NOT NULL, ts INTEGER NOT NULL, text TEXT,
+  keep INTEGER NOT NULL, PRIMARY KEY(chat, id, sender)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS contacts(
   jid TEXT PRIMARY KEY, saved_name TEXT NOT NULL DEFAULT '', push_name TEXT NOT NULL DEFAULT '',
   about TEXT NOT NULL DEFAULT '', avatar TEXT, avatar_id TEXT, avatar_at INTEGER NOT NULL DEFAULT 0,
@@ -70,6 +81,11 @@ CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE OF text ON messages BEGIN
   INSERT INTO search(search, rowid, text) VALUES ('delete', old.rowid, old.text);
   INSERT INTO search(rowid, text) VALUES (new.rowid, new.text); END;
 "#;
+
+/// Columns that came later: (table, column, definition). The statements above leave a table that is
+/// already there as it is.
+const ADDED: [(&str, &str, &str); 3] =
+    [("chats", "draft_quote", "TEXT"), ("scheduled", "mentions", "TEXT NOT NULL DEFAULT '[]'"), ("scheduled", "quote", "TEXT")];
 
 /// A name for `jid`: address book, then what the person calls themselves.
 const NAME_OF: &str = "COALESCE(NULLIF(c.saved_name,''), NULLIF(c.push_name,''))";
@@ -139,6 +155,32 @@ impl Flag {
     }
 }
 
+/// Whether there is something in this file that SQLite cannot read. A file that is missing or locked
+/// is not damaged.
+pub fn is_damaged(path: &Path) -> bool {
+    use rusqlite::{ErrorCode, OpenFlags};
+    let read = || Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?.query_row("SELECT COUNT(*) FROM sqlite_schema", [], |_| Ok(()));
+    let code = read().err().and_then(|error| error.sqlite_error_code());
+    path.exists() && matches!(code, Some(ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt))
+}
+
+/// Moves a database out of the way with the files that belong to it; returns where it is now.
+pub fn set_aside(path: &Path) -> Result<PathBuf> {
+    let to = path.with_extension(format!("damaged-{}.db", now()));
+    let part = |path: &Path, suffix: &str| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        PathBuf::from(name)
+    };
+    std::fs::rename(path, &to)?;
+    for suffix in ["-wal", "-shm"] {
+        if part(path, suffix).exists() {
+            std::fs::rename(part(path, suffix), part(&to, suffix))?;
+        }
+    }
+    Ok(to)
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let db = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
@@ -148,6 +190,12 @@ impl Store {
         db.pragma_update(None, "temp_store", "MEMORY")?;
         db.pragma_update(None, "cache_size", -16_000)?;
         db.execute_batch(SCHEMA)?;
+        for (table, column, definition) in ADDED {
+            let known = "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)";
+            if !db.query_row(known, [table, column], |r| r.get::<_, bool>(0))? {
+                db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"))?;
+            }
+        }
         Ok(Self { db: Mutex::new(db) })
     }
 
@@ -162,6 +210,11 @@ impl Store {
 
     fn write<T>(&self, work: impl FnOnce(&Tx) -> Result<T>) -> Result<T> {
         self.batch(work)
+    }
+
+    /// Moves everything from the side file into the archive and empties it.
+    pub fn checkpoint(&self) -> Result<()> {
+        Ok(self.db.lock().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?)
     }
 
     // ---- chats ----------------------------------------------------------------------------
@@ -189,7 +242,7 @@ impl Store {
               k.archived, k.muted_until, k.locked, k.favorite, k.draft, k.note, k.ephemeral, \
               k.appearance, k.alert, c.avatar, {NAME_OF}, \
               m.from_me, m.sender, m.kind, m.text, m.status, m.deleted, \
-              COALESCE(NULLIF(s.saved_name,''), NULLIF(s.push_name,'')), m.detail \
+              COALESCE(NULLIF(s.saved_name,''), NULLIF(s.push_name,'')), m.detail, k.draft_quote \
              FROM chats k LEFT JOIN contacts c ON c.jid = k.jid \
              LEFT JOIN messages m ON m.rowid = (SELECT rowid FROM messages WHERE chat = k.jid \
                ORDER BY ts DESC, rowid DESC LIMIT 1) \
@@ -248,6 +301,7 @@ impl Store {
                 locked: r.get(9)?,
                 favorite: r.get(10)?,
                 draft: r.get(11)?,
+                draft_quote: r.get(26)?,
                 note: r.get(12)?,
                 ephemeral: r.get(13)?,
                 appearance: r.get(14)?,
@@ -275,8 +329,9 @@ impl Store {
         self.exec("UPDATE chats SET muted_until = ?2 WHERE jid = ?1", params![chat, until])
     }
 
-    pub fn set_draft(&self, chat: &str, draft: &str) -> Result<()> {
-        self.exec("UPDATE chats SET draft = ?2 WHERE jid = ?1", params![chat, draft])
+    /// Keeps what is being written in a chat, and the message it answers.
+    pub fn set_draft(&self, chat: &str, draft: &str, quote: Option<&str>) -> Result<()> {
+        self.exec("UPDATE chats SET draft = ?2, draft_quote = ?3 WHERE jid = ?1", params![chat, draft, quote])
     }
 
     pub fn set_note(&self, chat: &str, note: &str) -> Result<()> {
@@ -325,28 +380,34 @@ impl Store {
         })
     }
 
-    pub fn clear_chat(&self, chat: &str, keep_starred: bool) -> Result<()> {
+    // Whatever deletes messages returns the files they had. Another message may still use one:
+    // ask [`Self::needs_file`] before deleting it.
+
+    pub fn clear_chat(&self, chat: &str, keep_starred: bool) -> Result<Vec<String>> {
         self.write(|tx| {
-            tx.exec("DELETE FROM messages WHERE chat = ?1 AND (starred = 0 OR ?2 = 0)", params![chat, keep_starred])?;
-            tx.exec("UPDATE chats SET unread = 0, mentions = 0 WHERE jid = ?1", [chat])
+            let files = tx.empty(chat, keep_starred)?;
+            tx.exec("UPDATE chats SET unread = 0, mentions = 0 WHERE jid = ?1", [chat])?;
+            Ok(files)
         })
     }
 
-    pub fn delete_chat(&self, chat: &str) -> Result<()> {
+    pub fn delete_chat(&self, chat: &str) -> Result<Vec<String>> {
         self.write(|tx| {
-            for sql in [
-                "DELETE FROM messages WHERE chat = ?1",
-                "DELETE FROM reactions WHERE chat = ?1",
-                "DELETE FROM votes WHERE chat = ?1",
-                "DELETE FROM receipts WHERE chat = ?1",
-                "DELETE FROM edits WHERE chat = ?1",
-                "DELETE FROM folder_chats WHERE chat = ?1",
-                "DELETE FROM chats WHERE jid = ?1",
-            ] {
-                tx.exec(sql, [chat])?;
-            }
-            Ok(())
+            let files = tx.empty(chat, false)?;
+            tx.exec("DELETE FROM folder_chats WHERE chat = ?1", [chat])?;
+            tx.exec("DELETE FROM chats WHERE jid = ?1", [chat])?;
+            Ok(files)
         })
+    }
+
+    /// Whether a message or the sticker tray uses this file.
+    pub fn needs_file(&self, path: &str) -> Result<bool> {
+        Ok(self.db.lock().query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE json_extract(detail, '$.media.path') IS NOT NULL \
+               AND json_extract(detail, '$.media.path') = ?1) OR EXISTS(SELECT 1 FROM stickers WHERE path = ?1)",
+            [path],
+            |r| r.get(0),
+        )?)
     }
 
     // ---- messages -------------------------------------------------------------------------
@@ -525,27 +586,71 @@ impl Store {
     pub fn insert(&self, m: &NewMessage, count_unread: bool, mentions_me: bool) -> Result<bool> {
         self.write(|tx| {
             let fresh = tx.insert(m)?;
-            if fresh && count_unread && !m.from_me && m.kind != Kind::Notice {
+            if fresh && !m.from_me && m.kind != Kind::Notice {
                 tx.exec(
-                    "UPDATE chats SET unread = unread + 1, mentions = mentions + ?2 WHERE jid = ?1",
-                    params![m.chat, mentions_me],
+                    "UPDATE chats SET unread = unread + ?2, mentions = mentions + ?3 WHERE jid = ?1",
+                    params![m.chat, count_unread, mentions_me],
                 )?;
             }
             Ok(fresh)
         })
     }
 
+    /// Remembers an edit (`text`) or a deletion (no text) whose message has not arrived yet;
+    /// [`Tx::insert`] applies it. `keep` as in [`Self::revoke`].
+    pub fn hold(&self, chat: &str, id: &str, sender: &str, text: Option<&str>, keep: bool, ts: i64) -> Result<()> {
+        self.exec(
+            "INSERT OR REPLACE INTO late(chat, id, sender, ts, text, keep) VALUES (?1,?2,?3,?4,?5,?6)",
+            params![chat, id, sender, ts, text, keep],
+        )
+    }
+
+    /// Takes away the stand-in for a message that turned out to be something without a row of its
+    /// own, and its share in the unread count.
+    pub fn drop_waiting(&self, chat: &str, id: &str) -> Result<()> {
+        self.write(|tx| {
+            // The newest `unread` incoming messages are the unread ones.
+            tx.exec(
+                "UPDATE chats SET unread = unread - 1 WHERE jid = ?1 AND unread > (SELECT COUNT(*) FROM messages m, messages w \
+                   WHERE w.chat = ?1 AND w.id = ?2 AND m.chat = ?1 AND m.from_me = 0 AND m.kind <> 'notice' \
+                   AND (m.ts, m.rowid) > (w.ts, w.rowid))",
+                [chat, id],
+            )?;
+            tx.exec("DELETE FROM messages WHERE chat = ?1 AND id = ?2", [chat, id])
+        })
+    }
+
     pub fn set_status(&self, chat: &str, id: &str, status: Delivery) -> Result<bool> {
-        // Receipts arrive out of order; a message never goes back from read to delivered.
+        // Receipts arrive out of order; a message never goes back from read to delivered. Only one
+        // that nobody has received can still fail.
         let n = self.db.lock().execute(
-            "UPDATE messages SET status = ?3 WHERE chat = ?1 AND id = ?2 AND from_me = 1 AND (status < ?3 OR ?3 = 0)",
+            "UPDATE messages SET status = ?3 WHERE chat = ?1 AND id = ?2 AND from_me = 1 AND (status < ?3 OR (?3 = 0 AND status <= 2))",
             params![chat, id, status as i64],
         )?;
         Ok(n > 0)
     }
 
-    pub fn replace_id(&self, chat: &str, old: &str, new: &str, ts: i64) -> Result<()> {
-        self.exec("UPDATE OR REPLACE messages SET id = ?3, ts = MAX(ts, ?4) WHERE chat = ?1 AND id = ?2", params![chat, old, new, ts])
+    /// A pending message left this computer. The server may have refused it already, or the other
+    /// side received it, and that stands.
+    pub fn mark_sent(&self, chat: &str, id: &str) -> Result<()> {
+        self.exec("UPDATE messages SET status = 2 WHERE chat = ?1 AND id = ?2 AND from_me = 1 AND status = 1", params![chat, id])
+    }
+
+    /// Gives a message I sent the time the server took it in, which is the time everybody else
+    /// sees. True when this moved it.
+    pub fn stamp(&self, chat: &str, id: &str, ts: i64) -> Result<bool> {
+        self.write(|tx| {
+            // The clock here may be a second off; that is no reason to draw the chat again.
+            let moved = tx
+                .0
+                .prepare_cached("UPDATE messages SET ts = ?3 WHERE chat = ?1 AND id = ?2 AND from_me = 1 AND ABS(ts - ?3) > 2")?
+                .execute(params![chat, id, ts])?
+                > 0;
+            if moved {
+                tx.exec("UPDATE chats SET last_ts = (SELECT MAX(ts) FROM messages WHERE chat = ?1) WHERE jid = ?1", [chat])?;
+            }
+            Ok(moved)
+        })
     }
 
     pub fn set_receipt(&self, chat: &str, id: &str, who: &str, status: Delivery, ts: i64) -> Result<()> {
@@ -593,19 +698,12 @@ impl Store {
     }
 
     /// Marks a message deleted for everyone. `keep` leaves its content readable on this computer.
-    pub fn revoke(&self, chat: &str, id: &str, keep: bool) -> Result<()> {
-        if keep {
-            self.exec("UPDATE messages SET deleted = 1 WHERE chat = ?1 AND id = ?2", params![chat, id])
-        } else {
-            self.exec(
-                "UPDATE messages SET deleted = 1, text = '', detail = '{}', thumb = NULL, raw = NULL WHERE chat = ?1 AND id = ?2",
-                params![chat, id],
-            )
-        }
+    pub fn revoke(&self, chat: &str, id: &str, keep: bool) -> Result<Vec<String>> {
+        self.write(|tx| tx.revoke(chat, id, keep))
     }
 
-    pub fn delete_message(&self, chat: &str, id: &str) -> Result<()> {
-        self.exec("DELETE FROM messages WHERE chat = ?1 AND id = ?2", params![chat, id])
+    pub fn delete_message(&self, chat: &str, id: &str) -> Result<Vec<String>> {
+        self.write(|tx| Ok(tx.remove("chat = ?1 AND id = ?2", [chat, id])?.1))
     }
 
     pub fn update_detail(&self, chat: &str, id: &str, change: impl FnOnce(&mut Detail)) -> Result<()> {
@@ -643,13 +741,24 @@ impl Store {
         )
     }
 
-    /// Messages whose disappearing timer has run out.
-    pub fn purge_expired(&self) -> Result<usize> {
-        Ok(self.db.lock().execute(
-            "DELETE FROM messages WHERE detail LIKE '%\"ephemeral\":%' AND starred = 0 \
-             AND ts + json_extract(detail, '$.ephemeral') < ?1",
-            [now()],
-        )?)
+    /// Deletes messages whose disappearing timer has run out, and status posts after their day.
+    /// Returns the chats that changed and the files.
+    pub fn purge_expired(&self) -> Result<(Vec<String>, Vec<String>)> {
+        let now = now();
+        self.write(|tx| {
+            // Written like the index `messages_expiring`, because this runs every minute.
+            let expired = "json_extract(detail, '$.ephemeral') IS NOT NULL \
+                           AND ts + json_extract(detail, '$.ephemeral') < ?1 AND starred = 0";
+            let (mut chats, mut files) = tx.remove(expired, [now])?;
+            let (statuses, more) = tx.remove("chat = 'status@broadcast' AND ts < ?1", [now - 86_400])?;
+            chats.extend(statuses);
+            files.extend(more);
+            chats.sort();
+            chats.dedup();
+            // An edit whose message never came.
+            tx.exec("DELETE FROM late WHERE ts < ?1", [now - 30 * 86_400])?;
+            Ok((chats, files))
+        })
     }
 
     // ---- people ---------------------------------------------------------------------------
@@ -783,6 +892,25 @@ impl Store {
         })
     }
 
+    pub fn rename_folder(&self, id: i64, name: &str) -> Result<()> {
+        self.exec("UPDATE folders SET name = ?2 WHERE id = ?1", params![id, name])
+    }
+
+    /// Puts a folder at `place` in the list, counted from 0.
+    pub fn move_folder(&self, id: i64, place: usize) -> Result<()> {
+        self.write(|tx| {
+            let mut order: Vec<i64> = {
+                let mut q = tx.0.prepare_cached("SELECT id FROM folders WHERE id <> ?1 ORDER BY position, id")?;
+                q.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+            };
+            order.insert(place.min(order.len()), id);
+            for (position, id) in order.iter().enumerate() {
+                tx.exec("UPDATE folders SET position = ?2 WHERE id = ?1", params![id, position as i64])?;
+            }
+            Ok(())
+        })
+    }
+
     pub fn set_in_folder(&self, id: i64, chat: &str, on: bool) -> Result<()> {
         if on {
             self.exec("INSERT OR IGNORE INTO folder_chats(folder, chat) VALUES (?1, ?2)", params![id, chat])
@@ -809,15 +937,28 @@ impl Store {
         self.exec("DELETE FROM snippets WHERE id = ?1", [id])
     }
 
-    pub fn schedule(&self, chat: &str, text: &str, at: i64) -> Result<()> {
-        self.exec("INSERT INTO scheduled(chat, text, at) VALUES (?1,?2,?3)", params![chat, text, at])
+    /// Plans a message. `text`, `mentions` and `quote` are what [`crate::wa::Command::Send`] takes.
+    pub fn schedule(&self, chat: &str, text: &str, mentions: &[String], quote: Option<&str>, at: i64) -> Result<()> {
+        self.exec(
+            "INSERT INTO scheduled(chat, text, mentions, quote, at) VALUES (?1,?2,?3,?4,?5)",
+            params![chat, text, serde_json::to_string(mentions)?, quote, at],
+        )
     }
 
     pub fn scheduled(&self) -> Result<Vec<Scheduled>> {
         let db = self.db.lock();
-        let mut q = db.prepare_cached("SELECT id, chat, text, at FROM scheduled ORDER BY at")?;
-        Ok(q.query_map([], |r| Ok(Scheduled { id: r.get(0)?, chat: r.get(1)?, text: r.get(2)?, at: r.get(3)? }))?
-            .collect::<rusqlite::Result<_>>()?)
+        let mut q = db.prepare_cached("SELECT id, chat, text, mentions, quote, at FROM scheduled ORDER BY at")?;
+        Ok(q.query_map([], |r| {
+            Ok(Scheduled {
+                id: r.get(0)?,
+                chat: r.get(1)?,
+                text: r.get(2)?,
+                mentions: serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default(),
+                quote: r.get(4)?,
+                at: r.get(5)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
     }
 
     /// Removes a scheduled message; true when it was still there, so it is sent once.
@@ -962,35 +1103,38 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Forgets downloaded files and returns their paths for deletion.
+    /// Forgets downloaded files and returns their paths for deletion. What still has to be sent
+    /// keeps its file.
     pub fn release_media(&self, chat: Option<&str>) -> Result<Vec<String>> {
+        const FREE: &str = "json_extract(detail, '$.media.path') IS NOT NULL AND (?1 IS NULL OR chat = ?1) \
+                            AND raw IS NOT NULL AND NOT (from_me = 1 AND status < 2)";
         self.write(|tx| {
             let paths = {
-                let mut q = tx.0.prepare(
-                    "SELECT json_extract(detail, '$.media.path') FROM messages \
-                     WHERE json_extract(detail, '$.media.path') IS NOT NULL AND (?1 IS NULL OR chat = ?1) AND raw IS NOT NULL",
-                )?;
+                let mut q = tx.0.prepare(&format!("SELECT json_extract(detail, '$.media.path') FROM messages WHERE {FREE}"))?;
                 q.query_map([chat], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?
             };
-            tx.exec(
-                "UPDATE messages SET detail = json_remove(detail, '$.media.path') \
-                 WHERE json_extract(detail, '$.media.path') IS NOT NULL AND (?1 IS NULL OR chat = ?1) AND raw IS NOT NULL",
-                [chat],
-            )?;
+            tx.exec(&format!("UPDATE messages SET detail = json_remove(detail, '$.media.path') WHERE {FREE}"), [chat])?;
             Ok(paths)
         })
     }
 
+    /// Forgets the account: everything but the text snippets.
     pub fn wipe(&self) -> Result<()> {
         self.write(|tx| {
+            // Emptying the search index as a whole is far quicker than message by message.
+            tx.0.execute_batch("DROP TRIGGER messages_ad; INSERT INTO search(search) VALUES ('delete-all');")?;
             for t in [
-                "messages", "chats", "reactions", "votes", "receipts", "edits", "contacts", "aliases",
-                "folder_chats", "scheduled", "reminders", "calls", "kv",
+                "messages", "chats", "reactions", "votes", "receipts", "edits", "late", "contacts", "aliases",
+                "folders", "folder_chats", "scheduled", "reminders", "calls", "stickers", "kv",
             ] {
                 tx.exec(&format!("DELETE FROM {t}"), [])?;
             }
-            Ok(())
-        })
+            Ok(tx.0.execute_batch(SCHEMA)?)
+        })?;
+        // Deleted rows stay readable in the file until it is written anew. Only safe while it is
+        // empty: this may renumber the rows that the search index points at.
+        self.db.lock().execute_batch("VACUUM")?;
+        self.checkpoint()
     }
 
     fn exec(&self, sql: &str, args: impl rusqlite::Params) -> Result<()> {
@@ -1028,28 +1172,119 @@ impl Tx<'_> {
         )
     }
 
+    /// The same for a chat that has been here for a while: what the person did since, such as
+    /// reading or muting it, is newer than the history.
+    pub fn revisit_chat(&self, jid: &str, name: &str, ts: i64) -> Result<()> {
+        self.exec(
+            "UPDATE chats SET last_ts = MAX(last_ts, ?3), name = CASE WHEN name = '' THEN ?2 ELSE name END WHERE jid = ?1",
+            params![jid, name, ts],
+        )
+    }
+
     pub fn insert(&self, m: &NewMessage) -> Result<bool> {
         let n = self
             .0
             .prepare_cached(
+                // Only a row that could not be read, and so has no `raw`, is ever filled in later.
                 "INSERT INTO messages(chat, id, sender, from_me, ts, kind, text, status, starred, detail, thumb, raw) \
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) ON CONFLICT(chat, id) DO NOTHING",
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) ON CONFLICT(chat, id) DO UPDATE SET \
+                 kind = excluded.kind, text = excluded.text, status = MAX(status, excluded.status), \
+                 detail = excluded.detail, thumb = excluded.thumb, raw = excluded.raw \
+                 WHERE kind = 'unsupported' AND raw IS NULL AND deleted = 0 AND excluded.raw IS NOT NULL",
             )?
             .execute(params![
                 m.chat, m.id, m.sender, m.from_me, m.ts, m.kind.as_str(), m.text, m.status as i64, m.starred,
                 serde_json::to_string(&m.detail)?, m.thumb, m.raw
             ])?;
         self.ensure_chat(&m.chat, m.ts)?;
+        if n > 0 {
+            self.catch_up(m)?;
+        }
         Ok(n > 0)
+    }
+
+    /// Applies what arrived before the message it is about. The writer may edit and delete; in a
+    /// group admins delete too, which the server has checked.
+    fn catch_up(&self, m: &NewMessage) -> Result<()> {
+        let held: Vec<(String, i64, Option<String>, bool)> = self
+            .0
+            .prepare_cached("SELECT sender, ts, text, keep FROM late WHERE chat = ?1 AND id = ?2 ORDER BY ts")?
+            .query_map([&m.chat, &m.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        if held.is_empty() {
+            return Ok(());
+        }
+        for (sender, ts, text, keep) in held {
+            match text {
+                Some(text) if sender == m.sender => self.edit(&m.chat, &m.id, &text, ts)?,
+                None if sender == m.sender || ChatKind::of(&m.chat) == ChatKind::Group => _ = self.revoke(&m.chat, &m.id, keep)?,
+                _ => {}
+            }
+        }
+        self.exec("DELETE FROM late WHERE chat = ?1 AND id = ?2", [&m.chat, &m.id])
     }
 
     pub fn edit(&self, chat: &str, id: &str, text: &str, ts: i64) -> Result<()> {
         self.exec(
             "INSERT OR IGNORE INTO edits(chat, id, ts, text) SELECT chat, id, ?3, text FROM messages \
-             WHERE chat = ?1 AND id = ?2 AND text <> ?4",
+             WHERE chat = ?1 AND id = ?2 AND text <> ?4 AND deleted = 0",
             params![chat, id, ts, text],
         )?;
-        self.exec("UPDATE messages SET text = ?3, edited = 1 WHERE chat = ?1 AND id = ?2", params![chat, id, text])
+        self.exec("UPDATE messages SET text = ?3, edited = 1 WHERE chat = ?1 AND id = ?2 AND deleted = 0", params![chat, id, text])
+    }
+
+    pub fn revoke(&self, chat: &str, id: &str, keep: bool) -> Result<Vec<String>> {
+        if keep {
+            self.exec("UPDATE messages SET deleted = 1 WHERE chat = ?1 AND id = ?2", params![chat, id])?;
+            return Ok(vec![]);
+        }
+        let file: Option<Option<String>> = self
+            .0
+            .prepare_cached("SELECT json_extract(detail, '$.media.path') FROM messages WHERE chat = ?1 AND id = ?2")?
+            .query_row([chat, id], |r| r.get(0))
+            .optional()?;
+        // What it said before it was edited goes too.
+        self.exec("DELETE FROM edits WHERE chat = ?1 AND id = ?2", params![chat, id])?;
+        self.exec(
+            "UPDATE messages SET deleted = 1, text = '', detail = '{}', thumb = NULL, raw = NULL WHERE chat = ?1 AND id = ?2",
+            params![chat, id],
+        )?;
+        Ok(file.flatten().into_iter().collect())
+    }
+
+    /// Deletes the messages that match, with everything that hangs on them. Returns their chats
+    /// and files.
+    fn remove(&self, which: &str, args: impl rusqlite::Params) -> Result<(Vec<String>, Vec<String>)> {
+        let gone: Vec<(String, String, Option<String>)> = self
+            .0
+            .prepare_cached(&format!("DELETE FROM messages WHERE {which} RETURNING chat, id, json_extract(detail, '$.media.path')"))?
+            .query_map(args, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let (mut chats, mut files) = (vec![], vec![]);
+        for (chat, id, file) in gone {
+            for table in ["reactions", "votes", "receipts", "edits"] {
+                self.exec(&format!("DELETE FROM {table} WHERE chat = ?1 AND id = ?2"), [&chat, &id])?;
+            }
+            chats.push(chat);
+            files.extend(file);
+        }
+        Ok((chats, files))
+    }
+
+    /// The same for all messages of a chat, or all without a star.
+    fn empty(&self, chat: &str, keep_starred: bool) -> Result<Vec<String>> {
+        let files: Vec<Option<String>> = self
+            .0
+            .prepare_cached("DELETE FROM messages WHERE chat = ?1 AND (starred = 0 OR ?2 = 0) RETURNING json_extract(detail, '$.media.path')")?
+            .query_map(params![chat, keep_starred], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for table in ["reactions", "votes", "receipts", "edits"] {
+            self.exec(
+                &format!("DELETE FROM {table} WHERE chat = ?1 AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.chat = ?1 AND m.id = {table}.id)"),
+                [chat],
+            )?;
+        }
+        Ok(files.into_iter().flatten().collect())
     }
 
     pub fn react(&self, chat: &str, id: &str, sender: &str, emoji: &str, ts: i64) -> Result<()> {
@@ -1083,19 +1318,40 @@ impl Tx<'_> {
         let had: bool = self.0.query_row("SELECT EXISTS(SELECT 1 FROM chats WHERE jid = ?1)", [lid], |r| r.get(0))?;
         if had {
             self.exec(
-                "INSERT INTO chats(jid, name, last_ts, unread, mentions, pinned, archived, muted_until, ephemeral) \
-                 SELECT ?2, name, last_ts, unread, mentions, pinned, archived, muted_until, ephemeral FROM chats WHERE jid = ?1 \
-                 ON CONFLICT(jid) DO UPDATE SET last_ts = MAX(last_ts, excluded.last_ts), unread = unread + excluded.unread",
+                "INSERT INTO chats(jid, name, last_ts, unread, marked_unread, mentions, pinned, archived, muted_until, \
+                   locked, favorite, draft, draft_quote, note, ephemeral, appearance, alert) \
+                 SELECT ?2, name, last_ts, unread, marked_unread, mentions, pinned, archived, muted_until, \
+                   locked, favorite, draft, draft_quote, note, ephemeral, appearance, alert FROM chats WHERE jid = ?1 \
+                 ON CONFLICT(jid) DO UPDATE SET last_ts = MAX(last_ts, excluded.last_ts), unread = unread + excluded.unread, \
+                   marked_unread = MAX(marked_unread, excluded.marked_unread), mentions = mentions + excluded.mentions, \
+                   locked = MAX(locked, excluded.locked), favorite = MAX(favorite, excluded.favorite), \
+                   draft = CASE WHEN draft = '' THEN excluded.draft ELSE draft END, \
+                   draft_quote = CASE WHEN draft = '' THEN excluded.draft_quote ELSE draft_quote END, \
+                   note = CASE WHEN note = '' THEN excluded.note ELSE note END, \
+                   appearance = COALESCE(appearance, excluded.appearance), \
+                   alert = CASE WHEN alert = 'Default' THEN excluded.alert ELSE alert END",
                 params![lid, pn],
             )?;
-            for t in ["messages", "reactions", "votes", "receipts", "edits"] {
+            for t in ["messages", "reactions", "votes", "receipts", "edits", "late", "folder_chats"] {
                 self.exec(&format!("UPDATE OR IGNORE {t} SET chat = ?2 WHERE chat = ?1"), params![lid, pn])?;
                 self.exec(&format!("DELETE FROM {t} WHERE chat = ?1"), [lid])?;
             }
+            for t in ["scheduled", "reminders"] {
+                self.exec(&format!("UPDATE {t} SET chat = ?2 WHERE chat = ?1"), params![lid, pn])?;
+            }
             self.exec("DELETE FROM chats WHERE jid = ?1", [lid])?;
         }
-        self.exec("UPDATE messages SET sender = ?2 WHERE sender = ?1", params![lid, pn])?;
-        self.exec("UPDATE OR REPLACE reactions SET sender = ?2 WHERE sender = ?1", params![lid, pn])?;
+        self.exec("UPDATE calls SET chat = ?2 WHERE chat = ?1", params![lid, pn])?;
+        // A big group teaches hundreds of these at once. The second condition is the one of the
+        // indexes that hold only the hidden ids, so none of them reads the whole archive.
+        for (table, person) in
+            [("messages", "sender"), ("reactions", "sender"), ("votes", "voter"), ("receipts", "who"), ("late", "sender")]
+        {
+            self.exec(
+                &format!("UPDATE OR REPLACE {table} SET {person} = ?2 WHERE {person} = ?1 AND {person} LIKE '%@lid'"),
+                params![lid, pn],
+            )?;
+        }
         self.exec(
             "INSERT INTO contacts(jid, saved_name, push_name, about, avatar, avatar_id, avatar_at) \
              SELECT ?2, saved_name, push_name, about, avatar, avatar_id, avatar_at FROM contacts WHERE jid = ?1 \
@@ -1214,6 +1470,20 @@ mod tests {
         assert!(s.set_status(A, "1", Delivery::Read).unwrap());
         assert!(!s.set_status(A, "1", Delivery::Delivered).unwrap());
         assert_eq!(s.message(A, "1").unwrap().unwrap().status, Delivery::Read);
+        assert!(!s.set_status(A, "1", Delivery::Failed).unwrap(), "what was read has not failed");
+    }
+
+    #[test]
+    fn sent_messages_take_the_time_of_the_server() {
+        let s = store();
+        s.insert(&msg(A, "theirs", 1000, "question"), false, false).unwrap();
+        // This computer's clock is an hour ahead.
+        s.insert(&NewMessage { from_me: true, ..msg(A, "mine", 4600, "answer") }, false, false).unwrap();
+        assert!(!s.stamp(A, "mine", 4601).unwrap());
+        assert!(s.stamp(A, "mine", 1010).unwrap());
+        s.insert(&msg(A, "next", 1020, "thanks"), false, false).unwrap();
+        assert_eq!(s.page_before(A, None, 9).unwrap().iter().map(|m| m.id.clone()).collect::<Vec<_>>(), ["theirs", "mine", "next"]);
+        assert_eq!(s.chat("", A).unwrap().unwrap().last_ts, 1020);
     }
 
     #[test]
@@ -1242,6 +1512,53 @@ mod tests {
     }
 
     #[test]
+    fn a_learned_number_keeps_what_was_set_on_the_chat() {
+        for known in [false, true] {
+            let s = store();
+            let lid = "999@lid";
+            s.insert(&msg(lid, "1", 5, "from lid"), true, false).unwrap();
+            if known {
+                s.insert(&msg(A, "2", 6, "from pn"), true, false).unwrap();
+            }
+            s.set_flag(lid, Flag::Locked, true).unwrap();
+            s.set_draft(lid, "half a sentence", Some("1")).unwrap();
+            s.set_alert(lid, AlertRule::Never).unwrap();
+            let folder = s.add_folder("Work").unwrap();
+            s.set_in_folder(folder, lid, true).unwrap();
+            s.schedule(lid, "later", &[], None, 10).unwrap();
+            s.learn_alias(lid, A).unwrap();
+            let chat = s.chat("", A).unwrap().unwrap();
+            assert!(chat.locked, "a locked chat must not come into the open");
+            assert_eq!((chat.draft.as_str(), chat.draft_quote.as_deref()), ("half a sentence", Some("1")));
+            assert_eq!((chat.alert, chat.folders), (AlertRule::Never, vec![folder]));
+            assert_eq!(s.scheduled().unwrap()[0].chat, A);
+        }
+    }
+
+    #[test]
+    fn rare_rows_are_found_by_index() {
+        let s = store();
+        let plan = |sql: &str| -> String {
+            let db = s.db.lock();
+            let mut q = db.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let rows = q.query_map([], |r| r.get::<_, String>(3)).unwrap();
+            rows.collect::<rusqlite::Result<Vec<_>>>().unwrap().join("; ")
+        };
+        for (sql, index) in [
+            ("UPDATE messages SET sender = 'b' WHERE sender = 'a' AND sender LIKE '%@lid'", "messages_hidden"),
+            ("UPDATE receipts SET who = 'b' WHERE who = 'a' AND who LIKE '%@lid'", "receipts_hidden"),
+            (
+                "DELETE FROM messages WHERE json_extract(detail, '$.ephemeral') IS NOT NULL \
+                 AND ts + json_extract(detail, '$.ephemeral') < 5 AND starred = 0",
+                "messages_expiring",
+            ),
+            ("SELECT chat, COUNT(*) FROM messages WHERE json_extract(detail, '$.media.path') IS NOT NULL GROUP BY chat", "messages_file"),
+        ] {
+            assert!(plan(sql).contains(index), "{sql}: {}", plan(sql));
+        }
+    }
+
+    #[test]
     fn deleted_messages_keep_or_lose_their_text() {
         let s = store();
         s.insert(&msg(A, "1", 1, "secret"), false, false).unwrap();
@@ -1253,11 +1570,247 @@ mod tests {
     }
 
     #[test]
+    fn deleting_names_the_files_and_leaves_no_trace() {
+        let s = store();
+        let file = |id: &str| -> NewMessage {
+            let media = Media { path: Some(format!("C:/m/{id}.jpg")), ..Default::default() };
+            NewMessage { detail: Detail { media: Some(media), ..Default::default() }, raw: Some(vec![1]), ..msg(A, id, 1, id) }
+        };
+        for id in ["1", "2", "3", "4"] {
+            s.insert(&file(id), false, false).unwrap();
+            s.react(A, id, A, "x", 1).unwrap();
+            s.edit(A, id, "edited", 2).unwrap();
+        }
+        assert!(s.needs_file("C:/m/1.jpg").unwrap());
+        assert_eq!(s.delete_message(A, "1").unwrap(), ["C:/m/1.jpg"]);
+        assert!(!s.needs_file("C:/m/1.jpg").unwrap());
+        assert_eq!(s.revoke(A, "2", false).unwrap(), ["C:/m/2.jpg"]);
+        s.set_starred(A, "3", true).unwrap();
+        assert_eq!(s.clear_chat(A, true).unwrap(), ["C:/m/4.jpg"]);
+        assert_eq!(s.message(A, "3").unwrap().unwrap().reactions.len(), 1);
+        assert!(s.edits(A, "1").unwrap().is_empty() && s.edits(A, "4").unwrap().is_empty() && s.edits(A, "3").unwrap().len() == 1);
+        // A file that still has to go out is not free yet.
+        s.insert(&NewMessage { from_me: true, status: Delivery::Pending, ..file("5") }, false, false).unwrap();
+        assert_eq!(s.release_media(None).unwrap(), ["C:/m/3.jpg"]);
+    }
+
+    #[test]
+    fn expired_messages_and_old_statuses_go() {
+        let s = store();
+        let timed = |id: &str, ts, seconds| NewMessage { detail: Detail { ephemeral: seconds, ..Default::default() }, ..msg(A, id, ts, id) };
+        s.insert(&timed("old", now() - 100, 60), false, false).unwrap();
+        s.insert(&timed("fresh", now() - 100, 600), false, false).unwrap();
+        s.insert(&msg(A, "plain", 5, "stays"), false, false).unwrap();
+        s.insert(&msg(STATUS_CHAT, "yesterday", now() - 90_000, "x"), false, false).unwrap();
+        s.insert(&msg(STATUS_CHAT, "today", now() - 80_000, "x"), false, false).unwrap();
+        assert_eq!(s.purge_expired().unwrap().0, [A, STATUS_CHAT]);
+        assert_eq!(s.page_before(A, None, 9).unwrap().iter().map(|m| m.id.clone()).collect::<Vec<_>>(), ["plain", "fresh"]);
+        assert!(s.message(STATUS_CHAT, "yesterday").unwrap().is_none() && s.message(STATUS_CHAT, "today").unwrap().is_some());
+    }
+
+    #[test]
+    fn nothing_brings_the_text_of_a_deleted_message_back() {
+        let s = store();
+        s.insert(&msg(A, "1", 1, "secret"), false, false).unwrap();
+        s.edit(A, "1", "secrets", 2).unwrap();
+        s.revoke(A, "1", false).unwrap();
+        s.edit(A, "1", "secret again", 3).unwrap();
+        assert_eq!(s.message(A, "1").unwrap().unwrap().text, "");
+        assert!(s.edits(A, "1").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_stand_in_takes_its_unread_mark_along() {
+        let s = store();
+        let stand_in = |id: &str, ts| NewMessage { kind: Kind::Unsupported, ..msg(A, id, ts, "wait") };
+        let unread = || s.chat("", A).unwrap().unwrap().unread;
+        s.insert(&stand_in("1", 1), true, false).unwrap();
+        s.insert(&msg(A, "2", 2, "hi"), true, false).unwrap();
+        s.drop_waiting(A, "1").unwrap();
+        assert_eq!(unread(), 1);
+        // One that has been read counts for nothing any more.
+        s.mark_read(A).unwrap();
+        s.insert(&stand_in("3", 3), true, false).unwrap();
+        s.mark_read(A).unwrap();
+        s.insert(&msg(A, "4", 4, "new"), true, false).unwrap();
+        s.drop_waiting(A, "3").unwrap();
+        assert_eq!(unread(), 1);
+    }
+
+    /// How long the screens' queries take on a large archive. Run it with
+    /// `cargo tst big_archive -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "writes half a million messages"]
+    fn big_archive_timings() {
+        let dir = std::env::temp_dir().join(format!("tern-big-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let time = |what: &str, work: &mut dyn FnMut() -> usize| {
+            let start = std::time::Instant::now();
+            let found = work();
+            println!("{what}: {:.1} ms ({found})", start.elapsed().as_secs_f64() * 1e3);
+        };
+        let s = Store::open(&dir.join("archive.db")).unwrap();
+        let mut seed = 1u64;
+        let mut dice = move |n: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        };
+        let chat_of = |c: u64| if c < 150 { format!("{}@s.whatsapp.net", 15_550_000_000 + c) } else { format!("{}@g.us", 120_363_000_000 + c) };
+        let common = ["friday", "the", "and", "tomorrow", "meeting", "lunch", "a", "photo", "from", "yes"];
+        time("write 500 000 messages in 200 chats", &mut || {
+            for block in 0..1000u64 {
+                s.batch(|tx| {
+                    for i in 0..500 {
+                        let n = block * 500 + i;
+                        // One chat holds a fifth of everything, as a busy group does.
+                        let chat = chat_of(if n % 5 == 0 { 199 } else { dice(200) });
+                        let text: Vec<String> =
+                            (0..8).map(|w| if w % 3 == 0 { common[dice(10) as usize].to_owned() } else { format!("word{}", dice(20_000)) }).collect();
+                        let sender = if chat.ends_with("@g.us") { format!("{}@lid", 900_000_000 + dice(3000)) } else { chat.clone() };
+                        let media = n % 10 == 0;
+                        tx.insert(&NewMessage {
+                            id: format!("3EB0{n:016X}"),
+                            sender,
+                            from_me: n % 3 == 0,
+                            ts: 1_700_000_000 + n as i64 * 60,
+                            kind: if media { Kind::Image } else { Kind::Text },
+                            text: text.join(" "),
+                            detail: Detail {
+                                media: media.then(|| Media { size: 100_000, path: Some(format!("C:/media/{n}.jpg")), ..Default::default() }),
+                                ephemeral: if n % 50 == 0 { 4_000_000_000 } else { 0 },
+                                ..Default::default()
+                            },
+                            thumb: media.then(|| vec![7; 1000]),
+                            raw: Some(vec![9; 150]),
+                            chat,
+                            ..Default::default()
+                        })?;
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            }
+            500_000
+        });
+        let busy = chat_of(199);
+        for round in ["first", "again"] {
+            println!("-- {round}");
+            time("list chats", &mut || s.chats("").unwrap().len());
+            time("open a chat (80 messages)", &mut || s.page_before(&busy, None, 80).unwrap().len());
+            time("jump to an old message (page_from, 5000)", &mut || s.page_from(&busy, 1_700_000_000).unwrap().len());
+            let everywhere = SearchFilter::default();
+            let here = SearchFilter { chat: Some(busy.clone()), ..Default::default() };
+            time("search a rare word", &mut || s.search("word1234", &everywhere, 60).unwrap().len());
+            time("search a common word", &mut || s.search("friday", &everywhere, 60).unwrap().len());
+            time("search one letter", &mut || s.search("w", &everywhere, 60).unwrap().len());
+            time("search a common word in one chat", &mut || s.search("friday", &here, 500).unwrap().len());
+            time("gallery", &mut || s.gallery(&busy, &[Kind::Image, Kind::Video, Kind::Gif], 1000).unwrap().len());
+            time("links", &mut || s.links(&busy, 3000).unwrap().len());
+            time("starred", &mut || s.starred().unwrap().len());
+        }
+        time("statistics of the busiest chat", &mut || s.stats(&busy).unwrap().total as usize);
+        time("storage by chat", &mut || s.storage().unwrap().len());
+        let mut learn = |s: &Store, from: u64, many: u64| {
+            time(&format!("learn {many} phone numbers"), &mut || {
+                (from..from + many)
+                    .filter(|n| s.learn_alias(&format!("{}@lid", 900_000_000 + n), &format!("{}@s.whatsapp.net", 316_000_000 + n)).unwrap())
+                    .count()
+            });
+            time("look for expired messages", &mut || {
+                s.purge_expired().unwrap();
+                0
+            });
+        };
+        learn(&s, 0, 100);
+        println!("-- without the indexes on hidden and expiring rows");
+        for index in ["messages_hidden", "messages_expiring"] {
+            s.exec(&format!("DROP INDEX {index}"), []).unwrap();
+        }
+        learn(&s, 100, 10);
+        drop(s);
+        println!("archive: {} MB", std::fs::metadata(dir.join("archive.db")).unwrap().len() / 1_000_000);
+        time("open the archive", &mut || Store::open(&dir.join("archive.db")).unwrap().chats("").unwrap().len());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_scheduled_message_is_taken_once() {
         let s = store();
-        s.schedule(A, "later", 10).unwrap();
+        s.schedule(A, "later", &[], None, 10).unwrap();
         let id = s.scheduled().unwrap()[0].id;
         assert!(s.take_scheduled(id).unwrap());
         assert!(!s.take_scheduled(id).unwrap());
+    }
+
+    #[test]
+    fn an_older_archive_gains_the_new_columns() {
+        let dir = std::env::temp_dir().join(format!("tern-older-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("archive.db");
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(SCHEMA).unwrap();
+            db.execute_batch("INSERT INTO chats(jid, draft) VALUES ('1@g.us', 'hm'); INSERT INTO scheduled(chat, text, at) VALUES ('1@g.us', 'soon', 5)")
+                .unwrap();
+        }
+        // Twice, because the second start finds them there.
+        for _ in 0..2 {
+            let s = Store::open(&path).unwrap();
+            let chat = s.chat("", "1@g.us").unwrap().unwrap();
+            assert_eq!((chat.draft.as_str(), chat.draft_quote), ("hm", None));
+            let plan = s.scheduled().unwrap().remove(0);
+            assert_eq!((plan.text.as_str(), plan.mentions, plan.quote, plan.at), ("soon", vec![], None, 5));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_file_is_set_aside_with_its_content() {
+        let dir = std::env::temp_dir().join(format!("tern-damaged-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("archive.db");
+        assert!(!is_damaged(&path), "missing is not damaged");
+        Store::open(&path).unwrap().insert(&msg(A, "1", 1, "hi"), false, false).unwrap();
+        assert!(!is_damaged(&path));
+        std::fs::write(&path, vec![0x5a; 9000]).unwrap();
+        assert!(is_damaged(&path));
+        let aside = set_aside(&path).unwrap();
+        assert_eq!(std::fs::read(&aside).unwrap(), vec![0x5a; 9000]);
+        assert!(aside.file_name().unwrap().to_string_lossy().starts_with("archive.damaged-"));
+        assert!(Store::open(&path).unwrap().chats("").unwrap().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_wiped_archive_works_and_remembers_nothing() {
+        let dir = std::env::temp_dir().join(format!("tern-wipe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("archive.db");
+        let s = Store::open(&path).unwrap();
+        s.insert(&msg(A, "1", 1, "a secret nobody should find"), true, false).unwrap();
+        s.add_folder("Work").unwrap();
+        s.wipe().unwrap();
+        assert!(s.chats("").unwrap().is_empty() && s.folders().unwrap().is_empty());
+        let left = |name: &str| std::fs::read(dir.join(name)).unwrap_or_default().windows(6).any(|w| w == b"secret");
+        assert!(!left("archive.db") && !left("archive.db-wal"));
+        s.insert(&msg(A, "1", 1, "hello"), true, false).unwrap();
+        assert_eq!(s.search("hello", &SearchFilter::default(), 5).unwrap().len(), 1);
+        assert_eq!(s.search("secret", &SearchFilter::default(), 5).unwrap().len(), 0);
+        s.delete_message(A, "1").unwrap();
+        assert_eq!(s.search("hello", &SearchFilter::default(), 5).unwrap().len(), 0);
+        drop(s);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn folders_are_renamed_and_moved() {
+        let s = store();
+        let ids = ["Work", "Home", "Club"].map(|name| s.add_folder(name).unwrap());
+        s.rename_folder(ids[0], "Office").unwrap();
+        let names = || s.folders().unwrap().into_iter().map(|f| f.name).collect::<Vec<_>>();
+        s.move_folder(ids[2], 0).unwrap();
+        assert_eq!(names(), ["Club", "Office", "Home"]);
+        s.move_folder(ids[2], 9).unwrap();
+        assert_eq!(names(), ["Office", "Home", "Club"]);
     }
 }

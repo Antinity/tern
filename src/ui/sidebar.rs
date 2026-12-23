@@ -10,9 +10,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
+    AnyElement, App, AppContext, AsyncApp, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Render, Role, ScrollHandle, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled,
-    Task, UniformListScrollHandle, Window, WindowControlArea, div, prelude::FluentBuilder, px, uniform_list,
+    Task, UniformListScrollHandle, WeakEntity, Window, WindowControlArea, div, prelude::FluentBuilder, px, uniform_list,
 };
 use gpui_component::input::{Enter, Escape, InputEvent, InputState, MoveDown, MoveUp};
 
@@ -21,11 +21,11 @@ use self::search::Search;
 use crate::hub::{ActiveHub, Hub, HubEvent};
 use crate::model::*;
 use crate::settings::{ActiveSettings, check_code};
-use crate::theme::{ActiveLook, Controls, Effect, ListStyle};
+use crate::theme::{ActiveLook, Controls, Effect};
 use crate::ui::kit::*;
 use crate::ui::nav::{self, ShellGlobal, Toast};
 use crate::ui::shell::{Shell, lights_width};
-use crate::ui::{Close, dialogs, fmt};
+use crate::ui::{Close, dialogs, fmt, lock};
 use crate::wa::Command;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +70,8 @@ struct Gate {
     input: Entity<InputState>,
     checking: bool,
     wrong: bool,
+    /// When the next code may be tried, after too many wrong ones here or on the lock screen.
+    until: i64,
     task: Option<Task<()>>,
 }
 
@@ -232,8 +234,24 @@ impl Sidebar {
         })
         .detach();
         input.read(cx).focus_handle(cx).focus(window, cx);
-        self.gate = Some(Gate { input, checking: false, wrong: false, task: None });
+        let until = lock::tries(cx).1;
+        let task = (until > now()).then(|| cx.spawn(async move |this, cx| Self::count_down(&this, cx).await));
+        self.gate = Some(Gate { input, checking: false, wrong: false, until, task });
         cx.notify();
+    }
+
+    /// Draws again until the next code may be tried.
+    async fn count_down(this: &WeakEntity<Self>, cx: &mut AsyncApp) {
+        loop {
+            cx.background_executor().timer(Duration::from_millis(500)).await;
+            let more = this.update(cx, |this, cx| {
+                cx.notify();
+                this.gate.as_ref().is_some_and(|g| g.until > now())
+            });
+            if !more.unwrap_or(false) {
+                break;
+            }
+        }
     }
 
     /// Checking takes long enough on purpose that it would be felt on the interface thread.
@@ -241,12 +259,13 @@ impl Sidebar {
         let stored = cx.settings().lock_code.clone();
         let Some(gate) = &mut self.gate else { return };
         let code = gate.input.read(cx).value().to_string();
-        let Some(stored) = stored.filter(|_| !gate.checking && !code.is_empty()) else { return };
+        let Some(stored) = stored.filter(|_| !gate.checking && !code.is_empty() && gate.until <= now()) else { return };
         gate.checking = true;
         let check = cx.background_spawn(async move { check_code(&code, &stored) });
         gate.task = Some(cx.spawn_in(window, async move |this, cx| {
             let right = check.await;
             this.update_in(cx, |this, window, cx| {
+                let (_, until) = lock::tried(right, cx);
                 if right {
                     this.gate = None;
                     this.place = Place::Locked;
@@ -254,18 +273,20 @@ impl Sidebar {
                     this.refresh(cx);
                     this.focus.focus(window, cx);
                 } else if let Some(g) = &mut this.gate {
-                    (g.checking, g.wrong) = (false, true);
+                    (g.checking, g.wrong, g.until) = (false, true, until);
                     g.input.update(cx, |s, cx| s.set_value("", window, cx));
                 }
                 cx.notify();
             })
             .ok();
+            Self::count_down(&this, cx).await;
         }));
         cx.notify();
     }
 
     fn gate(&self, gate: &Gate, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.look().t.clone();
+        let wait = gate.until - now();
         col()
             .size_full()
             .items_center()
@@ -282,12 +303,18 @@ impl Sidebar {
             .child(field(&gate.input, Some("lock"), cx).max_w(px(240.)).mt(px(6.)))
             .child(
                 div()
-                    .h(px(18.))
+                    .min_h(px(18.))
+                    .text_center()
                     .text_size(px(12.))
+                    .line_height(px(18.))
                     .text_color(t.danger)
                     .id("gate-error")
                     .role(Role::Alert)
-                    .when(gate.wrong, |el| el.child("That is not the right passcode.")),
+                    .map(|el| match () {
+                        _ if wait > 0 => el.child(lock::waiting(wait)),
+                        _ if gate.wrong => el.child("That is not the passcode."),
+                        _ => el,
+                    }),
             )
             .child(
                 row()
@@ -297,6 +324,7 @@ impl Sidebar {
                         button("gate-open", "Open")
                             .primary()
                             .busy(gate.checking)
+                            .disabled(wait > 0)
                             .on_click(cx.listener(|this, _, window, cx| this.try_code(window, cx))),
                     ),
             )
@@ -430,7 +458,7 @@ impl Sidebar {
         let away = self.place != Place::Main;
         let state = self.state(cx);
         bar()
-            .pl(px(if away { EDGE } else { GUTTER }) + lights_width(false, cx))
+            .pl(px(if away { EDGE } else { GUTTER - BEARING }) + lights_width(false, cx))
             .pr(px(EDGE) + list_end(self.current.is_some(), window, cx))
             .when(away, |el| {
                 el.child(
@@ -471,7 +499,9 @@ impl Sidebar {
             let on = self.filter == filter;
             let el = chip(label, label, on, cx)
                 .when(filter == Filter::Unread && unread > 0, |el| {
-                    el.child(div().text_size(px(11.)).text_color(if on { t.accent_ink } else { t.text3 }).child(unread.to_string()))
+                    el.child(
+                        div().relative().top(drop(12.5, 11.)).text_size(px(11.)).text_color(if on { t.accent_ink } else { t.text3 }).child(unread.to_string()),
+                    )
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     // A second click on the chosen filter goes back to everything.
@@ -510,9 +540,9 @@ impl Sidebar {
             .id("chips")
             .flex_none()
             .w_full()
+            .h(px(BEAT))
             .gap(px(6.))
-            .px(px(12.))
-            .pb(px(8.))
+            .px(px(GUTTER))
             .overflow_x_scroll()
             .track_scroll(&self.chips)
             .children(chips)
@@ -551,21 +581,16 @@ impl Sidebar {
             let look = cx.look().clone();
             let t = look.t.clone();
             let face = f32::from(look.row_avatar());
-            let side = match look.a.list {
-                ListStyle::Inset => 8.,
-                ListStyle::Edge => 5.,
-                ListStyle::Cards => 11.,
-            };
             out.push(
                 div()
                     .flex_none()
-                    .px(px(side))
-                    .pb(px(2.))
+                    .px(px(8.))
+                    .py(px((BEAT - 40.) / 2.))
                     .child(
                         row()
                             .id(label)
-                            .h(px(38.))
-                            .px(px(9.))
+                            .h(px(40.))
+                            .px(px(7.))
                             .gap(px(12.))
                             .rounded(px(10.))
                             .border_1()
@@ -581,7 +606,9 @@ impl Sidebar {
                             .child(grow().font_weight(FontWeight::MEDIUM).text_color(t.text2).child(label))
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .relative()
+                                    .top(drop(13., 11.5))
+                                    .text_size(px(11.5))
                                     .text_color(if unread > 0 { t.accent_ink } else { t.text3 })
                                     .child(if unread > 0 { fmt::badge(unread) } else { n.to_string() }),
                             )
@@ -685,8 +712,8 @@ impl Render for Sidebar {
                 el.child(
                     div()
                         .flex_none()
-                        .px(px(12.))
-                        .pb(px(10.))
+                        .px(px(GUTTER))
+                        .pb(px(GAP))
                         .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
                             cx.stop_propagation();
                             this.step(1, cx)
@@ -734,6 +761,7 @@ mod tests {
             favorite: false,
             avatar: None,
             draft: String::new(),
+            draft_quote: None,
             note: String::new(),
             folders: vec![],
             ephemeral: 0,

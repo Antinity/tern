@@ -3,8 +3,9 @@
 use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState, MouseButton, MouseDownEvent,
-    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, list, prelude::FluentBuilder, px,
+    AnyElement, App, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ListAlignment, ListState,
+    MouseButton, MouseDownEvent, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, list,
+    prelude::FluentBuilder, px,
 };
 
 use super::{header, nothing};
@@ -12,10 +13,13 @@ use crate::hub::{ActiveHub, HubEvent};
 use crate::model::*;
 use crate::settings::ActiveSettings;
 use crate::theme::ActiveLook;
-use crate::ui::fmt;
 use crate::ui::kit::*;
-use crate::ui::nav;
 use crate::ui::sidebar::row::{chat_menu, frame, line};
+use crate::ui::{dialogs, fmt, nav};
+use crate::wa::Command;
+
+/// Between the filters and the list, which starts on the line of the next row of the grid.
+const GAP: f32 = BEAT - (STRIP + BEAT) / 2.;
 
 enum Row {
     Day(String),
@@ -30,6 +34,11 @@ pub struct CallsPane {
     state: ListState,
     missed_only: bool,
     failed: bool,
+    focus: FocusHandle,
+    /// The row the arrows are on.
+    at: Option<usize>,
+    /// The row under the pointer, which offers to call back.
+    over: Option<usize>,
 }
 
 /// Puts a heading over every day and folds repeated calls into one row.
@@ -61,8 +70,16 @@ impl CallsPane {
             }
         })
         .detach();
-        let mut this =
-            Self { rows: vec![], faces: HashMap::new(), state: ListState::new(0, ListAlignment::Top, px(400.)), missed_only: false, failed: false };
+        let mut this = Self {
+            rows: vec![],
+            faces: HashMap::new(),
+            state: ListState::new(0, ListAlignment::Top, px(400.)),
+            missed_only: false,
+            failed: false,
+            focus: cx.focus_handle().tab_stop(true).tab_index(0),
+            at: None,
+            over: None,
+        };
         this.read(cx);
         this
     }
@@ -97,23 +114,53 @@ impl CallsPane {
             self.state.remeasure();
         } else {
             self.state.reset(self.rows.len());
+            (self.at, self.over) = (None, None);
         }
         cx.notify();
     }
 
-    fn row(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn call_at(&self, i: Option<usize>) -> Option<&CallEntry> {
+        match self.rows.get(i?)? {
+            Row::Call(c, _) => Some(c),
+            Row::Day(_) => None,
+        }
+    }
+
+    fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A button in a row that has the keyboard is pressed by Enter itself.
+        if !self.focus.is_focused(window) {
+            return;
+        }
+        match e.keystroke.key.as_str() {
+            "down" => self.at = step(&self.rows, self.at, 1),
+            "up" => self.at = step(&self.rows, self.at, -1),
+            "enter" => match self.call_at(self.at) {
+                Some(c) => nav::open_chat(c.chat.clone(), window, cx),
+                None => return,
+            },
+            _ => return,
+        }
+        if let Some(i) = self.at {
+            self.state.scroll_to_reveal_item(i)
+        }
+        cx.stop_propagation();
+        cx.notify()
+    }
+
+    fn row(&self, i: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let look = cx.look().clone();
         let t = look.t.clone();
         let (call, times) = match self.rows.get(i) {
             Some(Row::Call(c, n)) => (c, *n),
+            // The first day is on the line of the filters' next neighbour, as high as one step of the grid.
             Some(Row::Day(day)) => {
-                return heading(day.clone(), cx).px(px(18.)).pt(px(if i == 0 { 2. } else { 14. })).pb(px(6.)).into_any_element();
+                return row().h(px(if i == 0 { BEAT } else { 40. })).px(px(GUTTER)).child(heading(day.clone(), cx)).into_any_element();
             }
             None => return div().into_any_element(),
         };
         let blank = (phone_label(&call.chat), None);
         let (name, face) = self.faces.get(&call.chat).unwrap_or(&blank);
-        let shown = private(name, cx);
+        let hidden = private(name, cx);
         let (glyph, what) = match (call.missed, call.from_me) {
             (true, true) => ("arrow-up-right", "No answer"),
             (true, false) => ("arrow-down-left", "Missed"),
@@ -123,6 +170,9 @@ impl CallsPane {
         let bad = call.missed && !call.from_me;
         let ink = if bad { t.danger } else { t.text2 };
         let what = format!("{what} {} call", if call.video { "video" } else { "voice" });
+        let chosen = self.at == Some(i) && self.focus.contains_focused(window, cx);
+        let offers = chosen || self.over == Some(i);
+        let when = fmt::time(call.ts, cx.settings().clock_24h);
         let inner = row()
             .size_full()
             .min_w_0()
@@ -135,37 +185,41 @@ impl CallsPane {
                     .gap(px(1.))
                     .child(
                         row()
+                            .h(px(20.))
                             .gap(px(5.))
                             .text_size(px(14.))
                             .line_height(px(20.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(if bad { t.danger } else { t.text })
-                            .child(line(shown.clone()))
+                            .child(line(shown(name, cx)))
                             .when(times > 1, |el| el.child(div().flex_none().font_weight(FontWeight::NORMAL).child(format!("({times})")))),
                     )
                     .child(
                         row()
+                            .h(px(19.))
                             .gap(px(4.))
-                            .text_size(px(12.5))
-                            .line_height(px(18.))
+                            .text_size(px(13.))
+                            .line_height(px(19.))
                             .text_color(t.text2)
-                            .child(icon(glyph, 13., ink))
+                            .child(icon(glyph, 14., ink))
                             .child(line(what.clone())),
                     ),
             )
-            .child(
-                row()
-                    .flex_none()
-                    .gap(px(10.))
-                    .child(div().text_size(px(11.5)).text_color(t.text3).child(fmt::time(call.ts, cx.settings().clock_24h)))
-                    .child(icon(if call.video { "video-camera" } else { "phone" }, 17., t.text3)),
-            );
+            .map(|el| if offers { el.child(call_back(&call.chat)) } else { el.child(ended(when.clone(), call.video, &t)) });
         let (jid, menu) = (call.chat.clone(), call.chat.clone());
-        frame(&look, false, false, "call", inner)
+        frame(&look, false, chosen, "call", inner)
             .id(SharedString::from(call.id.clone()))
             .cursor_pointer()
             .role(Role::ListItem)
-            .aria_label(format!("{shown}, {what}"))
+            .aria_label(format!("{hidden}, {what}, {when}"))
+            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                if *over {
+                    this.over = Some(i)
+                } else if this.over == Some(i) {
+                    this.over = None
+                }
+                cx.notify()
+            }))
             .on_click(move |_, window, cx| nav::open_chat(jid.clone(), window, cx))
             .on_mouse_down(MouseButton::Right, move |e: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
@@ -178,6 +232,44 @@ impl CallsPane {
     }
 }
 
+/// The end of a row at rest: the time on the line of the name, and below it what kind of call it was.
+fn ended(when: String, video: bool, t: &crate::theme::Tokens) -> gpui::Div {
+    col()
+        .flex_none()
+        .items_end()
+        .gap(px(1.))
+        // Centred, smaller text stands higher than the name; this puts both on one baseline.
+        .child(div().h(px(20.)).line_height(px(20.)).pt(px(1.)).text_size(px(11.5)).text_color(t.text3).child(when))
+        .child(row().h(px(19.)).child(icon(if video { "video-camera" } else { "phone" }, 16., t.text3)))
+}
+
+/// The end of a row in use: buttons to call back, on the line through its middle, with the outer glyph on
+/// the gutter.
+fn call_back(chat: &str) -> gpui::Div {
+    let call = |video: bool| {
+        let chat = chat.to_owned();
+        move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| cx.hub().read(cx).send(Command::Call { chat: chat.clone(), video })
+    };
+    row()
+        .flex_none()
+        .gap(px(2.))
+        .mr(px(EDGE - GUTTER))
+        .child(icon_button("voice-call", "phone", "Voice call").on_click(call(false)))
+        .child(icon_button("video-call", "video-camera", "Video call").on_click(call(true)))
+}
+
+/// The next call in a direction; days are stepped over.
+fn step(rows: &[Row], from: Option<usize>, by: isize) -> Option<usize> {
+    let mut i = from.map_or(if by > 0 { 0 } else { rows.len() as isize - 1 }, |i| i as isize + by);
+    while let Some(row) = usize::try_from(i).ok().and_then(|i| rows.get(i)) {
+        if matches!(row, Row::Call(..)) {
+            return Some(i as usize);
+        }
+        i += by;
+    }
+    from
+}
+
 impl Render for CallsPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let missed = self.missed_only;
@@ -186,9 +278,19 @@ impl Render for CallsPane {
         } else if self.rows.is_empty() && missed {
             nothing("phone", "No missed calls", "Calls you did not answer show up here.", cx).into_any_element()
         } else if self.rows.is_empty() {
-            nothing("phone", "No calls yet", "Calls ring here, and are answered on your phone. This list remembers them.", cx).into_any_element()
+            nothing("phone", "No calls yet", "Call somebody with the phone button above or in their chat. This list remembers every call.", cx).into_any_element()
         } else {
-            list(self.state.clone(), cx.processor(|this, i: usize, _, cx| this.row(i, cx))).flex_1().min_h_0().w_full().into_any_element()
+            div()
+                .id("calls")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .track_focus(&self.focus)
+                .role(Role::List)
+                .aria_label("Calls")
+                .on_key_down(cx.listener(Self::key))
+                .child(list(self.state.clone(), cx.processor(|this, i: usize, window, cx| this.row(i, window, cx))).size_full())
+                .into_any_element()
         };
         let set = |on: bool| {
             cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _, cx| {
@@ -197,15 +299,19 @@ impl Render for CallsPane {
             })
         };
         let (all, only) = (set(false), set(true));
+        let new = icon_button("new-call", "phone-plus", "Call somebody")
+            .on_bar()
+            .on_click(|_, window, cx| dialogs::new_chat(window, cx));
         col()
             .size_full()
-            .child(header("Calls", div(), window, cx))
+            .child(header("Calls", new, window, cx))
             .child(
                 row()
                     .flex_none()
+                    .h(px(STRIP))
+                    .mb(px(GAP))
                     .gap(px(6.))
-                    .px(px(12.))
-                    .pb(px(10.))
+                    .px(px(GUTTER))
                     .child(chip("all", "All", !missed, cx).on_click(all))
                     .child(chip("missed", "Missed", missed, cx).on_click(only)),
             )
@@ -241,5 +347,13 @@ mod tests {
             })
             .collect();
         assert_eq!(shape, ["Today", "truex2", "falsex1", "Yesterday", "falsex1"]);
+
+        // The arrows go from call to call and stop at the ends.
+        assert_eq!(step(&rows, None, 1), Some(1));
+        assert_eq!(step(&rows, Some(2), 1), Some(4));
+        assert_eq!(step(&rows, Some(4), -1), Some(2));
+        assert_eq!((step(&rows, Some(4), 1), step(&rows, Some(1), -1)), (Some(4), Some(1)));
+        assert_eq!(step(&rows, None, -1), Some(4));
+        assert_eq!(step(&[], None, 1), None);
     }
 }
