@@ -1141,7 +1141,8 @@ impl Store {
     pub fn storage(&self) -> Result<Vec<(String, u64, u32)>> {
         let db = self.side();
         let mut q = db.prepare(
-            "SELECT chat, SUM(json_extract(detail, '$.media.size')), COUNT(*) FROM messages \
+            // Named, because SQLite would rather walk the whole archive in the order of its chats.
+            "SELECT chat, SUM(json_extract(detail, '$.media.size')), COUNT(*) FROM messages INDEXED BY messages_file \
              WHERE json_extract(detail, '$.media.path') IS NOT NULL GROUP BY chat ORDER BY 2 DESC",
         )?;
         Ok(q.query_map([], |r| Ok((r.get(0)?, r.get::<_, Option<i64>>(1)?.unwrap_or(0) as u64, r.get(2)?)))?
@@ -1603,7 +1604,14 @@ mod tests {
                  AND ts + json_extract(detail, '$.ephemeral') < 5 AND starred = 0",
                 "messages_expiring",
             ),
-            ("SELECT chat, COUNT(*) FROM messages WHERE json_extract(detail, '$.media.path') IS NOT NULL GROUP BY chat", "messages_file"),
+            (
+                "SELECT chat FROM messages INDEXED BY messages_file WHERE json_extract(detail, '$.media.path') IS NOT NULL GROUP BY chat",
+                "messages_file",
+            ),
+            (
+                "SELECT 1 FROM messages WHERE json_extract(detail, '$.media.path') IS NOT NULL AND json_extract(detail, '$.media.path') = 'x'",
+                "messages_file",
+            ),
         ] {
             assert!(plan(sql).contains(index), "{sql}: {}", plan(sql));
         }
