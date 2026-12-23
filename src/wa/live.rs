@@ -18,7 +18,7 @@ mod tests;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 use parking_lot::{Mutex, RwLock};
@@ -30,7 +30,7 @@ use whatsapp_rust::{HookResult, InboundDurabilityHook, PresencePolicy};
 use whatsapp_rust::wacore_binary::JidExt;
 use whatsapp_rust::wacore::store::DevicePropsOverride;
 
-use super::{Command, Commands, Event as Out, Events, Paths, Policy, convert};
+use super::{Command, Commands, Event as Out, Events, Paths, Policy, convert, tidy};
 // Named, because the library's prelude has a `Connection` too.
 use crate::model::Connection;
 use crate::model::*;
@@ -40,6 +40,9 @@ use crate::store::Store;
 const WAITING: &str = "Waiting for this message. Open WhatsApp on your phone.";
 /// Set in the store when the session file could not be deleted while it was still open.
 const DEAD_SESSION: &str = "session_dead";
+
+/// WhatsApp is asked again about somebody a message waits for when it has said nothing for this long.
+const ASK_AGAIN: Duration = Duration::from_secs(15 * 60);
 
 /// The number of no connection, for when what one says about itself does not matter any more.
 const NOBODY: u64 = 0;
@@ -85,6 +88,14 @@ struct State {
     reads: Vec<(String, String, String)>,
     /// The chat the person looked at last.
     open: Option<String>,
+    /// People a message waits for, and when WhatsApp was asked about them on this connection.
+    asked: HashMap<String, Instant>,
+    /// Who is online, as far as WhatsApp says so.
+    online: HashSet<String>,
+    /// Who has written or read something since this was last looked at, and so is there as well.
+    active: HashSet<String>,
+    /// Old files are being removed.
+    tidying: bool,
     /// A problem that retrying will not solve; keeps its text on screen.
     fatal: bool,
     /// There is a session that WhatsApp knows, rather than one that waits for its code to be scanned.
@@ -499,7 +510,11 @@ impl Live {
     async fn on_connected(self: Arc<Self>, client: Arc<Client>) {
         self.remember_me(client.pn(), client.lid(), &client.push_name());
         self.online.store(true, Ordering::Relaxed);
-        self.state.lock().fatal = false;
+        {
+            let mut state = self.state.lock();
+            state.fatal = false;
+            state.online.clear();
+        }
         self.emit(Out::Connection(Connection::Online));
         self.show_presence(&client).await;
 
@@ -532,6 +547,8 @@ impl Live {
         } else {
             client.presence().set_unavailable().await
         };
+        // WhatsApp tells those who are away less about others, so what it said before says nothing now.
+        self.state.lock().asked.clear();
         if let Err(error) = result {
             log::debug!("presence was not sent: {error}");
         }
@@ -665,7 +682,10 @@ impl Live {
 
     async fn housekeeping(self: &Arc<Self>, each_minute: bool) {
         if !self.me.read().jid.is_empty() {
-            for due in self.keep(self.store.scheduled()).unwrap_or_default().into_iter().filter(|s| s.at <= now()) {
+            let plans = self.keep(self.store.scheduled()).unwrap_or_default();
+            self.look_out(&plans);
+            let there = self.who_is_there();
+            for due in plans.into_iter().filter(|s| s.at <= now() || (s.online && there.contains(&s.chat))) {
                 if self.keep(self.store.take_scheduled(due.id)) == Some(true) {
                     let preview = self.policy.read().link_previews;
                     // Not through the queue, where closing the app could come before it.
@@ -680,6 +700,58 @@ impl Live {
             self.emit(Out::Chats);
             self.discard(Ok(files));
         }
+        if each_minute {
+            self.tidy();
+        }
+    }
+
+    /// Asks WhatsApp about everybody a message waits for: once on every connection, when Tern comes to the front or
+    /// leaves it, and otherwise only now and then.
+    fn look_out(self: &Arc<Self>, plans: &[Scheduled]) {
+        let Ok(client) = self.client() else { return };
+        let mut people: Vec<String> = plans.iter().filter(|p| p.online).map(|p| p.chat.clone()).collect();
+        people.dedup();
+        {
+            let asked = &mut self.state.lock().asked;
+            people.retain(|who| asked.get(who).is_none_or(|at| at.elapsed() >= ASK_AGAIN));
+            asked.extend(people.iter().map(|who| (who.clone(), Instant::now())));
+        }
+        if people.is_empty() {
+            return;
+        }
+        tokio::spawn(async move {
+            for who in people {
+                let Ok(jid) = parse_jid(&who) else { continue };
+                if let Err(error) = client.presence().subscribe(&jid).await {
+                    log::debug!("presence was not requested: {error}");
+                }
+                tokio::time::sleep(Duration::from_millis(400)).await;
+            }
+        });
+    }
+
+    /// Everybody who is online, or did something since the last call that only somebody who is there does.
+    fn who_is_there(&self) -> HashSet<String> {
+        let mut state = self.state.lock();
+        let mut there = std::mem::take(&mut state.active);
+        there.extend(state.online.iter().cloned());
+        there
+    }
+
+    /// Removes downloaded files that have grown old, once a day and beside everything else.
+    fn tidy(self: &Arc<Self>) {
+        let Some(days) = self.policy.read().remove_files else { return };
+        if !tidy::is_due(tidy::last(&self.store).as_ref(), days, now()) || std::mem::replace(&mut self.state.lock().tidying, true) {
+            return;
+        }
+        let app = self.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Some((_, chats)) = app.keep(tidy::run(&app.store, &app.paths.media(), days, tidy::LATELY, now())) {
+                chats.into_iter().for_each(|chat| app.emit(Out::Messages(chat)));
+                app.emit(Out::Chats);
+            }
+            app.state.lock().tidying = false;
+        });
     }
 
     /// Deletes files that no message uses any more. Only Tern's own copies: a very large file is

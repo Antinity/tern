@@ -410,6 +410,8 @@ pub struct Scheduled {
     /// The message it answers.
     pub quote: Option<String>,
     pub at: i64,
+    /// It is sent as soon as this person is seen online, and `at` is only the latest moment.
+    pub online: bool,
 }
 
 /// What stands in a composer, to put it back there or into the schedule dialog.
@@ -431,6 +433,8 @@ pub struct Reminder {
     pub message: String,
     pub text: String,
     pub at: i64,
+    /// Not needed any more once somebody answers.
+    pub unless: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

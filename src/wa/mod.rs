@@ -4,6 +4,7 @@ pub mod card;
 pub mod convert;
 pub mod demo;
 pub mod live;
+pub mod tidy;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -26,6 +27,8 @@ pub struct Policy {
     pub auto_video: bool,
     pub auto_documents: bool,
     pub auto_limit: u64,
+    /// Downloaded files older than this many days are removed.
+    pub remove_files: Option<i64>,
     pub calls: crate::call::Preferences,
 }
 
@@ -42,6 +45,7 @@ impl Policy {
             auto_video: s.auto_video,
             auto_documents: s.auto_documents,
             auto_limit: s.auto_limit_mb as u64 * 1_000_000,
+            remove_files: s.remove_files.days(),
             calls: crate::call::Preferences {
                 microphone: s.microphone.clone(),
                 speaker: s.speaker.clone(),

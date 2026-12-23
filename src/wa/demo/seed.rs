@@ -552,7 +552,7 @@ pub fn seed(store: &Store, script: &Script, dir: &Path) -> Result<()> {
         store.schedule(&mam, "Happy anniversary, you two! ❤️ See you on the 25th", &[], None, at_local(1, "09:00").unwrap_or(now + 86_400))?;
     }
     if let Some((_, m)) = messages.iter().find(|(i, _)| i.is("id=flight")) {
-        store.remind(&m.chat, &m.id, "Check in for Lisbon", at_local(1, "10:00").unwrap_or(now + 90_000))?;
+        store.remind(&m.chat, &m.id, "Check in for Lisbon", at_local(1, "10:00").unwrap_or(now + 90_000), false)?;
     }
     Ok(())
 }

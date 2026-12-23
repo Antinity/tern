@@ -91,8 +91,24 @@ CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE OF text ON messages BEGIN
 
 /// Columns that came later: (table, column, definition). The statements above leave a table that is
 /// already there as it is.
-const ADDED: [(&str, &str, &str); 3] =
-    [("chats", "draft_quote", "TEXT"), ("scheduled", "mentions", "TEXT NOT NULL DEFAULT '[]'"), ("scheduled", "quote", "TEXT")];
+const ADDED: [(&str, &str, &str); 8] = [
+    ("chats", "draft_quote", "TEXT"),
+    ("scheduled", "mentions", "TEXT NOT NULL DEFAULT '[]'"),
+    ("scheduled", "quote", "TEXT"),
+    ("scheduled", "online", "INTEGER NOT NULL DEFAULT 0"),
+    ("reminders", "unless", "INTEGER NOT NULL DEFAULT 0"),
+    // When somebody answered, which is why nobody was reminded.
+    ("reminders", "answered", "INTEGER NOT NULL DEFAULT 0"),
+    // In a group: the last message that named or quoted me, until I write there.
+    ("chats", "asked", "TEXT"),
+    // Nothing up to this moment needs an answer of mine.
+    ("chats", "settled", "INTEGER NOT NULL DEFAULT 0"),
+];
+
+/// Where a message has its file, written as in the index `messages_file`.
+const FILE: &str = "json_extract(detail, '$.media.path')";
+/// How long it can be seen that a reminder was not needed.
+const SPARED: i64 = 7 * 86_400;
 
 /// A name for `jid`: address book, then what the person calls themselves.
 const NAME_OF: &str = "COALESCE(NULLIF(c.saved_name,''), NULLIF(c.push_name,''))";
@@ -381,6 +397,41 @@ impl Store {
         })
     }
 
+    /// Chats where it is my turn: the last word is somebody else's, I have read it and it came after `since`. In a
+    /// group people talk to each other, and only what names or quotes me asks for an answer. A reaction or a vote of
+    /// mine is one, and nobody waits behind the buttons of a business.
+    pub fn waiting(&self, me: &str, since: i64) -> Result<Vec<String>> {
+        let db = self.db.lock();
+        let mut q = db.prepare_cached(
+            "SELECT k.jid, m.kind, m.text, m.detail FROM chats k JOIN messages m ON m.rowid = CASE WHEN k.jid LIKE '%@g.us' \
+               THEN (SELECT rowid FROM messages WHERE chat = k.jid AND id = k.asked) \
+               ELSE (SELECT rowid FROM messages WHERE chat = k.jid AND kind <> 'notice' AND deleted = 0 ORDER BY ts DESC, rowid DESC LIMIT 1) END \
+             WHERE k.last_ts > ?2 AND k.unread = 0 AND k.marked_unread = 0 AND k.archived = 0 AND k.locked = 0 AND k.hidden = 0 AND k.jid <> ?1 \
+             AND m.from_me = 0 AND m.deleted = 0 AND m.ts > ?2 AND m.ts > k.settled \
+             AND NOT EXISTS (SELECT 1 FROM contacts c WHERE c.jid = k.jid AND c.blocked = 1) \
+             AND NOT EXISTS (SELECT 1 FROM reactions r WHERE r.chat = m.chat AND r.id = m.id AND r.sender = ?1) \
+             AND NOT EXISTS (SELECT 1 FROM votes v WHERE v.chat = m.chat AND v.id = m.id AND v.voter = ?1)",
+        )?;
+        let mut rows = q.query(params![me, since])?;
+        let mut out = vec![];
+        while let Some(r) = rows.next()? {
+            let (jid, text): (String, String) = (r.get(0)?, r.get(2)?);
+            let detail: Detail = serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default();
+            // A call that was taken is over; one that was missed is a question.
+            let over = Kind::parse(&r.get::<_, String>(1)?) == Kind::Call && !text.starts_with("Missed");
+            let business = detail.card.is_some_and(|c| !c.buttons.is_empty());
+            if matches!(ChatKind::of(&jid), ChatKind::Direct | ChatKind::Group) && !over && !business {
+                out.push(jid);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Takes a chat out of [`Self::waiting`] until something new comes, or puts it back.
+    pub fn settle(&self, chat: &str, on: bool) -> Result<()> {
+        self.exec("UPDATE chats SET settled = CASE WHEN ?2 THEN last_ts ELSE 0 END WHERE jid = ?1", params![chat, on])
+    }
+
     /// Clears the counters and returns the unread incoming messages, oldest first.
     pub fn mark_read(&self, chat: &str) -> Result<Vec<(String, String)>> {
         self.write(|tx| {
@@ -559,6 +610,29 @@ impl Store {
         Ok(all)
     }
 
+    /// Which of these stretches of time have a message in this chat. The end does not belong to them.
+    pub fn filled(&self, chat: &str, spans: &[(i64, i64)]) -> Result<Vec<bool>> {
+        let db = self.db.lock();
+        let mut q = db.prepare_cached("SELECT EXISTS(SELECT 1 FROM messages WHERE chat = ?1 AND ts >= ?2 AND ts < ?3)")?;
+        Ok(spans.iter().map(|(from, to)| q.query_row(params![chat, from, to], |r| r.get(0))).collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The first message from `ts` on: its id and time.
+    pub fn first_from(&self, chat: &str, ts: i64) -> Result<Option<(String, i64)>> {
+        let db = self.db.lock();
+        let mut q = db.prepare_cached("SELECT id, ts FROM messages WHERE chat = ?1 AND ts >= ?2 ORDER BY ts, rowid LIMIT 1")?;
+        Ok(q.query_row(params![chat, ts], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
+    }
+
+    /// When the first and the last message of a chat were written.
+    pub fn reach(&self, chat: &str) -> Result<Option<(i64, i64)>> {
+        let one = |order: &str| {
+            let sql = format!("SELECT ts FROM messages WHERE chat = ?1 ORDER BY ts {order} LIMIT 1");
+            self.db.lock().prepare_cached(&sql)?.query_row([chat], |r| r.get(0)).optional()
+        };
+        Ok(one("ASC")?.zip(one("DESC")?))
+    }
+
     /// The message after this one.
     pub fn next_message(&self, chat: &str, id: &str) -> Result<Option<Message>> {
         let after = "WHERE m.chat = ?1 AND (m.ts, m.rowid) > (SELECT ts, rowid FROM messages WHERE chat = ?1 AND id = ?2) \
@@ -683,6 +757,9 @@ impl Store {
                     "UPDATE chats SET unread = unread + ?2, mentions = mentions + ?3 WHERE jid = ?1",
                     params![m.chat, count_unread, mentions_me],
                 )?;
+            }
+            if fresh && m.kind != Kind::Notice {
+                tx.take_turns(m, mentions_me)?;
             }
             Ok(fresh)
         })
@@ -861,7 +938,15 @@ impl Store {
     }
 
     pub fn react(&self, chat: &str, id: &str, sender: &str, emoji: &str, ts: i64) -> Result<()> {
-        self.write(|tx| tx.react(chat, id, sender, emoji, ts))
+        self.write(|tx| {
+            tx.react(chat, id, sender, emoji, ts)?;
+            // A thumb up is an answer as well.
+            tx.exec(
+                "UPDATE reminders SET answered = ?4 WHERE chat = ?1 AND message = ?2 AND unless = 1 AND answered = 0 \
+                 AND ?5 <> '' AND ?3 <> COALESCE((SELECT value FROM kv WHERE key = 'me'), '')",
+                params![chat, id, sender, now(), emoji],
+            )
+        })
     }
 
     pub fn vote(&self, chat: &str, id: &str, voter: &str, options: &[String], ts: i64) -> Result<()> {
@@ -887,6 +972,7 @@ impl Store {
             chats.dedup();
             // An edit whose message never came.
             tx.exec("DELETE FROM late WHERE ts < ?1", [now - 30 * 86_400])?;
+            tx.exec("DELETE FROM reminders WHERE answered > 0 AND answered < ?1", [now - SPARED])?;
             Ok((chats, files))
         })
     }
@@ -1072,15 +1158,24 @@ impl Store {
 
     /// Plans a message. `text`, `mentions` and `quote` are what [`crate::wa::Command::Send`] takes.
     pub fn schedule(&self, chat: &str, text: &str, mentions: &[String], quote: Option<&str>, at: i64) -> Result<()> {
+        self.plan(chat, text, mentions, quote, at, false)
+    }
+
+    /// Plans a message for the moment its person is seen online, or for `at` if that comes first.
+    pub fn schedule_online(&self, chat: &str, text: &str, mentions: &[String], quote: Option<&str>, at: i64) -> Result<()> {
+        self.plan(chat, text, mentions, quote, at, true)
+    }
+
+    fn plan(&self, chat: &str, text: &str, mentions: &[String], quote: Option<&str>, at: i64, online: bool) -> Result<()> {
         self.exec(
-            "INSERT INTO scheduled(chat, text, mentions, quote, at) VALUES (?1,?2,?3,?4,?5)",
-            params![chat, text, serde_json::to_string(mentions)?, quote, at],
+            "INSERT INTO scheduled(chat, text, mentions, quote, at, online) VALUES (?1,?2,?3,?4,?5,?6)",
+            params![chat, text, serde_json::to_string(mentions)?, quote, at, online],
         )
     }
 
     pub fn scheduled(&self) -> Result<Vec<Scheduled>> {
         let db = self.db.lock();
-        let mut q = db.prepare_cached("SELECT id, chat, text, mentions, quote, at FROM scheduled ORDER BY at")?;
+        let mut q = db.prepare_cached("SELECT id, chat, text, mentions, quote, at, online FROM scheduled ORDER BY at")?;
         Ok(q.query_map([], |r| {
             Ok(Scheduled {
                 id: r.get(0)?,
@@ -1089,6 +1184,7 @@ impl Store {
                 mentions: serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default(),
                 quote: r.get(4)?,
                 at: r.get(5)?,
+                online: r.get(6)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?)
@@ -1099,15 +1195,25 @@ impl Store {
         Ok(self.db.lock().execute("DELETE FROM scheduled WHERE id = ?1", [id])? > 0)
     }
 
-    pub fn remind(&self, chat: &str, message: &str, text: &str, at: i64) -> Result<()> {
-        self.exec("INSERT INTO reminders(chat, message, text, at) VALUES (?1,?2,?3,?4)", params![chat, message, text, at])
+    /// `unless` lets go of it when somebody answers before its time.
+    pub fn remind(&self, chat: &str, message: &str, text: &str, at: i64, unless: bool) -> Result<()> {
+        self.exec("INSERT INTO reminders(chat, message, text, at, unless) VALUES (?1,?2,?3,?4,?5)", params![chat, message, text, at, unless])
     }
 
     pub fn reminders(&self) -> Result<Vec<Reminder>> {
+        self.reminders_where("at FROM reminders WHERE answered = 0 ORDER BY at")
+    }
+
+    /// Reminders nobody needed because an answer came, newest first; `at` is when it did.
+    pub fn spared(&self) -> Result<Vec<Reminder>> {
+        self.reminders_where("answered FROM reminders WHERE answered > 0 ORDER BY answered DESC")
+    }
+
+    fn reminders_where(&self, which: &str) -> Result<Vec<Reminder>> {
         let db = self.db.lock();
-        let mut q = db.prepare_cached("SELECT id, chat, message, text, at FROM reminders ORDER BY at")?;
+        let mut q = db.prepare_cached(&format!("SELECT id, chat, message, text, unless, {which}"))?;
         Ok(q.query_map([], |r| {
-            Ok(Reminder { id: r.get(0)?, chat: r.get(1)?, message: r.get(2)?, text: r.get(3)?, at: r.get(4)? })
+            Ok(Reminder { id: r.get(0)?, chat: r.get(1)?, message: r.get(2)?, text: r.get(3)?, unless: r.get(4)?, at: r.get(5)? })
         })?
         .collect::<rusqlite::Result<_>>()?)
     }
@@ -1241,7 +1347,6 @@ impl Store {
     /// Hands the downloaded files of a chat, or of all, to `delete` and forgets those it says are
     /// gone. Files that still have to be sent and the ones in the sticker tray are left out.
     pub fn release_media(&self, chat: Option<&str>, delete: impl Fn(&str) -> bool) -> Result<()> {
-        const FILE: &str = "json_extract(detail, '$.media.path')";
         let paths: Vec<String> = {
             let db = self.side();
             let mut q = db.prepare(&format!(
@@ -1252,10 +1357,35 @@ impl Store {
             q.query_map([chat], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
         };
         let gone: Vec<String> = paths.into_iter().filter(|p| delete(p)).collect();
+        self.forget_files(&gone).map(|_| ())
+    }
+
+    /// Files that came from elsewhere and can be fetched again, that nothing written since `before` uses and nobody
+    /// has starred or pinned; each with the size it came with. Those that were sent from here are left out: Tern may
+    /// have the only copy.
+    pub fn old_files(&self, before: i64) -> Result<Vec<(String, u64)>> {
+        let db = self.side();
+        let mut q = db.prepare(&format!(
+            "SELECT {FILE}, MAX(json_extract(detail, '$.media.size')) FROM messages INDEXED BY messages_file WHERE {FILE} IS NOT NULL \
+             GROUP BY {FILE} HAVING MAX(ts) < ?1 AND MAX(starred) = 0 AND MAX(pinned) = 0 AND MIN(raw IS NOT NULL) = 1 \
+             AND MAX(from_me = 1 AND id LIKE '3EB0%') = 0 AND {FILE} NOT IN (SELECT path FROM stickers)"
+        ))?;
+        Ok(q.query_map([before], |r| Ok((r.get(0)?, r.get::<_, Option<i64>>(1)?.unwrap_or(0) as u64)))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// These files are gone: their messages offer them for download again. Returns the chats those are in.
+    pub fn forget_files(&self, gone: &[String]) -> Result<Vec<String>> {
         self.write(|tx| {
             // Another chat may have the same file, forwarded.
-            let forget = format!("UPDATE messages SET detail = json_remove(detail, '$.media.path') WHERE {FILE} IS NOT NULL AND {FILE} = ?1");
-            gone.iter().try_for_each(|path| tx.exec(&forget, [path]))
+            let forget = format!("UPDATE messages SET detail = json_remove(detail, '$.media.path') WHERE {FILE} IS NOT NULL AND {FILE} = ?1 RETURNING chat");
+            let mut q = tx.0.prepare_cached(&forget)?;
+            let mut chats: Vec<String> = vec![];
+            for path in gone {
+                chats.extend(q.query_map([path], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?);
+            }
+            chats.sort();
+            chats.dedup();
+            Ok(chats)
         })
     }
 
@@ -1342,6 +1472,24 @@ impl Tx<'_> {
             self.catch_up(m)?;
         }
         Ok(n > 0)
+    }
+
+    /// Keeps up with whose turn it is. What I write answers whatever I was asked in a group, and what somebody else
+    /// writes makes the reminders superfluous that were only meant for the case that nobody does. In a group it has to
+    /// be about me, or about the message in question.
+    fn take_turns(&self, m: &NewMessage, for_me: bool) -> Result<()> {
+        if m.from_me {
+            return self.exec("UPDATE chats SET asked = NULL WHERE jid = ?1 AND asked IS NOT NULL", [&m.chat]);
+        }
+        let group = ChatKind::of(&m.chat) == ChatKind::Group;
+        if group && for_me {
+            self.exec("UPDATE chats SET asked = ?2 WHERE jid = ?1", [&m.chat, &m.id])?;
+        }
+        let about = m.detail.quote.as_ref().map(|q| q.id.as_str());
+        self.exec(
+            "UPDATE reminders SET answered = ?2 WHERE chat = ?1 AND unless = 1 AND answered = 0 AND (?3 OR message = ?4)",
+            params![m.chat, now(), !group || for_me, about],
+        )
     }
 
     /// Applies what arrived before the message it is about. The writer may edit and delete; in a
@@ -1460,12 +1608,12 @@ impl Tx<'_> {
         if had {
             self.exec(
                 "INSERT INTO chats(jid, name, last_ts, unread, marked_unread, mentions, pinned, archived, muted_until, \
-                   locked, favorite, draft, draft_quote, note, ephemeral, appearance, alert) \
+                   locked, favorite, draft, draft_quote, note, ephemeral, appearance, alert, settled) \
                  SELECT ?2, name, last_ts, unread, marked_unread, mentions, pinned, archived, muted_until, \
-                   locked, favorite, draft, draft_quote, note, ephemeral, appearance, alert FROM chats WHERE jid = ?1 \
+                   locked, favorite, draft, draft_quote, note, ephemeral, appearance, alert, settled FROM chats WHERE jid = ?1 \
                  ON CONFLICT(jid) DO UPDATE SET last_ts = MAX(last_ts, excluded.last_ts), unread = unread + excluded.unread, \
                    marked_unread = MAX(marked_unread, excluded.marked_unread), mentions = mentions + excluded.mentions, \
-                   locked = MAX(locked, excluded.locked), favorite = MAX(favorite, excluded.favorite), \
+                   locked = MAX(locked, excluded.locked), favorite = MAX(favorite, excluded.favorite), settled = MAX(settled, excluded.settled), \
                    draft = CASE WHEN draft = '' THEN excluded.draft ELSE draft END, \
                    draft_quote = CASE WHEN draft = '' THEN excluded.draft_quote ELSE draft_quote END, \
                    note = CASE WHEN note = '' THEN excluded.note ELSE note END, \
@@ -1735,6 +1883,11 @@ mod tests {
                 "SELECT 1 FROM messages WHERE json_extract(detail, '$.media.path') IS NOT NULL AND json_extract(detail, '$.media.path') = 'x'",
                 "messages_file",
             ),
+            (
+                "SELECT rowid FROM messages WHERE chat = 'a' AND kind <> 'notice' AND deleted = 0 ORDER BY ts DESC, rowid DESC LIMIT 1",
+                "messages_page",
+            ),
+            ("SELECT EXISTS(SELECT 1 FROM messages WHERE chat = 'a' AND ts >= 1 AND ts < 2)", "messages_page"),
         ] {
             assert!(plan(sql).contains(index), "{sql}: {}", plan(sql));
         }
@@ -1935,7 +2088,11 @@ mod tests {
             time("gallery", &mut || s.gallery(&busy, &[Kind::Image, Kind::Video, Kind::Gif], 1000).unwrap().len());
             time("links", &mut || s.links(&busy, 3000).unwrap().len());
             time("starred", &mut || s.starred().unwrap().len());
+            time("who waits for me", &mut || s.waiting("", 0).unwrap().len());
+            let days: Vec<_> = (0..31).map(|d| (1_720_000_000 + d * 86_400, 1_720_086_400 + d * 86_400)).collect();
+            time("the days of a month", &mut || s.filled(&busy, &days).unwrap().len());
         }
+        time("old files", &mut || s.old_files(i64::MAX).unwrap().len());
         time("statistics of the busiest chat", &mut || s.stats(&busy).unwrap().total as usize);
         time("storage by chat", &mut || s.storage().unwrap().len());
         let learn = |s: &Store, from: u64, many: u64| {
@@ -1968,6 +2125,186 @@ mod tests {
         let id = s.scheduled().unwrap()[0].id;
         assert!(s.take_scheduled(id).unwrap());
         assert!(!s.take_scheduled(id).unwrap());
+    }
+
+    const ME: &str = "1@s.whatsapp.net";
+    /// An archive that knows who I am.
+    fn mine() -> Store {
+        let s = store();
+        s.set("me", ME).unwrap();
+        s
+    }
+
+    #[test]
+    fn whoever_wrote_last_and_was_read_waits_for_me() {
+        let s = mine();
+        let add = |m: NewMessage| assert!(s.insert(&m, !m.from_me, false).unwrap());
+        let waits = || s.waiting(ME, 100).unwrap() == [A];
+        add(msg(A, "1", 200, "are you there?"));
+        assert!(!waits(), "it has not even been read");
+        s.mark_read(A).unwrap();
+        assert!(waits());
+        assert!(s.waiting(ME, 200).unwrap().is_empty(), "too long ago");
+        add(NewMessage { from_me: true, ..msg(A, "2", 210, "yes") });
+        assert!(!waits());
+        // What was taken back says nothing, and neither does a line about the chat.
+        s.revoke(A, "2", true).unwrap();
+        add(NewMessage { kind: Kind::Notice, from_me: true, ..msg(A, "3", 220, "You changed something") });
+        assert!(waits());
+        for (on, off) in [(Flag::Archived, true), (Flag::Locked, true), (Flag::MarkedUnread, true)] {
+            s.set_flag(A, on, off).unwrap();
+            assert!(!waits(), "{on:?}");
+            s.set_flag(A, on, !off).unwrap();
+        }
+        s.set_blocked(&[A.into()]).unwrap();
+        assert!(!waits());
+        s.set_blocked(&[]).unwrap();
+        // A heart below it is an answer, until it is taken away.
+        s.react(A, "1", ME, "❤️", 230).unwrap();
+        assert!(!waits());
+        s.react(A, "1", ME, "", 231).unwrap();
+        s.react(A, "1", A, "❤️", 232).unwrap();
+        assert!(waits(), "their own is none");
+    }
+
+    #[test]
+    fn a_chat_is_settled_until_something_new_comes() {
+        let s = mine();
+        s.insert(&msg(A, "1", 200, "thanks!"), false, false).unwrap();
+        assert_eq!(s.waiting(ME, 0).unwrap(), [A]);
+        s.settle(A, true).unwrap();
+        assert!(s.waiting(ME, 0).unwrap().is_empty());
+        s.settle(A, false).unwrap();
+        assert_eq!(s.waiting(ME, 0).unwrap(), [A]);
+        s.settle(A, true).unwrap();
+        s.insert(&msg(A, "2", 260, "one more thing"), false, false).unwrap();
+        assert_eq!(s.waiting(ME, 0).unwrap(), [A]);
+    }
+
+    #[test]
+    fn calls_and_businesses_wait_only_when_there_is_something_to_say() {
+        let s = mine();
+        let waits = |m: NewMessage| {
+            s.insert(&m, false, false).unwrap();
+            !s.waiting(ME, 0).unwrap().is_empty()
+        };
+        assert!(!waits(NewMessage { kind: Kind::Call, ..msg(A, "1", 200, "Voice call · 34 min") }));
+        assert!(waits(NewMessage { kind: Kind::Call, ..msg(A, "2", 201, "Missed voice call") }));
+        let card = |buttons| Detail { card: Some(Card { buttons, ..Default::default() }), ..Default::default() };
+        let button = CardButton { label: "Track".into(), does: Press::Copy("1".into()) };
+        assert!(!waits(NewMessage { detail: card(vec![button]), ..msg(A, "3", 202, "Your parcel is on its way") }));
+        assert!(waits(NewMessage { detail: card(vec![]), ..msg(A, "4", 203, "Do you still want it?") }));
+        assert!(waits(NewMessage { chat: ME.into(), from_me: true, ..msg(ME, "5", 204, "a note to myself") }), "only the other one");
+        assert_eq!(s.waiting(ME, 0).unwrap(), [A]);
+    }
+
+    #[test]
+    fn a_group_waits_only_when_it_asked_for_me() {
+        let s = mine();
+        let group = "1@g.us";
+        let say = |id: &str, ts, me: bool, for_me| {
+            let sender = if me { ME } else { A };
+            s.insert(&NewMessage { sender: sender.into(), from_me: me, ..msg(group, id, ts, "x") }, false, for_me).unwrap();
+            s.waiting(ME, 0).unwrap() == [group]
+        };
+        assert!(!say("1", 200, false, false));
+        assert!(say("2", 201, false, true));
+        assert!(say("3", 202, false, false), "others going on does not answer it");
+        assert!(!say("4", 203, true, false));
+        assert!(!say("5", 204, false, false));
+        assert!(say("6", 205, false, true));
+        s.react(group, "6", ME, "👍", 206).unwrap();
+        assert!(s.waiting(ME, 0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_reminder_goes_when_somebody_answers() {
+        let s = mine();
+        let group = "1@g.us";
+        let later = now() + 9000;
+        s.remind(A, "q", "Did you send it?", later, true).unwrap();
+        s.remind(A, "x", "Buy bread", later, false).unwrap();
+        s.remind(group, "g", "Who brings the tent?", later, true).unwrap();
+        let open = || s.reminders().unwrap().into_iter().map(|r| r.text).collect::<Vec<_>>();
+        let spared = || s.spared().unwrap().into_iter().map(|r| r.message).collect::<Vec<_>>();
+        assert_eq!(open().len(), 3);
+        s.insert(&NewMessage { from_me: true, ..msg(A, "1", 10, "hello?") }, false, false).unwrap();
+        s.insert(&NewMessage { kind: Kind::Notice, ..msg(A, "2", 11, "changed their number") }, false, false).unwrap();
+        s.react(A, "q", ME, "👍", 12).unwrap();
+        assert_eq!((open().len(), spared()), (3, vec![]), "nothing of that is an answer");
+        s.insert(&msg(A, "3", 13, "yes, just now"), false, false).unwrap();
+        assert_eq!((open(), spared()), (vec!["Buy bread".to_owned(), "Who brings the tent?".into()], vec!["q".to_owned()]));
+
+        // In a group the others may be talking about something else.
+        s.insert(&msg(group, "4", 14, "nice weather"), false, false).unwrap();
+        assert_eq!(open().len(), 2);
+        let quote = Quote { id: "g".into(), ..Default::default() };
+        s.insert(&NewMessage { detail: Detail { quote: Some(quote), ..Default::default() }, ..msg(group, "5", 15, "me") }, false, false).unwrap();
+        assert_eq!((open(), spared().len()), (vec!["Buy bread".to_owned()], 2));
+        s.remind(group, "g", "Who brings the tent?", later, true).unwrap();
+        s.react(group, "g", A, "🙋", 16).unwrap();
+        assert_eq!(open(), ["Buy bread"]);
+
+        // After a week nobody asks any more why there was none.
+        s.purge_expired().unwrap();
+        assert_eq!(spared().len(), 3);
+        s.exec("UPDATE reminders SET answered = answered - ?1 WHERE message = 'g'", [SPARED + 5]).unwrap();
+        s.purge_expired().unwrap();
+        assert_eq!((open().len(), spared()), (1, vec!["q".to_owned()]));
+    }
+
+    #[test]
+    fn days_with_messages_are_known_and_lead_to_their_first_one() {
+        let s = store();
+        assert_eq!((s.reach(A).unwrap(), s.first_from(A, 0).unwrap()), (None, None));
+        for (id, ts) in [("a", 100), ("b", 150), ("c", 150), ("d", 420)] {
+            s.insert(&msg(A, id, ts, "x"), false, false).unwrap();
+        }
+        s.insert(&msg("2@s.whatsapp.net", "e", 250, "somewhere else"), false, false).unwrap();
+        assert_eq!(s.filled(A, &[(0, 100), (100, 200), (200, 300), (400, 500)]).unwrap(), [false, true, false, true]);
+        assert_eq!(s.reach(A).unwrap(), Some((100, 420)));
+        let first = |ts| s.first_from(A, ts).unwrap().map(|f| f.0);
+        assert_eq!([first(0), first(101), first(200), first(421)], [Some("a".into()), Some("b".into()), Some("d".into()), None]);
+    }
+
+    #[test]
+    fn only_old_files_that_can_be_had_again_are_offered() {
+        let s = store();
+        let add = |id: &str, ts, change: &dyn Fn(&mut NewMessage)| {
+            let media = Media { path: Some(format!("C:/m/{id}.jpg")), size: 70, ..Default::default() };
+            let mut m = NewMessage { detail: Detail { media: Some(media), ..Default::default() }, raw: Some(vec![1]), ..msg(A, id, ts, id) };
+            change(&mut m);
+            s.insert(&m, false, false).unwrap();
+        };
+        let same_as = |name: &'static str| move |m: &mut NewMessage| m.detail.media.as_mut().unwrap().path = Some(format!("C:/m/{name}.jpg"));
+        add("old", 100, &|_| {});
+        add("new", 900, &|_| {});
+        add("lost", 100, &|m| m.raw = None);
+        add("star", 100, &|m| m.starred = true);
+        add("pin", 100, &|_| {});
+        s.set_message_pinned(A, "pin", true).unwrap();
+        add("tray", 100, &|_| {});
+        s.use_sticker("C:/m/tray.jpg").unwrap();
+        // Forwarded lately, or starred somewhere else: one that is needed keeps the file for all.
+        add("shared", 100, &|_| {});
+        add("again", 900, &same_as("shared"));
+        // Sent from here, and from the phone.
+        add("3EB0C0", 100, &|m| m.from_me = true);
+        add("3AFF01", 100, &|m| m.from_me = true);
+        let mut found = s.old_files(500).unwrap();
+        found.sort();
+        assert_eq!(found, [("C:/m/3AFF01.jpg".to_owned(), 70), ("C:/m/old.jpg".into(), 70)]);
+        assert_eq!(s.forget_files(&["C:/m/old.jpg".into()]).unwrap(), [A]);
+        assert_eq!(s.message(A, "old").unwrap().unwrap().detail.media, Some(Media { size: 70, ..Default::default() }), "all but the place of it stays");
+        assert_eq!(s.old_files(500).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_plan_can_wait_for_somebody() {
+        let s = store();
+        s.schedule_online(A, "call me", &[], None, 90).unwrap();
+        s.schedule(A, "at ten", &[], None, 10).unwrap();
+        assert_eq!(s.scheduled().unwrap().into_iter().map(|p| (p.at, p.online)).collect::<Vec<_>>(), [(10, false), (90, true)]);
     }
 
     #[test]

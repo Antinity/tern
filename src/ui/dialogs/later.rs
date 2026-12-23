@@ -1,6 +1,7 @@
 //! Choosing a moment: scheduled messages and reminders.
 
-use std::time::Duration;
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use chrono::{Datelike, Days, Local, TimeZone, Timelike, Weekday};
 use gpui::{
@@ -18,7 +19,7 @@ use crate::store::name_mentions;
 use crate::ui::chat::composer::text::{outgoing, relink};
 use crate::theme::ActiveLook;
 use crate::ui::kit::*;
-use crate::ui::sidebar::row::clean;
+use crate::ui::sidebar::row::{clean, first_name};
 use crate::ui::{fmt, nav};
 
 // ---- a moment -----------------------------------------------------------------------------------
@@ -86,9 +87,11 @@ fn quick(now: i64) -> Vec<(&'static str, i64)> {
 // ---- the dialog ---------------------------------------------------------------------------------
 
 enum What {
-    /// `text` may still be changed; people and the answered message stay those of `written`.
-    Send { written: Written, text: Entity<TextareaState> },
-    Remind { chat: String, id: String, text: String },
+    /// `text` may still be changed; people and the answered message stay those of `written`. `online`: whether to
+    /// wait for this person to be there, and nothing where that means nothing.
+    Send { written: Written, text: Entity<TextareaState>, online: Option<bool> },
+    /// `unless`: whether an answer makes it superfluous, and nothing where nobody answers.
+    Remind { chat: String, id: String, text: String, unless: Option<bool> },
 }
 
 pub struct Later {
@@ -127,8 +130,9 @@ pub fn schedule(written: Written, then: impl FnOnce(&mut Window, &mut App) + 'st
             _ => {}
         });
         let now = now();
+        let person = ChatKind::of(&written.chat) == ChatKind::Direct && !cx.hub().read(cx).is_me(&written.chat);
         Later {
-            what: What::Send { written, text },
+            what: What::Send { written, text, online: person.then_some(false) },
             when: first_offer(now),
             opened: now,
             focus: cx.focus_handle(),
@@ -143,10 +147,12 @@ pub fn remind(chat: String, id: String, _: &mut Window, cx: &mut App) -> Entity<
     let message = cx.hub().read(cx).store.message(&chat, &id).ok().flatten();
     // The reminder shows this text later, when nobody can look up the numbers in it any more.
     let said = |m: Message| Some(clean(&name_mentions(&m.text, &m.detail.mentions))).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| m.kind.label().to_owned());
+    let mine = message.as_ref().is_some_and(|m| m.from_me);
     let text = message.map_or_else(String::new, said);
+    let answers = matches!(ChatKind::of(&chat), ChatKind::Direct | ChatKind::Group) && !cx.hub().read(cx).is_me(&chat);
     let now = now();
     cx.new(|cx| Later {
-        what: What::Remind { chat, id, text },
+        what: What::Remind { chat, id, text, unless: answers.then_some(mine) },
         when: first_offer(now),
         opened: now,
         focus: cx.focus_handle(),
@@ -161,6 +167,22 @@ struct Waiting {
     chat: String,
     text: String,
     at: i64,
+    /// Not only for its time, but for somebody to be there or not to answer.
+    until: bool,
+}
+
+/// How many reminders that were not needed are told about.
+const SPARED: usize = 3;
+
+/// Whether what is planned in one chat may be told of in another: what is behind the passcode stays there.
+fn may_tell(of: &str, here: &str, hub: &crate::hub::Hub) -> bool {
+    of == here || hub.chat(of).is_none_or(|c| !c.locked)
+}
+
+/// The first name of somebody in a sentence.
+fn called(chat: &str, cx: &App) -> String {
+    let name = cx.hub().read(cx).name(chat);
+    private(first_name(&name), cx)
 }
 
 impl Later {
@@ -178,13 +200,14 @@ impl Later {
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|s| s.chat == written.chat)
-                .map(|s| Waiting { id: s.id, text: named(&s), chat: s.chat, at: s.at })
+                .map(|s| Waiting { id: s.id, text: named(&s), chat: s.chat, at: s.at, until: s.online })
                 .collect(),
-            What::Remind { .. } => store
+            What::Remind { chat, .. } => store
                 .reminders()
                 .unwrap_or_default()
                 .into_iter()
-                .map(|r| Waiting { id: r.id, chat: r.chat, text: r.text, at: r.at })
+                .filter(|r| may_tell(&r.chat, chat, hub))
+                .map(|r| Waiting { id: r.id, chat: r.chat, text: r.text, at: r.at, until: r.unless })
                 .collect(),
         }
     }
@@ -199,7 +222,11 @@ impl Later {
                 // It may have been sent a moment ago, and then there is nothing to put back.
                 let gone = store.take_scheduled(id).map(|there| {
                     let store = store.clone();
-                    row.filter(|_| there).map(|s| Box::new(move || store.schedule(&s.chat, &s.text, &s.mentions, s.quote.as_deref(), s.at)) as Back)
+                    let again = move |s: &Scheduled| {
+                        let quote = s.quote.as_deref();
+                        if s.online { store.schedule_online(&s.chat, &s.text, &s.mentions, quote, s.at) } else { store.schedule(&s.chat, &s.text, &s.mentions, quote, s.at) }
+                    };
+                    row.filter(|_| there).map(|s| Box::new(move || again(&s)) as Back)
                 });
                 (gone, "Scheduled message deleted")
             }
@@ -207,7 +234,7 @@ impl Later {
                 let row = store.reminders().unwrap_or_default().into_iter().find(|r| r.id == id);
                 let gone = store.remove_reminder(id).map(|()| {
                     let store = store.clone();
-                    row.map(|r| Box::new(move || store.remind(&r.chat, &r.message, &r.text, r.at)) as Back)
+                    row.map(|r| Box::new(move || store.remind(&r.chat, &r.message, &r.text, r.at, r.unless)) as Back)
                 });
                 (gone, "Reminder deleted")
             }
@@ -240,19 +267,28 @@ impl Later {
             return;
         }
         let at = self.when.at(now);
+        let when = fmt::ahead(at, now, cx.settings().clock_24h);
         let store = cx.hub().read(cx).store.clone();
         let (done, said) = match &self.what {
-            What::Send { written, text } => {
+            What::Send { written, text, online } => {
                 let text = text.read(cx).value();
                 let (text, mentions) = outgoing(&text, &relink(&text, &written.people));
-                (store.schedule(&written.chat, &text, &mentions, written.quote.as_deref(), at), "Will be sent")
+                let quote = written.quote.as_deref();
+                if *online == Some(true) {
+                    let said = format!("Will be sent when {} is online, at the latest {when}", called(&written.chat, cx));
+                    (store.schedule_online(&written.chat, &text, &mentions, quote, at), said)
+                } else {
+                    (store.schedule(&written.chat, &text, &mentions, quote, at), format!("Will be sent {when}"))
+                }
             }
-            What::Remind { chat, id, text } => (store.remind(chat, id, text, at), "You will be reminded"),
+            What::Remind { chat, id, text, unless } => {
+                let unless = *unless == Some(true);
+                (store.remind(chat, id, text, at, unless), format!("You will be reminded {when}{}", if unless { ", unless somebody answers" } else { "" }))
+            }
         };
         match done {
             Ok(()) => {
-                let when = fmt::ahead(at, now, cx.settings().clock_24h);
-                nav::toast(nav::Toast::new(format!("{said} {when}")).icon("clock"), window, cx);
+                nav::toast(nav::Toast::new(said).icon("clock"), window, cx);
                 if let Some(then) = self.then.take() {
                     window.defer(cx, then);
                 }
@@ -262,6 +298,31 @@ impl Later {
                 self.error = Some(format!("This could not be saved: {e}"));
                 cx.notify()
             }
+        }
+    }
+
+    /// Chooses between a time and the moment the person is there, which is worth waiting for until tomorrow.
+    fn await_them(&mut self, on: bool, cx: &mut Context<Self>) {
+        if let What::Send { online: Some(online), .. } = &mut self.what
+            && *online != on
+        {
+            *online = on;
+            let now = now();
+            self.when = if on { Moment::of(now + 86_400, now) } else { first_offer(now) };
+            cx.notify();
+        }
+    }
+
+    /// How well waiting for this person can work.
+    fn about_them(chat: &str, cx: &App) -> String {
+        let name = called(chat, cx);
+        match cx.hub().read(cx).presence.get(chat) {
+            Some(Presence::Online) => format!("{name} is online now, so it leaves at once."),
+            Some(Presence::Hidden) => format!("{name} does not show being online. Tern only notices when {name} writes or reads something, and otherwise sends it at this time."),
+            _ if !cx.settings().appear_online => {
+                format!("While you do not appear online yourself, WhatsApp hardly says who is. It leaves when {name} writes or reads something, at the latest at this time.")
+            }
+            _ => format!("Leaves as soon as {name} is seen online, writes or reads something. Tern only learns that of people who show it, and best while its window is in front."),
         }
     }
 
@@ -330,8 +391,18 @@ impl Render for Later {
         let h24 = cx.settings().clock_24h;
         let at = self.when.at(now);
         let sending = matches!(self.what, What::Send { .. });
+        let view = cx.entity();
+        let online = if let What::Send { online, .. } = &self.what { *online } else { None };
         let top = match &self.what {
-            What::Send { text, .. } => area(text, 92., "Message", cx).into_any_element(),
+            What::Send { text, written, .. } => col()
+                .gap(px(12.))
+                .child(area(text, 92., "Message", cx))
+                .when_some(online, |el, on| {
+                    let view = view.clone();
+                    el.child(segmented("way", ["At a time", "When they are online"], on as usize, move |i, _, cx| view.update(cx, |this, cx| this.await_them(i == 1, cx))))
+                        .when(on, |el| el.child(hint(Self::about_them(&written.chat, cx), cx).mt(px(-4.))))
+                })
+                .into_any_element(),
             What::Remind { text, .. } => row()
                 .gap(px(10.))
                 .p(px(10.))
@@ -367,6 +438,42 @@ impl Render for Later {
         let waiting = self.waiting(cx);
         let title = if sending { "Schedule" } else { "Remind me" };
         let ready = self.ready(now, cx);
+        let unless = match &self.what {
+            What::Remind { chat, unless: Some(on), .. } => Some((*on, ChatKind::of(chat) == ChatKind::Group, called(chat, cx))),
+            _ => None,
+        };
+        let unless = unless.map(|(on, group, name)| {
+            let (label, about) = if group {
+                ("Not if somebody answers", "An answer to this message, or one that names you, takes the reminder away".to_owned())
+            } else {
+                ("Not if there is an answer", format!("Goes away by itself when {name} writes back or reacts"))
+            };
+            let change = move |on: bool, _: &mut Window, cx: &mut App| {
+                view.update(cx, |this, cx| {
+                    if let What::Remind { unless, .. } = &mut this.what {
+                        *unless = Some(on);
+                        cx.notify()
+                    }
+                })
+            };
+            row().mt(px(4.)).gap(px(12.)).child(grow().child(div().text_size(px(13.)).line_height(px(18.)).child(label)).child(hint(about, cx))).child(switch("unless", label, on, change))
+        });
+        let mut spared = vec![];
+        if let What::Remind { chat, .. } = &self.what {
+            let hub = cx.hub();
+            let hub = hub.read(cx);
+            spared = hub.store.spared().unwrap_or_default();
+            spared.retain(|r| may_tell(&r.chat, chat, hub));
+        }
+        let spared = (!spared.is_empty()).then(|| {
+            col().gap(px(4.)).mt(px(6.)).child(heading("Not needed any more", cx).line_height(px(16.))).children(spared.into_iter().take(SPARED).enumerate().map(|(i, r)| {
+                let when = fmt::moment(r.at, now, h24).replacen("Today", "today", 1).replacen("Yesterday", "yesterday", 1);
+                let who = if ChatKind::of(&r.chat) == ChatKind::Group { format!("Answered in {}", called(&r.chat, cx)) } else { format!("{} answered", called(&r.chat, cx)) };
+                let text = private(&r.text.replace('\n', " "), cx);
+                let line = hint(format!("{who} {when}: {text}"), cx).overflow_hidden().whitespace_nowrap().text_ellipsis();
+                row().id(("spared", i)).tooltip(tip(text, None)).gap(px(6.)).child(icon("check", 13., t.text3)).child(grow().child(line))
+            }))
+        });
         let listed = (!waiting.is_empty()).then(|| {
             let hub = cx.hub();
             col()
@@ -377,7 +484,11 @@ impl Render for Later {
                     let id = w.id;
                     let name = hub.read(cx).name(&w.chat);
                     let when = fmt::ahead(w.at, now, h24);
-                    let about = if sending { when } else { format!("{}, {when}", private(&name, cx)) };
+                    let about = match (sending, w.until) {
+                        (true, false) => when,
+                        (true, true) => format!("When {} is online, at the latest {when}", private(first_name(&name), cx)),
+                        (false, until) => format!("{}, {when}{}", private(&name, cx), if until { ", unless somebody answers" } else { "" }),
+                    };
                     let text = private(&w.text, cx);
                     row()
                         .id(("waiting", id as u64))
@@ -410,10 +521,12 @@ impl Render for Later {
                 dialog(title, 460., cx)
                     .child(top)
                     .child(row().flex_wrap().gap(px(6.)).children(quick))
-                    .child(labelled("Day and time", days, cx).mt(px(4.)))
+                    .child(labelled(if online == Some(true) { "At the latest" } else { "Day and time" }, days, cx).mt(px(4.)))
                     .child(clock)
+                    .when_some(unless, |d, u| d.child(u))
                     .when_some(self.error.clone(), |d, e| d.child(problem(e, cx)))
                     .when_some(listed, |d, l| d.child(l))
+                    .when_some(spared, |d, s| d.child(s))
                     .action(cancel(cx))
                     .action(
                         button("go", if sending { "Schedule" } else { "Remind me" })
@@ -429,13 +542,21 @@ impl Render for Later {
 
 const LOOK_EVERY: Duration = Duration::from_secs(15);
 
+/// Whether a reminder that an answer makes superfluous may be shown, which has been due for `waited`. After a night
+/// the answer may be among the messages that are only just coming in; without a connection none will.
+fn is_certain(waited: Duration, online: bool) -> bool {
+    waited >= LOOK_EVERY * if online { 2 } else { 8 }
+}
+
 /// Watches the clock for reminders for as long as the window lives. Ones that came due while Tern was
 /// closed are shown at once.
 pub fn install_reminders(window: &mut Window, cx: &mut App) {
     window
         .spawn(cx, async move |cx| {
+            // Since when each of the reminders that may be superfluous is known to be due.
+            let mut since = HashMap::new();
             loop {
-                if cx.update(fire_due).is_err() {
+                if cx.update(|window, cx| fire_due(&mut since, window, cx)).is_err() {
                     break;
                 }
                 cx.background_executor().timer(LOOK_EVERY).await;
@@ -444,13 +565,20 @@ pub fn install_reminders(window: &mut Window, cx: &mut App) {
         .detach();
 }
 
-fn fire_due(window: &mut Window, cx: &mut App) {
-    let store = cx.hub().read(cx).store.clone();
+fn fire_due(since: &mut HashMap<i64, Instant>, window: &mut Window, cx: &mut App) {
+    let (store, online) = {
+        let hub = cx.hub();
+        let h = hub.read(cx);
+        (h.store.clone(), h.is_online())
+    };
     let now = now();
-    let due = match store.reminders() {
-        Ok(list) => list.into_iter().filter(|r| r.at <= now),
+    let mut due = match store.reminders() {
+        Ok(list) => list,
         Err(error) => return log::error!("reading reminders: {error:#}"),
     };
+    due.retain(|r| r.at <= now);
+    since.retain(|id, _| due.iter().any(|r| r.id == *id));
+    due.retain(|r| !r.unless || is_certain(since.entry(r.id).or_insert_with(Instant::now).elapsed(), online));
     for r in due {
         // Deleted first: a reminder that cannot be deleted would come back every fifteen seconds.
         if let Err(error) = store.remove_reminder(r.id) {
@@ -467,7 +595,7 @@ fn fire_due(window: &mut Window, cx: &mut App) {
         let (title, body) = if crate::notify::hides(&r.chat, cx) {
             ("Reminder".to_owned(), "About a message".to_owned())
         } else {
-            (format!("Reminder: {name}"), short.clone())
+            (format!("{}: {name}", if r.unless { "No answer yet" } else { "Reminder" }), short.clone())
         };
         // Same tag as a message notification, so a click opens the message.
         let tag = format!("{}\n{}", r.chat, r.message);
@@ -515,6 +643,13 @@ mod tests {
         assert_eq!(from(1, 0, 10).moved(-1, 0, now), from(0, 23, 10));
         // Not to yesterday, which could only be a mistake.
         assert_eq!(from(0, 0, 0).moved(0, -1, now), from(0, 0, 0));
+    }
+
+    #[test]
+    fn an_answer_that_is_on_its_way_is_waited_for() {
+        let after = |seconds| Duration::from_secs(seconds);
+        assert!(!is_certain(after(0), true) && !is_certain(after(29), true) && is_certain(after(30), true));
+        assert!(!is_certain(after(60), false) && is_certain(after(120), false));
     }
 
     #[test]

@@ -58,6 +58,7 @@ impl Live {
             Event::Disconnected(_) => {
                 // Linking and the first attempts also end in a disconnect; those say nothing new.
                 let was_online = self.online.swap(false, Ordering::Relaxed);
+                self.state.lock().online.clear();
                 if was_online && !self.state.lock().fatal {
                     offline("Reconnecting…");
                 }
@@ -118,7 +119,12 @@ impl Live {
                     (_, Some(at)) => Presence::LastSeen(at.as_secs()),
                     _ => Presence::Hidden,
                 };
-                self.emit(Out::Presence { jid: self.canonical(&p.from), presence });
+                let jid = self.canonical(&p.from);
+                {
+                    let online = &mut self.state.lock().online;
+                    if presence == Presence::Online { online.insert(jid.clone()) } else { online.remove(&jid) };
+                }
+                self.emit(Out::Presence { jid, presence });
             }
             Event::ChatPresence(p) => {
                 self.learn(&p.source.sender, p.source.sender_alt.as_ref());
@@ -127,7 +133,11 @@ impl Live {
                     ChatActivity::RecordingAudio => Activity::Recording,
                     _ => Activity::Idle,
                 };
-                self.emit(Out::Activity { chat: self.canonical(&p.source.chat), who: self.canonical(&p.source.sender), activity });
+                let who = self.canonical(&p.source.sender);
+                if activity != Activity::Idle {
+                    self.state.lock().active.insert(who.clone());
+                }
+                self.emit(Out::Activity { chat: self.canonical(&p.source.chat), who, activity });
             }
             Event::PictureUpdate(p) => {
                 let (app, jid, removed) = (self.clone(), self.canonical(&p.jid), p.removed);
@@ -265,6 +275,9 @@ impl Live {
         let Some(from) = self.origin(&info.source, info.timestamp.as_secs(), live) else { return };
         if !from.mine && !info.push_name.is_empty() {
             self.keep(self.store.set_push_name(&from.sender, &info.push_name));
+        }
+        if live && !from.mine {
+            self.state.lock().active.insert(from.sender.clone());
         }
         let chat = from.chat.clone();
         let parsed = convert::parse(&inbound.message);
@@ -507,6 +520,9 @@ impl Live {
             _ => return,
         };
         let who = self.canonical(&source.sender);
+        if status >= Delivery::Read && !receipt.offline {
+            self.state.lock().active.insert(who.clone());
+        }
         let ids: Vec<String> = receipt.message_ids.iter().map(|id| id.to_string()).collect();
         let at = receipt.timestamp.as_secs();
         for id in &ids {
