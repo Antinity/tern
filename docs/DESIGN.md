@@ -17,7 +17,8 @@ everything else is quiet. Customisation changes the character of the app, never 
 * **What floats over the conversation** stands on `glass::surface`, which is solid, frosted or liquid as chosen.
   What is drawn below it says where it is (`Ctx::below`), because GPUI cannot blur what it has drawn.
 * **Icons** are Phosphor by name (`kit::icon("star", 18., colour)`, `-fill` when active, `-bold` at
-  12 px and below). No emoji in chrome. Check the name exists in `assets/icons`.
+  12 px and below). No emoji in chrome. Check the name exists in `assets/icons`. `view-once` is made of two of
+  them; without the 1 in it, the dashed circle stands for status and nothing else.
 * **Emoji** follow the chosen set, so nothing draws them by font: anything people wrote goes through
   `kit::words`, `shown`, `marked` or `styled`, a single one through `kit::emoji(text, side)`.
 * **Motion** goes through `motion::enter`, `Look::place`, `Look::transition(ms)`, `Look::spring(ms)` and
@@ -74,6 +75,7 @@ Check with `zoom 1.6` in the off-screen driver.
   A column that scrolls follows the keyboard: `kit::follows` on the column, `kit::in_sight` around what
   has to be seen as a whole (the rows of a `kit::section` already are).
 * Work off the interface thread for anything over a few milliseconds (`cx.background_spawn`).
+* Films that move side by side are a `video::Reel` each, read once and held. An open decoder takes 65 MB.
 
 ## Windows of a call
 

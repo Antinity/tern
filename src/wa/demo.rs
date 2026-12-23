@@ -990,7 +990,7 @@ mod tests {
         let upload = Upload::File { path: photo, caption: "new here".into(), as_document: false, hd: false };
         tx.send(Command::SendMedia { chat: STATUS_CHAT.into(), upload, quote: None }).unwrap();
         wait(&events, |e| *e == Event::Messages(STATUS_CHAT.into())).await;
-        let mine = store.statuses().unwrap().into_iter().filter(|m| m.from_me).next_back().unwrap();
+        let mine = store.statuses().unwrap().into_iter().rfind(|m| m.from_me).unwrap();
         assert_eq!((mine.kind, mine.text.as_str(), mine.detail.media.unwrap().path.is_some()), (Kind::Image, "new here", true));
         assert_eq!(store.page_before(&daniel, None, 1000).unwrap().len(), before);
 

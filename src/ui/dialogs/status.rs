@@ -8,7 +8,7 @@ use gpui::{
     InteractiveElement, IntoElement, ObjectFit, ParentElement, PathPromptOptions, Render, SharedString, Styled, StyledImage, Subscription, Task,
     Window, div, img, prelude::FluentBuilder, px,
 };
-use gpui_component::input::{InputEvent, Textarea, TextareaState};
+use gpui_component::input::{IndentInline, InputEvent, OutdentInline, Textarea, TextareaState};
 
 use super::{cancel, dialog_view, problem};
 use crate::hub::ActiveHub;
@@ -25,7 +25,9 @@ const LONGEST: usize = 700;
 /// How high the preview is where there is room for it, and its shape, which is that of the page of a status.
 const PREVIEW: f32 = 264.;
 const SHAPE: f32 = 0.62;
-/// What the dialog needs above and below it.
+/// How high the field is without a picture.
+const FIELD: f32 = 170.;
+/// What the dialog needs above and below what is in it.
 const AROUND: f32 = 214.;
 
 /// The photo or video that is going to be posted.
@@ -257,7 +259,9 @@ impl Render for Status {
         const SEEN: &str = "Your contacts can see it for 24 hours.";
         let accent = cx.look().t.accent;
         let looking = self.looking.is_some();
-        let high = PREVIEW.min(f32::from(window.viewport_size().height) - AROUND);
+        // In the smallest window there is less room than both would like.
+        let room = f32::from(window.viewport_size().height) - AROUND;
+        let (high, field) = (PREVIEW.min(room), FIELD.min(room - 66.));
         let choose = |label: &'static str, cx: &mut Context<Self>| {
             button("choose", label).icon("image").busy(looking).on_click(cx.listener(|this, _, window, cx| this.choose(window, cx)))
         };
@@ -274,7 +278,7 @@ impl Render for Status {
                     .child(div().flex_1())
                     .child(row().child(choose("Another file", cx))),
             ),
-            None => col().gap(px(12.)).child(self.words_field(170., cx)).child(row().gap(px(12.)).child(grow().child(hint(SEEN, cx))).child(self.counter(cx))).child(
+            None => col().gap(px(12.)).child(self.words_field(field, cx)).child(row().gap(px(12.)).child(grow().child(hint(SEEN, cx))).child(self.counter(cx))).child(
                 row().gap(px(12.)).child(choose("Photo or video", cx)).child(grow().child(hint("You can also drop one here, or paste it.", cx))),
             ),
         };
@@ -282,6 +286,15 @@ impl Render for Status {
         div()
             .id("new-status")
             .rounded(px(16.))
+            // Tab leads on from the text, to the picture and the buttons; it never types anything.
+            .capture_action(cx.listener(|_, _: &IndentInline, window, cx| {
+                cx.stop_propagation();
+                window.focus_next(cx)
+            }))
+            .capture_action(cx.listener(|_, _: &OutdentInline, window, cx| {
+                cx.stop_propagation();
+                window.focus_prev(cx)
+            }))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.offer(paths.paths().to_vec(), false, window, cx)))
             .drag_over::<ExternalPaths>(move |s, _, _, _| s.shadow(vec![gpui::BoxShadow { color: accent, offset: Default::default(), blur_radius: px(0.), spread_radius: px(2.), inset: false }]))
             .child(
