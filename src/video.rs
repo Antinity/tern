@@ -10,7 +10,8 @@ use anyhow::{Context as _, Result, anyhow, ensure};
 use gpui::RenderImage;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
-use windows::core::{GUID, HSTRING};
+use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+use windows::core::{GUID, HSTRING, w};
 
 use crate::audio;
 
@@ -20,12 +21,24 @@ const TICKS: f64 = 10_000_000.;
 const LARGEST: u32 = 1600;
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 
+/// Comes before everything else here: the libraries of Media Foundation are only looked for when they are used,
+/// and calling into one that is not there would end the program.
 pub fn start() -> Result<()> {
     static STARTED: OnceLock<Result<(), String>> = OnceLock::new();
-    // SAFETY: plain initialisation; this thread may already be in an apartment, which is fine too.
+    // SAFETY: plain initialisation; this thread may already be in an apartment, which is fine too. The names are
+    // of libraries of Windows, which are looked for in its own folder.
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        STARTED.get_or_init(|| MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(|e| e.to_string())).clone().map_err(|e| anyhow!(e))
+        STARTED
+            .get_or_init(|| {
+                for library in [w!("mf.dll"), w!("mfplat.dll"), w!("mfreadwrite.dll")] {
+                    LoadLibraryExW(library, None, LOAD_LIBRARY_SEARCH_SYSTEM32)
+                        .map_err(|_| "This edition of Windows cannot play videos. Add its Media Feature Pack in the optional features of Windows.")?;
+                }
+                MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(|e| e.to_string())
+            })
+            .clone()
+            .map_err(|e| anyhow!(e))
     }
 }
 

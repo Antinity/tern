@@ -3,6 +3,14 @@
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets/app/tern.ico");
+    if std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|env| env == "msvc") {
+        carry_the_runtime();
+        // The "N" editions of Windows come without these. Tern starts there too; `video::start` says what is missing.
+        println!("cargo:rustc-link-arg=delayimp.lib");
+        for library in ["mf", "mfplat", "mfreadwrite", "msdmo"] {
+            println!("cargo:rustc-link-arg=/DELAYLOAD:{library}.dll");
+        }
+    }
     #[cfg(windows)]
     {
         // Written from Cargo.toml, so that the version is kept in one place.
@@ -28,5 +36,22 @@ fn main() {
         let file = std::path::Path::new(&of("OUT_DIR")).join("tern.rc");
         std::fs::write(&file, text).expect("writing the details of the exe");
         embed_resource::compile(&file, embed_resource::NONE).manifest_optional().expect("embedding the icon");
+    }
+}
+
+/// Links the runtime library of Visual C++ into the program, because a new computer does not have its DLL. What
+/// it needs in turn, the Universal CRT, is a part of Windows 10 and stays outside.
+fn carry_the_runtime() {
+    // Rust asks for msvcrt.lib by name, which would bring the DLL back. It finds an object with nothing in it first.
+    let out = std::env::var("OUT_DIR").expect("cargo sets it");
+    let mut empty = [0u8; 20];
+    empty[..2].copy_from_slice(&0x8664u16.to_le_bytes());
+    std::fs::write(std::path::Path::new(&out).join("msvcrt.lib"), empty).expect("writing an empty library");
+    println!("cargo:rustc-link-search=native={out}");
+    for library in ["msvcrt", "vcruntime", "libucrt"] {
+        println!("cargo:rustc-link-arg=/NODEFAULTLIB:{library}.lib");
+    }
+    for library in ["libcmt", "libvcruntime", "ucrt"] {
+        println!("cargo:rustc-link-arg=/DEFAULTLIB:{library}.lib");
     }
 }
