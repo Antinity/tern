@@ -133,6 +133,7 @@ pub struct ChatStats {
     pub total: u32,
     pub mine: u32,
     pub first_ts: i64,
+    /// Photos, videos and documents.
     pub media: u32,
     pub voice_seconds: u64,
     pub by_hour: [u32; 24],
@@ -521,6 +522,23 @@ impl Store {
     /// Everything from `ts` on, for jumping back to a date or an old message.
     pub fn page_from(&self, chat: &str, ts: i64) -> Result<Vec<Message>> {
         self.messages("WHERE m.chat = ?1 AND m.ts >= ?2 ORDER BY m.ts, m.rowid LIMIT 5000", &[&chat, &ts])
+    }
+
+    /// Every message from `ts` on, for an export. Read in pages, so that nothing else waits long.
+    pub fn all_from(&self, chat: &str, ts: i64) -> Result<Vec<Message>> {
+        const PAGE: usize = 2000;
+        let mut all = Self::messages_on(&self.side(), "WHERE m.chat = ?1 AND m.ts >= ?2 ORDER BY m.ts, m.rowid LIMIT ?3", &[&chat, &ts, &(PAGE as i64)])?;
+        let mut read = all.len();
+        while read == PAGE
+            && let Some((ts, id)) = all.last().map(|m| (m.ts, m.id.clone()))
+        {
+            let next = "WHERE m.chat = ?1 AND (m.ts > ?2 OR (m.ts = ?2 AND m.rowid > \
+                        (SELECT rowid FROM messages WHERE chat = ?1 AND id = ?3))) ORDER BY m.ts, m.rowid LIMIT ?4";
+            let page = Self::messages_on(&self.side(), next, &[&chat, &ts, &id, &(PAGE as i64)])?;
+            read = page.len();
+            all.extend(page);
+        }
+        Ok(all)
     }
 
     /// The message after this one.
@@ -1097,12 +1115,13 @@ impl Store {
         use chrono::{Datelike, Local, TimeZone, Timelike};
         let db = self.side();
         let mut s = ChatStats::default();
-        let mut senders: HashMap<String, u32> = HashMap::new();
+        // By JID, because two members may have the same name.
+        let mut senders: HashMap<String, (String, u32)> = HashMap::new();
         let mut months: std::collections::BTreeMap<(i32, u32), u32> = Default::default();
         let mut emoji: HashMap<String, u32> = HashMap::new();
         let mut q = db.prepare(&format!(
             "SELECT m.ts, m.from_me, m.kind, m.text, m.detail, m.sender, {NAME_OF} {MESSAGE_FROM} \
-             WHERE m.chat = ?1 AND m.kind <> 'notice' ORDER BY m.ts"
+             WHERE m.chat = ?1 AND m.kind NOT IN ('notice', 'call') ORDER BY m.ts"
         ))?;
         let mut rows = q.query([chat])?;
         while let Some(r) = rows.next()? {
@@ -1115,12 +1134,10 @@ impl Store {
             if s.first_ts == 0 {
                 s.first_ts = ts;
             }
-            if kind.has_media() {
-                s.media += 1;
-                if kind == Kind::Voice {
-                    let d: Detail = serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default();
-                    s.voice_seconds += d.media.map_or(0, |m| m.seconds as u64);
-                }
+            s.media += (kind.is_visual() || kind == Kind::Document) as u32;
+            if kind == Kind::Voice {
+                let d: Detail = serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default();
+                s.voice_seconds += d.media.map_or(0, |m| m.seconds as u64);
             }
             s.words += text.split_whitespace().count() as u64;
             use unicode_segmentation::UnicodeSegmentation;
@@ -1132,13 +1149,15 @@ impl Store {
                 s.by_weekday[t.weekday().num_days_from_monday() as usize] += 1;
                 *months.entry((t.year(), t.month())).or_default() += 1;
             }
-            let name = if mine {
-                "You".to_owned()
-            } else {
-                let sender: String = r.get(5)?;
-                r.get::<_, Option<String>>(6)?.unwrap_or_else(|| phone_label(&sender))
-            };
-            *senders.entry(name).or_default() += 1;
+            let sender: String = if mine { String::new() } else { r.get(5)? };
+            match senders.get_mut(&sender) {
+                Some((_, n)) => *n += 1,
+                None => {
+                    let known = r.get::<_, Option<String>>(6)?.filter(|_| !mine);
+                    let name = known.unwrap_or_else(|| if mine { "You".into() } else { phone_label(&sender) });
+                    senders.insert(sender, (name, 1));
+                }
+            }
         }
         s.by_month = months
             .into_iter()
@@ -1147,7 +1166,7 @@ impl Store {
                 (format!("{} {:02}", names[m as usize - 1], y % 100), n)
             })
             .collect();
-        s.top_senders = top(senders, 6);
+        s.top_senders = top(senders.into_values(), 6);
         s.top_emoji = top(emoji, 8);
         Ok(s)
     }
@@ -1164,18 +1183,24 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Forgets downloaded files and returns their paths for deletion. What still has to be sent
-    /// keeps its file.
-    pub fn release_media(&self, chat: Option<&str>) -> Result<Vec<String>> {
-        const FREE: &str = "json_extract(detail, '$.media.path') IS NOT NULL AND (?1 IS NULL OR chat = ?1) \
-                            AND raw IS NOT NULL AND NOT (from_me = 1 AND status < 2)";
+    /// Hands the downloaded files of a chat, or of all, to `delete` and forgets those it says are
+    /// gone. Files that still have to be sent and the ones in the sticker tray are left out.
+    pub fn release_media(&self, chat: Option<&str>, delete: impl Fn(&str) -> bool) -> Result<()> {
+        const FILE: &str = "json_extract(detail, '$.media.path')";
+        let paths: Vec<String> = {
+            let db = self.side();
+            let mut q = db.prepare(&format!(
+                "SELECT DISTINCT {FILE} FROM messages WHERE {FILE} IS NOT NULL AND (?1 IS NULL OR chat = ?1) AND raw IS NOT NULL \
+                 AND {FILE} NOT IN (SELECT path FROM stickers) \
+                 AND {FILE} NOT IN (SELECT {FILE} FROM messages WHERE status < 2 AND from_me = 1 AND {FILE} IS NOT NULL)"
+            ))?;
+            q.query_map([chat], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+        };
+        let gone: Vec<String> = paths.into_iter().filter(|p| delete(p)).collect();
         self.write(|tx| {
-            let paths = {
-                let mut q = tx.0.prepare(&format!("SELECT json_extract(detail, '$.media.path') FROM messages WHERE {FREE}"))?;
-                q.query_map([chat], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?
-            };
-            tx.exec(&format!("UPDATE messages SET detail = json_remove(detail, '$.media.path') WHERE {FREE}"), [chat])?;
-            Ok(paths)
+            // Another chat may have the same file, forwarded.
+            let forget = format!("UPDATE messages SET detail = json_remove(detail, '$.media.path') WHERE {FILE} IS NOT NULL AND {FILE} = ?1");
+            gone.iter().try_for_each(|path| tx.exec(&forget, [path]))
         })
     }
 
@@ -1481,8 +1506,8 @@ fn fts_query(input: &str) -> String {
         .join(" ")
 }
 
-fn top(map: HashMap<String, u32>, n: usize) -> Vec<(String, u32)> {
-    let mut v: Vec<_> = map.into_iter().collect();
+fn top(counted: impl IntoIterator<Item = (String, u32)>, n: usize) -> Vec<(String, u32)> {
+    let mut v: Vec<_> = counted.into_iter().collect();
     v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     v.truncate(n);
     v
@@ -1687,7 +1712,52 @@ mod tests {
         assert!(s.edits(A, "1").unwrap().is_empty() && s.edits(A, "4").unwrap().is_empty() && s.edits(A, "3").unwrap().len() == 1);
         // A file that still has to go out is not free yet.
         s.insert(&NewMessage { from_me: true, status: Delivery::Pending, ..file("5") }, false, false).unwrap();
-        assert_eq!(s.release_media(None).unwrap(), ["C:/m/3.jpg"]);
+        s.insert(&file("6"), false, false).unwrap();
+        s.insert(&file("7"), false, false).unwrap();
+        s.use_sticker("C:/m/7.jpg").unwrap();
+        let offered = std::cell::RefCell::new(vec![]);
+        // The first one is open in some program and stays.
+        s.release_media(None, |p| {
+            offered.borrow_mut().push(p.to_owned());
+            p != "C:/m/3.jpg"
+        })
+        .unwrap();
+        offered.borrow_mut().sort();
+        assert_eq!(*offered.borrow(), ["C:/m/3.jpg", "C:/m/6.jpg"]);
+        let has = |id: &str| s.message(A, id).unwrap().unwrap().detail.media.unwrap().path.is_some();
+        assert_eq!(["3", "5", "6", "7"].map(has), [true, true, false, true]);
+    }
+
+    #[test]
+    fn exports_read_everything_and_statistics_count_right() {
+        let s = store();
+        s.batch(|tx| {
+            for i in 0..4500 {
+                // Several in a second, also where two pages meet.
+                tx.insert(&msg(A, &format!("m{i}"), 100 + i / 7, "x"))?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let all = s.all_from(A, 100).unwrap();
+        assert_eq!(all.len(), 4500);
+        assert!(all.iter().enumerate().all(|(i, m)| m.id == format!("m{i}")));
+        assert_eq!(s.all_from(A, 700).unwrap().len(), 4500 - 600 * 7);
+
+        let group = "1@g.us";
+        let from = |id: &str, sender: &str, kind| NewMessage { sender: sender.into(), kind, ..msg(group, id, 5, "") };
+        for (id, sender, kind) in [
+            ("1", "111@lid", Kind::Image), ("2", "222@lid", Kind::Document), ("3", "222@lid", Kind::Voice), ("4", "222@lid", Kind::Sticker),
+            ("5", "111@lid", Kind::Call), ("6", "111@lid", Kind::Notice),
+        ] {
+            s.insert(&from(id, sender, kind), false, false).unwrap();
+        }
+        for jid in ["111@lid", "222@lid"] {
+            s.set_push_name(jid, "Alex").unwrap();
+        }
+        let stats = s.stats(group).unwrap();
+        assert_eq!((stats.total, stats.media), (4, 2));
+        assert_eq!(stats.top_senders, [("Alex".to_owned(), 3), ("Alex".to_owned(), 1)]);
     }
 
     #[test]
@@ -1806,7 +1876,7 @@ mod tests {
         }
         time("statistics of the busiest chat", &mut || s.stats(&busy).unwrap().total as usize);
         time("storage by chat", &mut || s.storage().unwrap().len());
-        let mut learn = |s: &Store, from: u64, many: u64| {
+        let learn = |s: &Store, from: u64, many: u64| {
             time(&format!("learn {many} phone numbers"), &mut || {
                 (from..from + many)
                     .filter(|n| s.learn_alias(&format!("{}@lid", 900_000_000 + n), &format!("{}@s.whatsapp.net", 316_000_000 + n)).unwrap())
