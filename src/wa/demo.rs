@@ -335,7 +335,7 @@ impl Demo {
     fn send_due(self: &Arc<Self>) -> Result<()> {
         for due in self.store.scheduled()?.into_iter().filter(|s| s.at <= now()) {
             if self.store.take_scheduled(due.id)? {
-                self.post(self.draft(&due.chat, Kind::Text, &due.text)?)?;
+                self.handle(Command::Send { chat: due.chat, text: due.text, quote: due.quote, mentions: due.mentions, preview: false })?;
             }
         }
         Ok(())
@@ -345,7 +345,7 @@ impl Demo {
         let store = &self.store;
         match command {
             Command::Policy(policy) => crate::call::prefer(policy.calls),
-            Command::Typing { .. } | Command::Played { .. } | Command::Shutdown => {}
+            Command::Front(_) | Command::Typing { .. } | Command::Played { .. } | Command::Shutdown => {}
             Command::PairWithPhone(_) => self.pairing(Some("TERN2468".into())),
             Command::Reconnect if self.mode.pairing => self.pairing(None),
             Command::Reconnect => {
@@ -977,9 +977,11 @@ mod tests {
             tx.send(Command::FindNumber(query.into())).unwrap();
             wait(&events, |e| matches!(e, Event::Number { jid, .. } if jid.is_some() == exists)).await;
         }
-        store.schedule(&daniel, "good morning", now() - 1).unwrap();
+        let answered = last(&daniel).id;
+        store.schedule(&daniel, &format!("good morning @{}", user_of(&daniel)), std::slice::from_ref(&daniel), Some(&answered), now() - 1).unwrap();
         sleep(seconds(1.6)).await;
-        assert_eq!(last(&daniel).text, "good morning");
+        let sent = last(&daniel);
+        assert_eq!((sent.detail.quote.unwrap().id, sent.detail.mentions.len()), (answered, 1));
 
         tx.send(Command::CreateGroup { subject: "Boat".into(), members: vec![daniel.clone()] }).unwrap();
         let Event::OpenChat(group) = wait(&events, |e| matches!(e, Event::OpenChat(_))).await else { unreachable!() };

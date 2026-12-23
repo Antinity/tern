@@ -34,8 +34,9 @@ pub fn query(text: &str, cursor: usize, group: bool) -> Option<Query> {
         return Some(Query { kind: Trigger::Snippet, start: 0, text: rest.to_owned() });
     }
     let opens = |at: usize| before[..at].chars().next_back().is_none_or(|c| c.is_whitespace() || "([{\"'*_~".contains(c));
+    // A shortcode may follow anything but a word or a number: "nice 😊:thumbs", but not "at 10:pm".
     if let Some(at) = before.rfind(':')
-        && opens(at)
+        && before[..at].chars().next_back().is_none_or(|c| !c.is_alphanumeric())
     {
         let word = &before[at + 1..];
         // Two letters, so that ":)" and "see: a" are left alone.

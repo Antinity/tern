@@ -3,7 +3,7 @@
 use whatsapp_rust::ChatActivity;
 use whatsapp_rust::PresenceStatus;
 use whatsapp_rust::types::call::ElsewhereOutcome;
-use whatsapp_rust::types::events::{GroupUpdate, Receipt, TempBanReason, UnavailableType, UndecryptableMessage};
+use whatsapp_rust::types::events::{GroupUpdate, Receipt, ServerAck, TempBanReason, UnavailableType, UndecryptableMessage};
 use whatsapp_rust::types::message::{MessageInfo, MessageSource};
 use whatsapp_rust::types::presence::ReceiptType;
 use whatsapp_rust::types::wire_enums::DecryptFailMode;
@@ -45,6 +45,7 @@ impl Live {
                 self.emit(Out::Error("Your phone's WhatsApp is too old to link a computer. Update it and scan again.".into()));
             }
             Event::PairSuccess(pair) => {
+                self.state.lock().linked = true;
                 self.remember_me(Some(pair.id.clone()), Some(pair.lid.clone()), "");
                 self.emit(Out::Connection(Connection::Connecting));
             }
@@ -84,13 +85,20 @@ impl Live {
             }
             Event::ConnectFailure(failure) => {
                 log::warn!("the server refused the connection: {:?}", failure.reason);
+                if !failure.reason.should_reconnect() {
+                    // The library gives up for good after these.
+                    self.state.lock().fatal = true;
+                    offline("WhatsApp refused the connection. Reconnect to try again.");
+                    return After::Stop;
+                }
                 if self.has_session() && !self.state.lock().fatal {
                     offline("WhatsApp refused the connection. Trying again…");
                 }
             }
 
             // ---- messages -----------------------------------------------------------------
-            Event::Messages(batch) => {
+            // The others were stored before they were acknowledged, by `commit`.
+            Event::Messages(batch) if !batch.hook_committed => {
                 let live = matches!(batch.origin, BatchOrigin::Live);
                 for message in batch.messages.iter() {
                     self.on_message(message, live, &client);
@@ -98,9 +106,10 @@ impl Live {
             }
             Event::UndecryptableMessage(lost) => self.on_undecryptable(lost),
             Event::HistorySync(_) => {
-                let _ = self.history.send(event.clone());
+                let _ = self.history.send((self.epoch.load(Ordering::SeqCst), event.clone()));
             }
             Event::Receipt(receipt) => self.on_receipt(receipt, client),
+            Event::ServerAck(ack) if ack.class.as_deref() == Some("message") => self.on_ack(ack),
 
             // ---- people -------------------------------------------------------------------
             Event::Presence(p) => {
@@ -153,7 +162,12 @@ impl Live {
                     self.notice(&old, &format!("number-{at}"), at, text);
                 }
             }
-            Event::SelfPushNameUpdated(update) => self.renamed(update.new_name.clone()),
+            Event::SelfPushNameUpdated(update) => {
+                self.renamed(update.new_name.clone());
+                // Presence carries the name. After linking it arrives later than the connection.
+                let app = self.clone();
+                tokio::spawn(async move { app.show_presence(&client).await });
+            }
 
             // ---- changes made on other devices --------------------------------------------
             Event::PinUpdate(u) => {
@@ -189,17 +203,17 @@ impl Live {
             }
             Event::DeleteChatUpdate(u) if !u.from_full_sync => {
                 let chat = self.canonical(&u.jid);
-                self.keep(self.store.delete_chat(&chat));
+                self.discard(self.store.delete_chat(&chat));
                 self.changed(&chat);
             }
             Event::ClearChatUpdate(u) if !u.from_full_sync => {
                 let chat = self.canonical(&u.jid);
-                self.keep(self.store.clear_chat(&chat, !u.delete_starred));
+                self.discard(self.store.clear_chat(&chat, !u.delete_starred));
                 self.changed(&chat);
             }
             Event::DeleteMessageForMeUpdate(u) => {
                 let chat = self.canonical(&u.chat_jid);
-                self.keep(self.store.delete_message(&chat, &u.message_id));
+                self.discard(self.store.delete_message(&chat, &u.message_id));
                 self.changed(&chat);
             }
 
@@ -245,7 +259,7 @@ impl Live {
         Some(Origin { chat, sender, mine: source.is_from_me, ts, live })
     }
 
-    fn on_message(self: &Arc<Self>, inbound: &InboundMessage, live: bool, client: &Arc<Client>) {
+    pub(super) fn on_message(self: &Arc<Self>, inbound: &InboundMessage, live: bool, client: &Arc<Client>) {
         let info = &*inbound.info;
         let id = info.id.to_string();
         let Some(from) = self.origin(&info.source, info.timestamp.as_secs(), live) else { return };
@@ -253,23 +267,34 @@ impl Live {
             self.keep(self.store.set_push_name(&from.sender, &info.push_name));
         }
         let chat = from.chat.clone();
-        match convert::parse(&inbound.message) {
+        let parsed = convert::parse(&inbound.message);
+        // What could not be read at first may turn out to be an edit or a reaction.
+        if !matches!(parsed, Parsed::Message(_)) && self.is_waiting(&chat, &id) {
+            self.keep(self.store.drop_waiting(&chat, &id));
+            self.changed(&chat);
+        }
+        match parsed {
             Parsed::Ignore => {}
             Parsed::Message(body) => self.on_body(id, from, body, inbound),
-            Parsed::Edit { id, text } => {
+            Parsed::Edit { id, text } => match self.keep(self.store.message(&chat, &id)).flatten().filter(|m| !waiting(m)) {
                 // Only the author may change a message, whatever the server let through.
-                if self.keep(self.store.message(&chat, &id)).flatten().is_some_and(|m| m.sender == from.sender) {
+                Some(message) if message.sender == from.sender => {
                     self.keep(self.store.edit(&chat, &id, &text, from.ts));
                     self.changed(&chat);
                 }
-            }
+                Some(_) => {}
+                None => _ = self.keep(self.store.hold(&chat, &id, &from.sender, Some(&text), false, from.ts)),
+            },
             Parsed::Revoke { id } => {
-                let Some(message) = self.keep(self.store.message(&chat, &id)).flatten() else { return };
-                // In groups admins may delete too; the server checks that they are.
-                if message.sender == from.sender || ChatKind::of(&chat) == ChatKind::Group {
-                    let keep = self.policy.read().keep_deleted && !from.mine;
-                    self.keep(self.store.revoke(&chat, &id, keep));
-                    self.changed(&chat);
+                let keep = self.policy.read().keep_deleted && !from.mine;
+                match self.keep(self.store.message(&chat, &id)).flatten().filter(|m| !(keep && waiting(m))) {
+                    // In groups admins may delete too; the server checks that they are.
+                    Some(message) if message.sender == from.sender || ChatKind::of(&chat) == ChatKind::Group => {
+                        self.discard(self.store.revoke(&chat, &id, keep));
+                        self.changed(&chat);
+                    }
+                    Some(_) => {}
+                    None => _ = self.keep(self.store.hold(&chat, &id, &from.sender, None, keep, from.ts)),
                 }
             }
             Parsed::React { id, emoji } => {
@@ -329,12 +354,9 @@ impl Live {
             raw: Some(convert::encode(&inbound.message)),
         };
         let new_chat = !status && self.keep(self.store.chat(&self.me(), &from.chat)).flatten().is_none();
-        // A placeholder was already counted as unread when it came in.
-        let placeholder = self.is_waiting(&from.chat, &id);
-        if placeholder {
-            self.keep(self.store.delete_message(&from.chat, &id));
-        }
-        if self.keep(self.store.insert(&row, !from.mine && !status && !placeholder, mentions_me)) != Some(true) {
+        // A placeholder was already counted as unread when it came in; the message takes its place.
+        let count = !from.mine && !status && !self.is_waiting(&from.chat, &id);
+        if self.keep(self.store.insert(&row, count, mentions_me)) != Some(true) {
             return;
         }
         self.changed(&from.chat);
@@ -362,7 +384,7 @@ impl Live {
     }
 
     fn is_waiting(&self, chat: &str, id: &str) -> bool {
-        self.keep(self.store.message(chat, id)).flatten().is_some_and(|m| m.kind == Kind::Unsupported && m.text == WAITING)
+        self.keep(self.store.message(chat, id)).flatten().is_some_and(|m| waiting(&m))
     }
 
     /// Puts names on a quote and on mentions. True when the message is meant for me: it names me
@@ -440,6 +462,26 @@ impl Live {
     }
 
     // ---- receipts -------------------------------------------------------------------------
+
+    /// The server took a message of mine in, or refused it. For the library both are sent.
+    fn on_ack(&self, ack: &ServerAck) {
+        let Some(chat) = ack.from.as_ref().map(|from| self.canonical(from)) else { return };
+        let moved = match &ack.error {
+            Some(code) => {
+                log::warn!("the server refused a message: {code}");
+                let failed = self.keep(self.store.set_status(&chat, &ack.id, Delivery::Failed)) == Some(true);
+                if failed {
+                    let why = "WhatsApp did not accept this message. Try again in a moment.".to_owned();
+                    self.keep(self.store.update_detail(&chat, &ack.id, |d| d.error = Some(why)));
+                }
+                failed
+            }
+            None => ack.timestamp.is_some_and(|at| self.keep(self.store.stamp(&chat, &ack.id, at.as_secs())) == Some(true)),
+        };
+        if moved {
+            self.changed(&chat);
+        }
+    }
 
     fn on_receipt(self: &Arc<Self>, receipt: &Receipt, client: Arc<Client>) {
         let source = &receipt.source;
@@ -564,6 +606,11 @@ impl Live {
             }
         });
     }
+}
+
+/// A stand-in for a message whose keys have not arrived.
+fn waiting(m: &Message) -> bool {
+    m.kind == Kind::Unsupported && m.text == WAITING
 }
 
 /// Whether `others` different people have at least reached `want`. Someone who reads a message

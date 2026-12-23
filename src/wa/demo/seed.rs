@@ -518,7 +518,7 @@ pub fn seed(store: &Store, script: &Script, dir: &Path) -> Result<()> {
     store.set(DONE, "1")?;
     // These two have no key of their own to make a second run harmless, so they come last.
     if let Some((mam, _)) = script.who("mam") {
-        store.schedule(&mam, "Happy anniversary, you two! ❤️ See you on the 25th", at_local(1, "09:00").unwrap_or(now + 86_400))?;
+        store.schedule(&mam, "Happy anniversary, you two! ❤️ See you on the 25th", &[], None, at_local(1, "09:00").unwrap_or(now + 86_400))?;
     }
     if let Some((_, m)) = messages.iter().find(|(i, _)| i.is("id=flight")) {
         store.remind(&m.chat, &m.id, "Check in for Lisbon", at_local(1, "10:00").unwrap_or(now + 90_000))?;
@@ -541,7 +541,7 @@ fn settings(store: &Store, script: &Script, chat: &ChatScript, picture: &dyn Fn(
         store.set_note(jid, note)?;
     }
     if let Some(draft) = chat.option("draft") {
-        store.set_draft(jid, draft)?;
+        store.set_draft(jid, draft, None)?;
     }
     if chat.option("alert").is_some() {
         store.set_alert(jid, AlertRule::MentionsOnly)?;
