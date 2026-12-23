@@ -3,7 +3,7 @@
 
 use whatsapp_rust::privacy_settings::{PrivacyCategory, PrivacyValue};
 use whatsapp_rust::{
-    ClearChatOptions, GroupCreateOptions, GroupDescription, GroupMetadata, GroupParticipantOptions, GroupSubject, JoinGroupResult, MediaDeletion, PinDuration,
+    ClearChatOptions, GroupCreateOptions, GroupDescription, GroupError, GroupMetadata, GroupParticipantOptions, GroupSubject, IqError, JoinGroupResult, MediaDeletion, PinDuration,
     PollVoteCiphertext, PreviousDescription, ReceiptVisibility,
 };
 
@@ -91,7 +91,12 @@ impl Live {
             }
             Command::Retry { chat, id } => self.retry(chat, id).await,
             Command::Forward { from, ids, to } => self.forward(from, ids, to).await,
-            Command::Edit { chat, id, text } => self.edit(chat, id, text).await?,
+            Command::Edit { chat, id, text, mentions } => {
+                if let Err(error) = self.edit(&chat, &id, &text, &mentions).await {
+                    self.emit(Out::EditFailed { chat, id, text, mentions });
+                    return Err(error);
+                }
+            }
             Command::Revoke { chat, id } => {
                 let Some(message) = self.keep(self.store.message(&chat, &id)).flatten() else { return Ok(()) };
                 if message.from_me && message.status <= Delivery::Pending {
@@ -230,6 +235,7 @@ impl Live {
             Command::LeaveGroup(group) => {
                 let (client, jid) = (self.client()?, parse_jid(&group)?);
                 client.groups().leave(&jid).await.say("You could not leave the group. Try again in a moment.")?;
+                self.emit(Out::Group(GroupInfo { jid: group.clone(), subject: self.store.name_of(&group), left: true, ..Default::default() }));
                 self.changed(&group);
             }
             Command::InviteLink { group, reset } => {
@@ -475,28 +481,37 @@ impl Live {
         Ok(())
     }
 
-    async fn edit(&self, chat: String, id: String, text: String) -> Result<()> {
+    async fn edit(&self, chat: &str, id: &str, text: &str, mentions: &[String]) -> Result<()> {
         let client = self.client()?;
-        let (place, message) = self.locate(&client, &chat, &id).await?;
-        let raw = self.keep(self.store.raw(&chat, &id)).flatten().and_then(|r| convert::decode(&r));
-        let content = if message.kind == Kind::Text {
-            match raw.as_ref().and_then(|r| r.context_info()).filter(|c| !c.mentioned_jid.is_empty()) {
-                Some(old) => {
-                    let mut context = wa::ContextInfo::default();
-                    context.mentioned_jid = old.mentioned_jid.clone();
-                    wa::Message::text_with_context(text.clone(), context)
-                }
-                None => wa::Message::text(text.clone()),
-            }
+        let (place, message) = self.locate(&client, chat, id).await?;
+        let raw = self.keep(self.store.raw(chat, id)).flatten().and_then(|r| convert::decode(&r));
+        // People who were named before keep the id the message gave them, which may be a hidden one.
+        let before = raw.as_ref().and_then(|r| r.context_info()).map(|c| c.mentioned_jid.clone()).unwrap_or_default();
+        let mentioned: Vec<String> = mentions.iter().map(|m| before.iter().find(|b| user_of(b) == user_of(m)).unwrap_or(m).clone()).collect();
+        let mut content = if message.kind == Kind::Text {
+            wa::Message::text(text.to_owned())
         } else {
-            raw.and_then(|r| r.media_with_caption(&text)).ok_or_else(|| anyhow!("Only text and captions can be edited."))?
+            raw.and_then(|r| r.media_with_caption(text)).ok_or_else(|| anyhow!("Only text and captions can be edited."))?
         };
+        if !mentioned.is_empty() {
+            let mut context = wa::ContextInfo::default();
+            context.mentioned_jid = mentioned;
+            if message.kind == Kind::Text {
+                content = wa::Message::text_with_context(text.to_owned(), context);
+            } else {
+                content.set_context_info(context);
+            }
+        }
         client
             .edit_message(EditRequest::new(place.reference()?, content))
             .await
             .say("The message could not be edited. This is only possible for 15 minutes after sending.")?;
-        self.keep(self.store.edit(&chat, &id, &text, now()));
-        self.changed(&chat);
+        self.keep(self.store.edit(chat, id, text, now()));
+        let known = message.detail.mentions;
+        let name = |jid: &String| known.iter().find(|(user, name)| user == user_of(jid) && !name.is_empty()).map_or_else(|| self.store.name_of(jid), |(_, name)| name.clone());
+        let named = mentions.iter().map(|jid| (user_of(jid).to_owned(), name(jid))).collect();
+        self.keep(self.store.update_detail(chat, id, |d| d.mentions = named));
+        self.changed(chat);
         Ok(())
     }
 
@@ -576,8 +591,12 @@ impl Live {
 
     pub async fn group(&self, group: &str) -> Result<()> {
         let (client, jid) = (self.client()?, parse_jid(group)?);
-        let meta = client.groups().fetch_metadata(&jid).await.say("The group's details could not be loaded. You may no longer be a member.")?;
-        self.show_group(group, meta);
+        let answer = client.groups().fetch_metadata(&jid).await;
+        // The server tells members only.
+        if matches!(answer, Err(GroupError::Iq(IqError::ServerError { code: 403 | 404, .. }))) {
+            self.emit(Out::Group(GroupInfo { jid: group.to_owned(), subject: self.store.name_of(group), left: true, ..Default::default() }));
+        }
+        self.show_group(group, answer.say("The group's details could not be loaded. You may no longer be a member.")?);
         Ok(())
     }
 
@@ -604,6 +623,7 @@ impl Live {
             announce: meta.is_announcement,
             locked: meta.is_locked,
             ephemeral: meta.ephemeral.and_then(|e| e.expiration).unwrap_or(0),
+            left: false,
         };
         if !info.subject.is_empty() {
             self.keep(self.store.set_chat_name(group, &info.subject));

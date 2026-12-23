@@ -372,6 +372,11 @@ impl Script {
             }
             "once" => m.kind = Kind::ViewOnce,
             "unsupported" => m.kind = Kind::Unsupported,
+            // Its content did not come along yet; what is known so far stands in its place.
+            "waiting" => {
+                m.kind = Kind::Unsupported;
+                m.text = args.to_owned();
+            }
             _ => return None,
         }
         Some(item)

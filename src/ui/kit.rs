@@ -119,8 +119,38 @@ pub fn words(text: impl Into<SharedString>) -> Words {
 
 /// Text with styled ranges and its emoji drawn. Ranges are in order and do not overlap.
 pub fn styled(text: SharedString, styles: Vec<(Range<usize>, gpui::HighlightStyle)>) -> Words {
-    let emoji = each_emoji(&text);
-    Words { inner: gpui::StyledText::new(""), text, styles, emoji }
+    let (emoji, rtl) = (each_emoji(&text), is_rtl(&text));
+    Words { inner: gpui::StyledText::new(""), text, styles, emoji, rtl }
+}
+
+/// Whether text reads from right to left: decided, as in the Unicode rules, by its first letter.
+pub fn is_rtl(text: &str) -> bool {
+    let first = if text.is_ascii() { None } else { text.chars().find(|c| c.is_alphabetic()) };
+    first.is_some_and(|c| matches!(c as u32, 0x0590..=0x08ff | 0xfb1d..=0xfdff | 0xfe70..=0xfefc | 0x10800..=0x10fff | 0x1e800..=0x1efff))
+}
+
+/// Begins every text that reads from right to left. Windows takes a line to read from the left unless it is
+/// told, and then puts the closing mark, or the dots of a text that was cut, on the wrong side.
+pub const TURN: char = '\u{202b}';
+
+/// How to shape a line of text with these styles and the emoji in it.
+pub fn runs(text: &str, styles: &[(Range<usize>, gpui::HighlightStyle)], base: &gpui::TextStyle) -> Vec<gpui::TextRun> {
+    let emoji = each_emoji(text);
+    let mut cuts: Vec<usize> = styles.iter().map(|(r, _)| r).chain(&emoji).flat_map(|r| [r.start, r.end]).chain([0, text.len()]).collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    let inside = |o: &Range<usize>, r: &Range<usize>| o.start <= r.start && r.end <= o.end;
+    cuts.windows(2)
+        .map(|w| {
+            let r = w[0]..w[1];
+            let style = styles.iter().find(|(s, _)| inside(s, &r)).map_or_else(|| base.clone(), |(_, s)| base.clone().highlight(*s));
+            let mut run = style.to_run(r.len());
+            if let Some(e) = emoji.iter().find(|e| inside(e, &r)) {
+                run.font.family = SharedString::new_static(crate::emoji::family(&text[e.clone()]));
+            }
+            run
+        })
+        .collect()
 }
 
 /// Text whose emoji come from the chosen set. The text itself only keeps their places free.
@@ -128,6 +158,8 @@ pub struct Words {
     text: SharedString,
     styles: Vec<(Range<usize>, gpui::HighlightStyle)>,
     emoji: Vec<Range<usize>>,
+    /// Laid out behind a [`TURN`], which places in the layout count along.
+    rtl: bool,
     inner: gpui::StyledText,
 }
 
@@ -137,14 +169,26 @@ impl Words {
         self.inner.layout()
     }
 
+    /// Says which way it reads, for a piece of a text that does not begin with a letter of its own.
+    pub fn rtl(mut self, on: bool) -> Self {
+        self.rtl = on;
+        self
+    }
+
     fn build(&mut self) -> gpui::StyledText {
-        let (text, styles) = (self.text.clone(), std::mem::take(&mut self.styles));
+        let (mut text, mut styles) = (self.text.clone(), std::mem::take(&mut self.styles));
+        let mut shift = 0;
+        if self.rtl {
+            shift = TURN.len_utf8();
+            text = format!("{TURN}{text}").into();
+            styles.iter_mut().for_each(|(r, _)| *r = r.start + shift..r.end + shift);
+        }
         let mut fonts: Vec<(Range<usize>, &'static str)> = vec![];
-        for r in &self.emoji {
+        for r in self.emoji.iter().map(|r| r.start + shift..r.end + shift) {
             let family = crate::emoji::family(&text[r.clone()]);
             match fonts.last_mut() {
                 Some((last, f)) if last.end == r.start && *f == family => last.end = r.end,
-                _ => fonts.push((r.clone(), family)),
+                _ => fonts.push((r, family)),
             }
         }
         if fonts.is_empty() {
@@ -251,7 +295,7 @@ thread_local! {
 }
 
 struct Tip {
-    text: SharedString,
+    text: Rc<dyn Fn(&App) -> SharedString>,
     keys: Option<SharedString>,
     above: bool,
 }
@@ -276,7 +320,7 @@ impl Render for Tip {
             .font(crate::ui::font())
             .text_size(px(12.))
             .text_color(t.text)
-            .child(self.text.clone())
+            .child(words((self.text)(cx)))
             .when_some(self.keys.clone(), |el, k| el.child(div().text_color(t.text3).child(k)))
     }
 }
@@ -285,7 +329,12 @@ impl Render for Tip {
 /// GPUI goes on showing the tooltip of a button that something has just been opened over, so a tooltip
 /// draws nothing while its button is covered.
 pub fn tip(text: impl Into<SharedString>, keys: Option<&str>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    let (text, keys, above) = (text.into(), keys.map(|k| SharedString::from(k.to_owned())), ABOVE.get());
+    let text = text.into();
+    tip_of(move |_| text.clone(), keys)
+}
+/// [`tip`] for words that can change while they are being read, such as who has voted.
+pub fn tip_of(text: impl Fn(&App) -> SharedString + 'static, keys: Option<&str>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let (text, keys, above): (Rc<dyn Fn(&App) -> SharedString>, _, _) = (Rc::new(text), keys.map(|k| SharedString::from(k.to_owned())), ABOVE.get());
     move |_, cx| cx.new(|_| Tip { text: text.clone(), keys: keys.clone(), above }).into()
 }
 
@@ -1274,6 +1323,14 @@ mod tests {
         assert_eq!(find_all("aaa", "aa"), vec![0..2]);
         assert!(find_all("abc", "  ").is_empty());
         assert!(find_all("ab", "abc").is_empty());
+    }
+
+    #[test]
+    fn the_first_letter_decides_the_direction() {
+        for text in ["مرحبا", "21:30 مرحبا", "🌙 שלום!", "(ab" ] {
+            assert_eq!(is_rtl(text), !text.contains("ab"), "{text}");
+        }
+        assert!(!is_rtl("ok مرحبا") && !is_rtl("🌙 12") && !is_rtl(""));
     }
 
     #[test]

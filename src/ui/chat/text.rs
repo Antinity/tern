@@ -3,19 +3,19 @@
 //! Parsing is separate from drawing so it can be tested without a window. All ranges are byte
 //! offsets of the *shown* text, from which the markers are already gone.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, CursorStyle, DispatchPhase, Element, ElementId, FontStyle, FontWeight, GlobalElementId,
+    AnyElement, App, AvailableSpace, Bounds, CursorStyle, DispatchPhase, Element, ElementId, FontStyle, FontWeight, GlobalElementId,
     HighlightStyle, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, SharedString, StrikethroughStyle, Styled,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, SharedString, StrikethroughStyle, Style, Styled,
     Subscription, UnderlineStyle, Window, div, point, prelude::FluentBuilder, px, size,
 };
 use gpui_base::{TextSelection, TextSelectionHandle, TextSelectionRegistration, TextSelectionRun};
 
-use crate::ui::kit::{Words, col, find_all, row, styled};
+use crate::ui::kit::{TURN, Words, col, find_all, is_rtl, row, runs, styled};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Marks {
@@ -268,6 +268,8 @@ pub struct Ink {
     /// Behind code.
     pub code: Hsla,
     pub mark: Hsla,
+    /// Behind what is selected.
+    pub chosen: Hsla,
     pub size: f32,
     /// In discreet mode the colour of the bars drawn instead of the words.
     pub veil: Option<Hsla>,
@@ -276,9 +278,14 @@ pub struct Ink {
 pub type Follow = Rc<dyn Fn(&Target, &mut Window, &mut App)>;
 
 /// Whether the time stands in the last line of the text rather than in a line of its own: nothing can be
-/// hung behind a code block, and behind right-to-left text the filler would come first.
+/// hung behind a code block, and right-to-left text ends where the time would have to go.
 pub fn hangs(blocks: &[Block]) -> bool {
-    blocks.last().is_none_or(|b| b.kind != BlockKind::Code && !is_rtl(&b.text))
+    blocks.last().is_none_or(|b| b.kind != BlockKind::Code && !is_turned(&b.text))
+}
+
+/// Whether any line reads from right to left. Every line of a text has a direction of its own.
+fn is_turned(text: &str) -> bool {
+    !text.is_ascii() && text.split('\n').any(is_rtl)
 }
 
 /// Draws a message. `reserve` keeps that many pixels free after the last word, where the time goes.
@@ -287,7 +294,12 @@ pub fn draw(id: &str, blocks: &[Block], query: &str, reserve: f32, ink: &Ink, fo
     let own_line = reserve > 0. && !hangs(blocks);
     let parts = blocks.iter().enumerate().map(|(i, b)| {
         let room = if i == last && !own_line { reserve } else { 0. };
-        let text = Rich::new(format!("{id}/{i}"), b, query, room, ink, follow.clone());
+        let id = format!("{id}/{i}");
+        let text = if b.kind != BlockKind::Code && is_turned(&b.text) {
+            Turned::new(id, b, query, ink, follow.clone()).into_any_element()
+        } else {
+            Rich::new(id, b, query, room, ink, follow.clone()).into_any_element()
+        };
         match b.kind {
             BlockKind::Text => div().child(text).into_any_element(),
             BlockKind::Quote => row()
@@ -319,16 +331,35 @@ pub fn draw(id: &str, blocks: &[Block], query: &str, reserve: f32, ink: &Ink, fo
         .into_any_element()
 }
 
-/// Whether the text reads from right to left: decided, as in the Unicode rules, by its first letter.
-fn is_rtl(text: &str) -> bool {
-    text.chars()
-        .find(|c| c.is_alphabetic())
-        .is_some_and(|c| matches!(c as u32, 0x0590..=0x08ff | 0xfb1d..=0xfdff | 0xfe70..=0xfefc | 0x10800..=0x10fff | 0x1e800..=0x1efff))
+/// Where the words that were searched for are: all of them together or, as the archive finds them too, one
+/// by one at the beginning of any word.
+fn matches(text: &str, query: &str) -> Vec<Range<usize>> {
+    let whole = find_all(text, query);
+    if !whole.is_empty() || !query.trim().contains(|c: char| !c.is_alphanumeric()) {
+        return whole;
+    }
+    let starts = |r: &Range<usize>| !text[..r.start].ends_with(char::is_alphanumeric);
+    let ends = |r: &Range<usize>| !text[r.end..].starts_with(char::is_alphanumeric);
+    let mut out: Vec<_> = query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        // A single letter stands for itself, not for every word that begins with it.
+        .flat_map(|w| find_all(text, w).into_iter().filter(move |r| starts(r) && (w.len() > 1 || ends(r))))
+        .collect();
+    out.sort_by_key(|r| r.start);
+    out.dedup_by(|b, a| {
+        let joined = b.start <= a.end;
+        if joined {
+            a.end = a.end.max(b.end);
+        }
+        joined
+    });
+    out
 }
 
 fn highlights(b: &Block, query: &str, ink: &Ink) -> Vec<(Range<usize>, HighlightStyle)> {
     // Matches cut through styled spans, so split at every border and add up what covers each piece.
-    let found = find_all(&b.text, query);
+    let found = matches(&b.text, query);
     let mut cuts: Vec<usize> = b.spans.iter().map(|s| &s.range).chain(&found).flat_map(|r| [r.start, r.end]).collect();
     cuts.sort_unstable();
     cuts.dedup();
@@ -380,23 +411,87 @@ struct Rich {
     id: ElementId,
     /// Without the invisible filler at the end, so that copying never includes it.
     text: SharedString,
+    /// With it: what is really laid out.
+    full: SharedString,
     styled: Words,
     links: Vec<(Range<usize>, Target)>,
     follow: Option<Follow>,
+    colour: Hsla,
     veil: Option<Hsla>,
 }
 
-struct Kept {
+/// What a piece of text remembers from one frame to the next.
+#[derive(Clone)]
+struct Held {
     handle: TextSelectionHandle,
-    _refresh: Subscription,
+    _refresh: Rc<Subscription>,
+    /// The selected part of the message, for copying.
+    chosen: Rc<RefCell<String>>,
     over: Rc<Cell<bool>>,
     pressed: Rc<Cell<Option<Point<Pixels>>>>,
 }
 
-struct Held {
-    handle: TextSelectionHandle,
-    over: Rc<Cell<bool>>,
-    pressed: Rc<Cell<Option<Point<Pixels>>>>,
+impl Held {
+    fn of(id: Option<&GlobalElementId>, text: &SharedString, window: &mut Window, cx: &mut App) -> Self {
+        let mut make = |kept: Option<Held>, window: &mut Window| {
+            let held = kept.unwrap_or_else(|| {
+                let handle = TextSelectionHandle::new(text.clone(), cx);
+                let refresh = Rc::new(handle.refresh_window_on_change(window, cx));
+                let chosen = Rc::<RefCell<String>>::default();
+                let copy = chosen.clone();
+                handle.copy_with(move |_| copy.borrow().clone(), cx);
+                Held { handle, _refresh: refresh, chosen, over: Rc::default(), pressed: Rc::default() }
+            });
+            (held.clone(), held)
+        };
+        match id {
+            Some(id) => window.with_element_state(id, make),
+            None => make(None, window).0,
+        }
+    }
+
+    fn register(&self, hitbox: &Hitbox, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let registration = TextSelectionRegistration::new(hitbox.clone(), bounds)
+            .with_text_bounds(vec![bounds])
+            .with_rendered_element(&self.handle, window, cx)
+            .in_paint_order();
+        self.handle.register(registration, window, cx);
+    }
+
+    /// Shows a hand over what `find` says is a link, and follows it when it is clicked.
+    fn follow(&self, hitbox: &Hitbox, follow: Follow, find: impl Fn(Point<Pixels>) -> Option<Target> + Clone + 'static, window: &mut Window) {
+        window.set_cursor_style(if self.over.get() { CursorStyle::PointingHand } else { CursorStyle::IBeam }, hitbox);
+        let find = {
+            let hitbox = hitbox.clone();
+            move |at: Point<Pixels>, window: &Window| if hitbox.is_hovered(window) { find(at) } else { None }
+        };
+        let (over, look) = (self.over.clone(), find.clone());
+        window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, _| {
+            if phase == DispatchPhase::Bubble {
+                let now = look(e.position, window).is_some();
+                if over.replace(now) != now {
+                    window.refresh();
+                }
+            }
+        });
+        let pressed = self.pressed.clone();
+        window.on_mouse_event(move |e: &MouseDownEvent, phase, _, _| {
+            if phase == DispatchPhase::Capture && e.button == MouseButton::Left {
+                pressed.set(Some(e.position));
+            }
+        });
+        let pressed = self.pressed.clone();
+        window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
+            if phase != DispatchPhase::Bubble || e.button != MouseButton::Left {
+                return;
+            }
+            // Letting go after dragging ends a selection; only a still click follows the link.
+            let still = pressed.take().is_some_and(|p| (p - e.position).magnitude() < 4.);
+            if still && let Some(t) = find(e.position, window) && !TextSelection::has_selection(window, cx) {
+                follow(&t, window, cx);
+            }
+        });
+    }
 }
 
 impl Rich {
@@ -404,19 +499,25 @@ impl Rich {
         let mut shown = b.text.clone();
         let mut styles = highlights(b, query, ink);
         if reserve > 0. {
-            // Invisible digits after a space wrap to the next line exactly when the time would not fit.
-            let digits = (reserve / (ink.size * 0.6)).ceil() as usize;
+            // An invisible word goes to the next line exactly when the time would not fit. It is made of
+            // the narrowest letter, so that it is hardly wider than it has to be.
+            const SPACE: f32 = 0.281;
+            const LETTER: f32 = 0.242;
+            let letters = ((reserve / ink.size - SPACE) / LETTER).ceil().max(1.) as usize;
             let from = shown.len();
             shown.push(' ');
-            shown.extend(std::iter::repeat_n('0', digits));
+            shown.extend(std::iter::repeat_n('i', letters));
             styles.push((from..shown.len(), HighlightStyle { fade_out: Some(1.), ..Default::default() }));
         }
+        let full = SharedString::from(shown);
         Self {
             id: SharedString::from(id).into(),
             text: b.text.clone().into(),
-            styled: styled(shown.into(), styles),
+            full: full.clone(),
+            styled: styled(full, styles).rtl(false),
             links: b.spans.iter().filter_map(|s| Some((s.range.clone(), s.link.clone()?))).collect(),
             follow,
+            colour: ink.chosen,
             veil: ink.veil,
         }
     }
@@ -433,19 +534,7 @@ impl Element for Rich {
         None
     }
     fn request_layout(&mut self, id: Option<&GlobalElementId>, i: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, Held) {
-        let text = self.text.clone();
-        let mut make = |kept: Option<Kept>, window: &mut Window| {
-            let kept = kept.unwrap_or_else(|| {
-                let handle = TextSelectionHandle::new(text.clone(), cx);
-                let refresh = handle.refresh_window_on_change(window, cx);
-                Kept { handle, _refresh: refresh, over: Rc::default(), pressed: Rc::default() }
-            });
-            (Held { handle: kept.handle.clone(), over: kept.over.clone(), pressed: kept.pressed.clone() }, kept)
-        };
-        let held = match id {
-            Some(id) => window.with_element_state(id, |kept, window| make(kept, window)),
-            None => make(None, window).0,
-        };
+        let held = Held::of(id, &self.text, window, cx);
         (self.styled.request_layout(id, i, window, cx).0, held)
     }
     fn prepaint(&mut self, id: Option<&GlobalElementId>, i: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut Held, window: &mut Window, cx: &mut App) -> Hitbox {
@@ -456,82 +545,299 @@ impl Element for Rich {
         if let Some(bar) = self.veil {
             return veil(self.styled.layout(), &self.text, bar, window);
         }
-        let handle = &held.handle;
-        let registration = TextSelectionRegistration::new(hitbox.clone(), bounds)
-            .with_text_bounds(vec![bounds])
-            .with_rendered_element(handle, window, cx)
-            .in_paint_order();
-        handle.register(registration, window, cx);
+        held.register(hitbox, bounds, window, cx);
         let layout = self.styled.layout().clone();
-        let projection = handle.update_runs(&[TextSelectionRun::new(self.text.clone(), layout.clone(), bounds)], cx);
-        let colour = gpui_base::Theme::global(cx).tokens.colors.selection;
+        // The toolkit only selects in exactly the text that was laid out, so it is told of the filler too.
+        let projection = held.handle.update_runs(&[TextSelectionRun::new(self.full.clone(), layout.clone(), bounds)], cx);
+        held.chosen.borrow_mut().clear();
         for range in projection.ranges().iter().flatten() {
-            let end = range.end.min(self.text.len());
-            if let (Some(a), Some(z)) = (layout.position_for_index(range.start), layout.position_for_index(end)) {
+            let range = range.start.min(self.text.len())..range.end.min(self.text.len());
+            if range.is_empty() {
+                continue;
+            }
+            held.chosen.borrow_mut().push_str(&self.text[range.clone()]);
+            if let (Some(a), Some(z)) = (layout.position_for_index(range.start), layout.position_for_index(range.end)) {
                 for quad in selected(a, z, layout.bounds(), layout.line_height()) {
-                    window.paint_quad(gpui::fill(quad, colour));
+                    window.paint_quad(gpui::fill(quad, self.colour));
                 }
             }
         }
 
-        if !self.links.is_empty() && self.follow.is_some() {
-            let find = {
-                let (links, layout, hitbox) = (self.links.clone(), layout, hitbox.clone());
-                move |at: Point<Pixels>, window: &Window| {
-                    if !hitbox.is_hovered(window) {
-                        return None;
-                    }
+        match self.follow.clone().filter(|_| !self.links.is_empty()) {
+            Some(follow) => {
+                let links = self.links.clone();
+                let find = move |at: Point<Pixels>| {
                     let i = layout.index_for_position(at).ok()?;
                     links.iter().find(|(r, _)| r.contains(&i)).map(|(_, t)| t.clone())
-                }
-            };
-            window.set_cursor_style(if held.over.get() { CursorStyle::PointingHand } else { CursorStyle::IBeam }, hitbox);
-            let (over, look) = (held.over.clone(), find.clone());
-            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, _| {
-                if phase == DispatchPhase::Bubble {
-                    let now = look(e.position, window).is_some();
-                    if over.replace(now) != now {
-                        window.refresh();
-                    }
-                }
-            });
-            let pressed = held.pressed.clone();
-            window.on_mouse_event(move |e: &MouseDownEvent, phase, _, _| {
-                if phase == DispatchPhase::Capture && e.button == MouseButton::Left {
-                    pressed.set(Some(e.position));
-                }
-            });
-            let (pressed, follow) = (held.pressed.clone(), self.follow.clone());
-            window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
-                if phase != DispatchPhase::Bubble || e.button != MouseButton::Left {
-                    return;
-                }
-                // Letting go after dragging ends a selection; only a still click follows the link.
-                let still = pressed.take().is_some_and(|p| (p - e.position).magnitude() < 4.);
-                if still && let (Some(t), Some(f)) = (find(e.position, window), &follow) && !TextSelection::has_selection(window, cx) {
-                    f(&t, window, cx);
-                }
-            });
-        } else {
-            window.set_cursor_style(CursorStyle::IBeam, hitbox);
+                };
+                held.follow(hitbox, follow, find, window)
+            }
+            None => window.set_cursor_style(CursorStyle::IBeam, hitbox),
         }
         self.styled.paint(id, i, bounds, &mut (), &mut (), window, cx);
+    }
+}
+
+// ---- right to left ------------------------------------------------------------------------------
+
+/// Text with lines that read from right to left. The toolkit lays a paragraph out as one long line and cuts
+/// that into rows from the left, which is the end of such a text. So the rows are made here, word by word in
+/// the order of reading, and each is drawn by itself, at the right.
+struct Turned {
+    id: ElementId,
+    text: SharedString,
+    styles: Vec<(Range<usize>, HighlightStyle)>,
+    links: Vec<(Range<usize>, Target)>,
+    follow: Option<Follow>,
+    colour: Hsla,
+    veil: Option<Hsla>,
+    /// How wide each character is, by the byte it begins at.
+    widths: Rc<Vec<(usize, f32)>>,
+    rows: Vec<Row>,
+}
+
+struct Row {
+    range: Range<usize>,
+    rtl: bool,
+    words: Words,
+    bounds: Bounds<Pixels>,
+    /// Every character from left to right: where it begins in the text, and its two sides.
+    cells: Vec<(usize, Pixels, Pixels)>,
+}
+
+impl Turned {
+    fn new(id: String, b: &Block, query: &str, ink: &Ink, follow: Option<Follow>) -> Self {
+        Self {
+            id: SharedString::from(id).into(),
+            text: b.text.clone().into(),
+            styles: highlights(b, query, ink),
+            links: b.spans.iter().filter_map(|s| Some((s.range.clone(), s.link.clone()?))).collect(),
+            follow,
+            colour: ink.chosen,
+            veil: ink.veil,
+            widths: Rc::default(),
+            rows: vec![],
+        }
+    }
+
+    fn measure(&self, size: Pixels, window: &Window) -> Vec<(usize, f32)> {
+        let (style, mut out, mut from) = (window.text_style(), vec![], 0);
+        for line in self.text.split('\n') {
+            let runs = runs(line, &within(&self.styles, &(from..from + line.len())), &style);
+            let layout = window.text_system().layout_line(line, size, &runs, None);
+            let glyphs: Vec<_> = layout.runs.iter().flat_map(|r| r.glyphs.iter()).collect();
+            out.extend(glyphs.iter().enumerate().map(|(i, g)| {
+                let next = glyphs.get(i + 1).map_or(layout.width, |n| n.position.x);
+                (from + g.index, f32::from(next - g.position.x))
+            }));
+            from += line.len() + 1;
+        }
+        // Some characters are drawn with several glyphs.
+        out.sort_by_key(|w| w.0);
+        out.dedup_by(|b, a| {
+            let same = a.0 == b.0;
+            if same {
+                a.1 += b.1;
+            }
+            same
+        });
+        out
+    }
+
+    /// The place between two characters that is nearest to a point.
+    fn index_at(&self, at: Point<Pixels>) -> usize {
+        match self.rows.iter().find(|r| at.y < r.bounds.bottom()) {
+            Some(row) if at.y >= row.bounds.top() => row.index_at(at.x, &self.text),
+            // Above the first or between two rows, which leaves nothing out; or below the last.
+            Some(row) => row.range.start,
+            None => self.text.len(),
+        }
+    }
+}
+
+/// The part of `styles` that lies in `range`, counted from its start.
+fn within(styles: &[(Range<usize>, HighlightStyle)], range: &Range<usize>) -> Vec<(Range<usize>, HighlightStyle)> {
+    styles
+        .iter()
+        .map(|(r, s)| (r.start.max(range.start)..r.end.min(range.end), *s))
+        .filter(|(r, _)| r.start < r.end)
+        .map(|(r, s)| (r.start - range.start..r.end - range.start, s))
+        .collect()
+}
+
+impl Row {
+    fn index_at(&self, x: Pixels, text: &str) -> usize {
+        let Some(&(at, left, right)) = self.cells.iter().find(|c| x < c.2).or(self.cells.last()) else { return self.range.start };
+        // Numbers and foreign words inside a right-to-left line still read from left to right.
+        let rtl = match text[at..].chars().next() {
+            Some(c) if c.is_ascii_digit() => false,
+            Some(c) if c.is_alphabetic() => is_rtl(c.encode_utf8(&mut [0; 4])),
+            _ => self.rtl,
+        };
+        if (x < (left + right) / 2.) != rtl {
+            return at;
+        }
+        self.cells.iter().map(|c| c.0).filter(|i| *i > at).min().unwrap_or(self.range.end)
+    }
+
+    /// What lies in `range`, as boxes: one, or several where directions mix.
+    fn boxes(&self, range: &Range<usize>) -> Vec<Bounds<Pixels>> {
+        let mut out: Vec<(Pixels, Pixels)> = vec![];
+        for &(_, left, right) in self.cells.iter().filter(|c| range.contains(&c.0)) {
+            match out.last_mut() {
+                Some(last) if left - last.1 < px(0.5) => last.1 = last.1.max(right),
+                _ => out.push((left, right)),
+            }
+        }
+        out.into_iter().map(|(l, r)| Bounds::from_corners(point(l, self.bounds.top()), point(r, self.bounds.bottom()))).collect()
+    }
+}
+
+/// Breaks text into rows no wider than `limit`: at spaces, and inside a word that is too long for a row of
+/// its own. Returns where each row is in the text and how wide it is without the spaces at its end.
+fn wrap(text: &str, widths: &[(usize, f32)], limit: f32) -> Vec<(Range<usize>, f32)> {
+    let (mut out, mut from, mut widths) = (vec![], 0, widths.iter().peekable());
+    for line in text.split('\n') {
+        let end = from + line.len();
+        // Of the row: its start, its width with and without the spaces at its end. Of its last word: its
+        // start and width, and how wide the row is before it.
+        let (mut start, mut wide, mut ink) = (from, 0f32, 0f32);
+        let (mut word, mut long, mut before) = (from, 0f32, 0f32);
+        let mut spaced = false;
+        while let Some(&(at, w)) = widths.next_if(|w| w.0 < end) {
+            let space = text[at..].starts_with(char::is_whitespace);
+            if !space {
+                if spaced {
+                    (word, long, before) = (at, 0., ink);
+                }
+                while wide + w > limit && at > start {
+                    if word > start {
+                        out.push((start..word, before));
+                        (start, wide, ink) = (word, long, long);
+                    } else {
+                        out.push((start..at, ink));
+                        (start, word, wide, long, ink) = (at, at, 0., 0., 0.);
+                    }
+                }
+            }
+            wide += w;
+            long += w;
+            if !space {
+                ink = wide;
+            }
+            spaced = space;
+        }
+        out.push((start..end, ink));
+        // The line break itself, should it have a width.
+        while widths.next_if(|w| w.0 == end).is_some() {}
+        from = end + 1;
+    }
+    out
+}
+
+impl Element for Turned {
+    type RequestLayoutState = Held;
+    type PrepaintState = Hitbox;
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(&mut self, id: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, Held) {
+        let held = Held::of(id, &self.text, window, cx);
+        let style = window.text_style();
+        let letters = style.font_size.to_pixels(window.rem_size());
+        let high = window.pixel_snap(style.line_height.to_pixels(letters.into(), window.rem_size()));
+        self.widths = Rc::new(self.measure(letters, window));
+        let (text, widths) = (self.text.clone(), self.widths.clone());
+        let layout = window.request_measured_layout(Style::default(), move |known, space, _, _| {
+            let limit = known.width.or(if let AvailableSpace::Definite(w) = space.width { Some(w) } else { None });
+            let rows = wrap(&text, &widths, limit.map_or(f32::INFINITY, f32::from));
+            size(px(rows.iter().map(|r| r.1).fold(0., f32::max).ceil()), high * rows.len() as f32)
+        });
+        (layout, held)
+    }
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut Held, window: &mut Window, cx: &mut App) -> Hitbox {
+        let rows = wrap(&self.text, &self.widths, f32::from(bounds.size.width) + 0.5);
+        let high = bounds.size.height / rows.len().max(1) as f32;
+        self.rows = rows
+            .into_iter()
+            .enumerate()
+            .map(|(i, (range, _))| {
+                let (from, to) = (self.text[..range.start].rfind('\n').map_or(0, |n| n + 1), self.text[range.start..].find('\n').map_or(self.text.len(), |n| range.start + n));
+                let rtl = is_rtl(&self.text[from..to]);
+                let text = self.text[range.clone()].trim_end().to_owned();
+                let styles = within(&self.styles, &(range.start..range.start + text.len()));
+                let mut words = styled(text.into(), styles).rtl(rtl);
+                let (id, ()) = words.request_layout(None, None, window, cx);
+                window.compute_layout(id, size(AvailableSpace::MaxContent, AvailableSpace::MaxContent), cx);
+                let wide = window.layout_bounds(id).size.width;
+                let left = if rtl { bounds.right() - wide } else { bounds.left() };
+                let place = Bounds::new(point(left, bounds.top() + high * i as f32), size(wide, high));
+                words.prepaint(None, None, place, &mut (), window, cx);
+                let shift = if rtl { TURN.len_utf8() } else { 0 };
+                let mut cells = vec![];
+                for line in words.layout().line_layouts() {
+                    let glyphs: Vec<_> = line.runs().iter().flat_map(|r| r.glyphs.iter()).collect();
+                    for (n, g) in glyphs.iter().enumerate().filter(|(_, g)| g.index >= shift) {
+                        let next = glyphs.get(n + 1).map_or(line.unwrapped_layout.width, |g| g.position.x);
+                        cells.push((range.start + g.index - shift, left + g.position.x, left + next));
+                    }
+                }
+                Row { range, rtl, words, bounds: place, cells }
+            })
+            .collect();
+        window.insert_hitbox(bounds, HitboxBehavior::Normal)
+    }
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, held: &mut Held, hitbox: &mut Hitbox, window: &mut Window, cx: &mut App) {
+        if let Some(bar) = self.veil {
+            for row in &self.rows {
+                let high = (row.bounds.size.height * 0.56).round();
+                let place = Bounds::new(point(row.bounds.left(), row.bounds.top() + (row.bounds.size.height - high) / 2.), size(row.bounds.size.width, high));
+                window.paint_quad(gpui::fill(place, bar).corner_radii((high / 2.).min(px(5.))));
+            }
+            return;
+        }
+        held.register(hitbox, bounds, window, cx);
+        // The toolkit has to know the rows to tell a selection from a click. What is selected in them is
+        // worked out here, because it reads every row from the left.
+        let runs: Vec<_> = self.rows.iter().map(|r| TextSelectionRun::new(r.words.layout().text(), r.words.layout().clone(), r.bounds)).collect();
+        held.handle.update_runs(&runs, cx);
+        held.chosen.borrow_mut().clear();
+        if let Some(points) = held.handle.snapshot(cx).and_then(|s| s.window_points()) {
+            let (a, b) = (self.index_at(points.anchor()), self.index_at(points.cursor()));
+            let range = a.min(b)..a.max(b);
+            held.chosen.borrow_mut().push_str(&self.text[range.clone()]);
+            for place in self.rows.iter().flat_map(|r| r.boxes(&range)) {
+                window.paint_quad(gpui::fill(place, self.colour));
+            }
+        }
+        match self.follow.clone().filter(|_| !self.links.is_empty()) {
+            Some(follow) => {
+                let places: Vec<_> = self.links.iter().flat_map(|(r, t)| self.rows.iter().flat_map(|row| row.boxes(r)).map(|b| (b, t.clone()))).collect();
+                held.follow(hitbox, follow, move |at| places.iter().find(|(b, _)| b.contains(&at)).map(|(_, t)| t.clone()), window)
+            }
+            None => window.set_cursor_style(CursorStyle::IBeam, hitbox),
+        }
+        for row in &mut self.rows {
+            row.words.paint(None, None, row.bounds, &mut (), &mut (), window, cx);
+        }
     }
 }
 
 /// A name, a title or a line of a card, taking exactly the same room whether it can be read or, with a
 /// colour for the bars, only be seen to be there.
 pub fn say(text: impl Into<SharedString>, veil: Option<Hsla>) -> AnyElement {
-    let text = text.into();
-    let styled = crate::ui::kit::words(text.clone());
+    let styled = crate::ui::kit::words(text);
     match veil {
-        Some(bar) => Veiled { text, styled, bar }.into_any_element(),
+        Some(bar) => Veiled { styled, bar }.into_any_element(),
         None => styled.into_any_element(),
     }
 }
 
 struct Veiled {
-    text: SharedString,
     styled: Words,
     bar: Hsla,
 }
@@ -552,7 +858,8 @@ impl Element for Veiled {
         self.styled.prepaint(id, i, bounds, &mut (), window, cx);
     }
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, _: &mut App) {
-        veil(self.styled.layout(), &self.text, self.bar, window);
+        let layout = self.styled.layout();
+        veil(layout, &layout.text(), self.bar, window);
     }
 }
 
@@ -744,8 +1051,35 @@ mod tests {
     }
 
     #[test]
+    fn found_words_are_marked_in_any_order() {
+        let at = |text: &str, query: &str| matches(text, query).into_iter().map(|r| text[r].to_owned()).collect::<Vec<_>>();
+        assert_eq!(at("the rice cooker", "rice cooker"), ["rice cooker"]);
+        assert_eq!(at("the rice cooker", "Cooker rice"), ["rice", "cooker"]);
+        // Only where a word begins, as in the archive, and a letter only as a word of its own.
+        assert_eq!(at("a price, a cooker", "cook ric a"), ["a", "a", "cook"]);
+        assert_eq!(at("prices", "ice"), ["ice"]);
+        assert!(at("hello", "x y").is_empty() && at("hello", " ").is_empty());
+    }
+
+    #[test]
+    fn turned_text_breaks_in_the_order_of_reading() {
+        let rows = |text: &str, limit: f32| {
+            let widths: Vec<_> = text.char_indices().filter(|(_, c)| *c != '\n').map(|(i, _)| (i, 1.)).collect();
+            wrap(text, &widths, limit).into_iter().map(|(r, w)| (text[r].to_owned(), w)).collect::<Vec<_>>()
+        };
+        let is = |list: &[(&str, f32)]| list.iter().map(|(t, w)| ((*t).to_owned(), *w)).collect::<Vec<_>>();
+        assert_eq!(rows("ab cd ef", 5.), is(&[("ab cd ", 5.), ("ef", 2.)]));
+        assert_eq!(rows("ab cd ef", 100.), is(&[("ab cd ef", 8.)]));
+        // A word too long for any row is cut, and one that only does not fit any more goes on.
+        assert_eq!(rows("a bcdefgh i", 4.), is(&[("a ", 1.), ("bcde", 4.), ("fgh ", 3.), ("i", 1.)]));
+        assert_eq!(rows("مرحبا كيف\n\nab", 6.), is(&[("مرحبا ", 5.), ("كيف", 3.), ("", 0.), ("ab", 2.)]));
+        // Narrowing to the widest row changes nothing, or text would be laid out differently than measured.
+        assert_eq!(rows("ab cd ef gh", 7.), rows("ab cd ef gh", 5.));
+    }
+
+    #[test]
     fn overlapping_marks_and_matches_never_overlap() {
-        let ink = Ink { text: gpui::black(), quiet: gpui::black(), link: gpui::black(), code: gpui::black(), mark: gpui::black(), size: 14., veil: None };
+        let ink = Ink { text: gpui::black(), quiet: gpui::black(), link: gpui::black(), code: gpui::black(), mark: gpui::black(), chosen: gpui::black(), size: 14., veil: None };
         let b = &parse("*hello* world", &[])[0];
         let h = highlights(b, "lo wo", &ink);
         assert!(h.windows(2).all(|w| w[0].0.end <= w[1].0.start));

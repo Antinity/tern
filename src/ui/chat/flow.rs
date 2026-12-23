@@ -64,6 +64,25 @@ impl Glide {
         rows.sort_by_key(|(i, _)| *i);
         self.held = rows.into_iter().map(|(i, above)| (keys[i].clone(), above)).collect();
     }
+
+    /// The row that was drawn at a height, and how much of it is above that.
+    pub fn at(&self, y: Pixels) -> Option<(usize, f32)> {
+        let y = f32::from(y);
+        self.drawn.iter().find(|(_, (top, bottom))| *top <= y && y < *bottom).map(|(i, (top, _))| (*i, y - top))
+    }
+
+    /// The first row in view, and how much of it is hidden above the edge.
+    pub fn top(&self, view: Bounds<Pixels>) -> Option<(usize, f32)> {
+        let row = self.seen(view).start;
+        self.drawn.get(&row).map(|(top, _)| (row, (f32::from(view.top()) - top).max(0.)))
+    }
+
+    /// The rows in view.
+    pub fn seen(&self, view: Bounds<Pixels>) -> std::ops::Range<usize> {
+        let (above, below) = (f32::from(view.top()), f32::from(view.bottom()));
+        let rows = || self.drawn.iter().filter(|(_, (top, bottom))| *bottom > above && *top < below).map(|(i, _)| *i);
+        rows().min().unwrap_or(0)..rows().max().map_or(0, |i| i + 1)
+    }
 }
 
 type Row = Rc<dyn Fn(usize, &mut Window, &mut App) -> AnyElement>;
@@ -183,6 +202,15 @@ mod tests {
         let (mut g, now) = (Glide::default(), Instant::now());
         g.push(40., now, Duration::ZERO, |t| t);
         assert_eq!(g.left(now, Duration::ZERO, |t| t), 0.);
+    }
+
+    #[test]
+    fn rows_are_found_where_they_were_drawn() {
+        let g = Glide { drawn: HashMap::from([(3, (40., 90.)), (4, (90., 200.)), (5, (200., 260.)), (6, (260., 300.))]), ..Default::default() };
+        let view = Bounds::new(gpui::point(px(0.), px(60.)), size(px(100.), px(190.)));
+        assert_eq!((g.seen(view), g.top(view)), (3..6, Some((3, 20.))));
+        assert_eq!((g.at(px(100.)), g.at(px(500.))), (Some((4, 10.)), None));
+        assert_eq!((Glide::default().seen(view), Glide::default().top(view)), (0..0, None));
     }
 
     #[test]

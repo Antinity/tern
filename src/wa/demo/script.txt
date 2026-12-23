@@ -771,6 +771,7 @@ me: Thank you, someone will be home
 hendrik: Postma says it was the valve. Repaired
 @2 10:30
 hendrik: !unsupported
+hendrik: !waiting Waiting for this message. Open WhatsApp on your phone.
 
 == visser
 @12 10:00
