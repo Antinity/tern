@@ -17,10 +17,10 @@ struct Fixture {
     client: Arc<Client>,
     events: async_channel::Receiver<Out>,
     _commands: Commands,
-    /// Last, because fields are dropped in this order and Windows does not delete open files.
     root: Root,
 }
 
+/// The folder of a test, deleted when it is over.
 struct Root(std::path::PathBuf);
 
 impl std::ops::Deref for Root {
@@ -32,13 +32,16 @@ impl std::ops::Deref for Root {
 
 impl Drop for Root {
     fn drop(&mut self) {
-        // The library closes its database a moment after its client is gone.
-        for _ in 0..40 {
-            if std::fs::remove_dir_all(&self.0).is_ok() {
-                return;
+        // Tasks hold on to the databases until the runtime of the test ends, which is after this.
+        let root = std::mem::take(&mut self.0);
+        std::thread::spawn(move || {
+            for _ in 0..200 {
+                if std::fs::remove_dir_all(&root).is_ok() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
             }
-            std::thread::sleep(Duration::from_millis(25));
-        }
+        });
     }
 }
 
