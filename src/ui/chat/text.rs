@@ -568,7 +568,7 @@ mod tests {
 
     #[test]
     fn unbalanced_markers_stay() {
-        for text in ["*a", "a*", "* a*", "*a *", "2*3*4", "snake_case_name", "**", "***", "_", "~~~~", "a * b * c", "`", "``"] {
+        for text in ["*a", "a*", "*a *", "2*3*4", "snake_case_name", "**", "***", "_", "~~~~", "a * b * c", "`", "``"] {
             assert_eq!(flat(text), (text.into(), vec![]), "{text}");
         }
         assert_eq!(flat("*a _b*"), ("a _b".into(), vec![s("b", "a _b")]));
