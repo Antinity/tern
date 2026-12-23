@@ -1702,7 +1702,7 @@ impl Render for Conversation {
                 let button = div()
                     .relative()
                     .child(
-                        div().relative().rounded_full().occlude().child(glass::surface("end-glass", 20., &look, &below)).child(
+                        div().relative().rounded_full().block_mouse_except_scroll().child(glass::surface("end-glass", 20., &look, &below)).child(
                             icon_button("to-end", "caret-down", "Newest messages").round().size(40., 18.).color(t.text2).on_click(cx.listener(|this, _, _, cx| this.go_to_end(cx))),
                         ),
                     )
@@ -1726,6 +1726,8 @@ impl Render for Conversation {
                     .bottom_0()
                     .left_0()
                     .w_full()
+                    // The wheel still turns the conversation; nothing else reaches what is behind.
+                    .block_mouse_except_scroll()
                     .child(self.composer.clone())
                     .child(canvas(measure, |_, _, _, _| {}).absolute().inset_0().size_full())
                     .into_any_element()

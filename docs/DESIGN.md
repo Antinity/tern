@@ -14,6 +14,8 @@ everything else is quiet. Customisation changes the character of the app, never 
 * **Shape.** Controls 8, rows 10, cards and popovers 12, dialogs 16, pills and avatars round.
   Bubbles use `look.a.radius`; avatars `look.avatar_radius(size)`.
 * **Spacing** is on a 4 px grid, and everything stands on the lines of the next section.
+* **What floats over the conversation** stands on `glass::surface`, which is solid, frosted or liquid as chosen.
+  What is drawn below it says where it is (`Ctx::below`), because GPUI cannot blur what it has drawn.
 * **Icons** are Phosphor by name (`kit::icon("star", 18., colour)`, `-fill` when active, `-bold` at
   12 px and below). No emoji in chrome. Check the name exists in `assets/icons`.
 * **Emoji** follow the chosen set, so nothing draws them by font: anything people wrote goes through
