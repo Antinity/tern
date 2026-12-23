@@ -360,7 +360,7 @@ impl Live {
                         }
                         break;
                     }
-                    Some(item) = from.recv() => _ = self.take_in(item, NONE),
+                    Some(item) = from.recv() => { self.take_in(item, NONE); }
                 }
             }
         }
