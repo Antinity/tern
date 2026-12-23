@@ -348,7 +348,7 @@ impl Render for Find {
         let followed = self.found().map(|f| f.followed);
         let below = match &self.answer {
             _ if !typing => None,
-            _ if !good => Some(problem("The link of a channel is https://whatsapp.com/channel/ and a code.", cx)),
+            _ if !good => Some(problem("The link of a channel looks like https://whatsapp.com/channel/ followed by a code.", cx)),
             None => Some(row().gap(px(8.)).h(px(20.)).child(spinner(15., cx.look().t.text2, cx)).child(hint("Looking it up", cx)).into_any_element()),
             Some(Err(why)) => Some(problem(why.clone(), cx)),
             Some(Ok(None)) => Some(problem("There is no channel behind this link. It may have been deleted, or a part of the link is missing.", cx)),

@@ -85,6 +85,15 @@ fn facts(meta: &NewsletterMetadata) -> ChannelFacts {
     }
 }
 
+/// Which channels have been left elsewhere, and which of the list are to be filed. A channel that was followed or
+/// left here after the list was asked for is in neither.
+fn compare(before: &[String], now: &[String], list: Vec<NewsletterMetadata>) -> (Vec<String>, Vec<NewsletterMetadata>) {
+    let listed: Vec<String> = list.iter().map(|m| bare(&m.jid.to_string())).collect();
+    let gone = now.iter().filter(|c| before.contains(c) && !listed.contains(c)).cloned().collect();
+    let left = |channel: &String| before.contains(channel) && !now.contains(channel);
+    (gone, list.into_iter().zip(&listed).filter(|(_, channel)| !left(channel)).map(|(m, _)| m).collect())
+}
+
 /// Votes in the order of the options. Each is counted under the digest of the option it is for.
 fn tally(options: &[String], votes: &[([u8; 32], u64)]) -> Vec<u64> {
     if votes.is_empty() {
@@ -329,7 +338,7 @@ impl Live {
         if !post.kind.has_media() {
             return Ok((post, message));
         }
-        self.download(post.chat.clone(), post.id.clone(), false).await;
+        self.download(post.chat.clone(), post.id.clone(), true).await;
         let post = self.keep(self.store.message(&post.chat, &post.id)).flatten().unwrap_or(post);
         if post.detail.media.as_ref().is_none_or(|m| m.path.is_none()) {
             return Err(anyhow!("The file of this post could not be fetched, so it was not forwarded. Check your connection and try again."));
@@ -384,9 +393,10 @@ impl Live {
             for wait in [0, 5, 30, 120] {
                 tokio::time::sleep(Duration::from_secs(wait)).await;
                 let Ok(client) = self.client() else { break };
+                let before = self.followed();
                 match client.newsletter().list_subscribed().await {
                     Ok(list) => {
-                        self.take_list(&client, list).await;
+                        self.take_list(&client, list, &before).await;
                         break;
                     }
                     Err(error) => log::debug!("the channels could not be listed: {error}"),
@@ -396,13 +406,17 @@ impl Live {
         self.state.lock().channels.listing = false;
     }
 
-    async fn take_list(self: &Arc<Self>, client: &Arc<Client>, list: Vec<NewsletterMetadata>) {
+    fn followed(&self) -> Vec<String> {
+        self.keep(self.store.channels(&self.me())).unwrap_or_default().into_iter().map(|c| c.facts.jid).collect()
+    }
+
+    /// `before` are the channels that were followed when the list was asked for. What was followed or left here
+    /// since is not in it, and stays the way it is.
+    async fn take_list(self: &Arc<Self>, client: &Arc<Client>, list: Vec<NewsletterMetadata>, before: &[String]) {
+        let (gone, list) = compare(before, &self.followed(), list);
+        gone.iter().for_each(|channel| self.forget_channel(channel));
         for meta in &list {
             self.keep(self.store.follow(&facts(meta), Some(meta.muted.unwrap_or(true))));
-        }
-        let here = self.keep(self.store.channels(&self.me())).unwrap_or_default();
-        for gone in here.iter().filter(|c| !list.iter().any(|m| bare(&m.jid.to_string()) == c.chat.jid)) {
-            self.forget_channel(&gone.chat.jid);
         }
         self.emit(Out::Chats);
         for meta in &list {
@@ -789,6 +803,21 @@ mod tests {
         assert!(entry(MUSEUM, &p).is_none());
         p.edit = EditAttribute::AdminRevoke;
         assert!(matches!(entry(MUSEUM, &p), Some(Entry::Gone(id, 7)) if id == "3EB07"));
+    }
+
+    #[test]
+    fn a_list_does_not_undo_what_was_done_since_it_was_asked_for() {
+        let channel = |n: u32| format!("12036300000000000{n}@newsletter");
+        let meta = |n: u32| {
+            let about = NewsletterMetadata::builder().jid(channel(n).parse::<Jid>().unwrap()).name(format!("Channel {n}")).subscriber_count(1);
+            about.verification(NewsletterVerification::Unverified).state(NewsletterState::Active).build()
+        };
+        // 1 is still followed, 2 was left on the phone, 3 was left here just now, 4 was followed here just now, and
+        // 5 was followed on the phone.
+        let (gone, list) = compare(&[1, 2, 3].map(channel), &[1, 2, 4].map(channel), [1, 3, 5].map(meta).into());
+        assert_eq!(gone, [channel(2)]);
+        assert_eq!(list.iter().map(|m| facts(m).name).collect::<Vec<_>>(), ["Channel 1", "Channel 5"]);
+        assert!(facts(&meta(1)).link().is_none() && !facts(&meta(1)).verified);
     }
 
     #[test]
