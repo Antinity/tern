@@ -1,0 +1,232 @@
+//! Off-screen driver, for development: plays a script against the real interface and saves pictures.
+//!
+//! `tern --demo --shots script.txt out/` never shows a window. One command per line:
+//!
+//! ```text
+//! size 1180 780          resize the window
+//! mode light|dark        style <name>      set <json of Settings fields>
+//! open <chat name>       pane chats|status|calls|starred   settings <section>
+//! key ctrl-k             type some text
+//! click x y              rclick x y        move x y         drag x1 y1 x2 y2    scroll x y dy
+//! wait 400               shot name         reads name.png at 1x
+//! ```
+//!
+//! Coordinates are window pixels at scale 1, as seen in the saved picture.
+
+use std::path::Path;
+use std::time::Duration;
+
+use gpui::{
+    AnyWindowHandle, AsyncApp, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    PlatformInput, Point, ScrollDelta, ScrollWheelEvent, TouchPhase, Window, point, px, size,
+};
+
+use crate::hub::ActiveHub;
+use crate::settings::change;
+use crate::theme::{Mode, Style};
+use crate::ui::nav;
+use crate::ui::settings::Section;
+use crate::ui::shell::Pane;
+
+pub async fn play(window: AnyWindowHandle, script: String, out: String, cx: &mut AsyncApp) {
+    let result = run(window, &script, Path::new(&out), cx).await;
+    if let Err(error) = &result {
+        eprintln!("shots: {error:#}");
+    }
+    std::process::exit(result.is_err() as i32);
+}
+
+async fn frames(window: AnyWindowHandle, ms: u64, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    // Animations measure real time from the first frame they are drawn in, so frames must be drawn.
+    for _ in 0..=(ms / 16) {
+        window.update(cx, |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        })?;
+        cx.background_executor().timer(Duration::from_millis(16)).await;
+    }
+    Ok(())
+}
+
+fn at(words: &[&str]) -> anyhow::Result<Vec<f32>> {
+    Ok(words.iter().map(|w| w.parse::<f32>()).collect::<Result<_, _>>()?)
+}
+
+fn press(window: &mut Window, cx: &mut gpui::App, p: Point<Pixels>, button: MouseButton) {
+    window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: p, pressed_button: None, modifiers: Modifiers::default() }), cx);
+    window.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent { button, position: p, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }),
+        cx,
+    );
+}
+fn release(window: &mut Window, cx: &mut gpui::App, p: Point<Pixels>, button: MouseButton) {
+    window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position: p, modifiers: Modifiers::default(), click_count: 1 }), cx);
+}
+
+async fn run(window: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    std::fs::create_dir_all(out)?;
+    let text = std::fs::read_to_string(script)?;
+    // The demo account needs a moment to fill the archive.
+    frames(window, 900, cx).await?;
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let (command, rest) = line.split_once(' ').unwrap_or((line, ""));
+        let rest = rest.trim();
+        let words: Vec<&str> = rest.split_whitespace().collect();
+        match command {
+            "size" => {
+                let v = at(&words)?;
+                window.update(cx, |_, w, _| w.resize(size(px(v[0]), px(v[1]))))?;
+            }
+            "mode" => {
+                let mode = if rest == "dark" { Mode::Dark } else { Mode::Light };
+                cx.update(|cx| change(cx, |s| s.appearance.mode = mode));
+            }
+            "style" => {
+                let style = Style::ALL.iter().find(|s| s.label().eq_ignore_ascii_case(rest)).copied().unwrap_or_default();
+                cx.update(|cx| {
+                    change(cx, |s| {
+                        let mode = s.appearance.mode;
+                        s.appearance = style.appearance();
+                        s.appearance.mode = mode;
+                    })
+                });
+            }
+            "set" => {
+                let patch: serde_json::Value = serde_json::from_str(rest)?;
+                cx.update(|cx| {
+                    change(cx, |s| {
+                        let mut all = serde_json::to_value(&*s).unwrap_or_default();
+                        merge(&mut all, patch);
+                        if let Ok(new) = serde_json::from_value(all) {
+                            *s = new;
+                        }
+                    })
+                });
+            }
+            "open" => {
+                let jid = cx.update(|cx| {
+                    let hub = cx.hub();
+                    let h = hub.read(cx);
+                    h.chats.iter().find(|c| c.name.to_lowercase().contains(&rest.to_lowercase())).map(|c| c.jid.clone())
+                });
+                let jid = jid.ok_or_else(|| anyhow::anyhow!("no chat called {rest}"))?;
+                window.update(cx, |_, w, cx| nav::open_chat(jid, w, cx))?;
+            }
+            "pane" => {
+                let pane = match rest {
+                    "status" => Pane::Status,
+                    "calls" => Pane::Calls,
+                    "starred" => Pane::Starred,
+                    _ => Pane::Chats,
+                };
+                window.update(cx, |_, w, cx| nav::shell(w, cx, move |s, w, cx| s.show(pane, w, cx)))?;
+            }
+            "settings" => {
+                let section = match rest {
+                    "appearance" => Section::Appearance,
+                    "chats" => Section::Chats,
+                    "notifications" => Section::Notifications,
+                    "privacy" => Section::Privacy,
+                    "storage" => Section::Storage,
+                    "shortcuts" => Section::Shortcuts,
+                    "about" => Section::About,
+                    _ => Section::Account,
+                };
+                window.update(cx, |_, w, cx| nav::shell(w, cx, move |s, w, cx| s.open_settings(section, w, cx)))?;
+            }
+            "key" => {
+                for k in words {
+                    // The parser wants a static string; the driver exits within the minute.
+                    let k = Keystroke::parse(Box::leak(k.to_owned().into_boxed_str())).map_err(|e| anyhow::anyhow!("{e}"))?;
+                    window.update(cx, |_, w, cx| w.dispatch_keystroke(k, cx))?;
+                    frames(window, 16, cx).await?;
+                }
+            }
+            "type" => {
+                for c in rest.chars() {
+                    let k = Keystroke {
+                        modifiers: Modifiers::default(),
+                        key: if c == ' ' { "space".into() } else { c.to_lowercase().to_string() },
+                        key_char: Some(c.to_string()),
+                        ..Default::default()
+                    };
+                    window.update(cx, |_, w, cx| w.dispatch_keystroke(k, cx))?;
+                }
+            }
+            "move" => {
+                let v = at(&words)?;
+                let p = point(px(v[0]), px(v[1]));
+                window.update(cx, |_, w, cx| {
+                    w.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: p, pressed_button: None, modifiers: Modifiers::default() }), cx)
+                })?;
+            }
+            "click" | "rclick" => {
+                let v = at(&words)?;
+                let p = point(px(v[0]), px(v[1]));
+                let button = if command == "click" { MouseButton::Left } else { MouseButton::Right };
+                window.update(cx, |_, w, cx| press(w, cx, p, button))?;
+                frames(window, 32, cx).await?;
+                window.update(cx, |_, w, cx| release(w, cx, p, button))?;
+            }
+            "drag" => {
+                let v = at(&words)?;
+                let (a, b) = (point(px(v[0]), px(v[1])), point(px(v[2]), px(v[3])));
+                window.update(cx, |_, w, cx| press(w, cx, a, MouseButton::Left))?;
+                for i in 1..=8 {
+                    let f = i as f32 / 8.;
+                    let p = point(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f);
+                    window.update(cx, |_, w, cx| {
+                        w.dispatch_event(
+                            PlatformInput::MouseMove(MouseMoveEvent { position: p, pressed_button: Some(MouseButton::Left), modifiers: Modifiers::default() }),
+                            cx,
+                        )
+                    })?;
+                    frames(window, 16, cx).await?;
+                }
+                window.update(cx, |_, w, cx| release(w, cx, b, MouseButton::Left))?;
+            }
+            "scroll" => {
+                let v = at(&words)?;
+                let event = ScrollWheelEvent {
+                    position: point(px(v[0]), px(v[1])),
+                    delta: ScrollDelta::Pixels(point(px(0.), px(v[2]))),
+                    modifiers: Modifiers::default(),
+                    touch_phase: TouchPhase::Moved,
+                    ..Default::default()
+                };
+                window.update(cx, |_, w, cx| w.dispatch_event(PlatformInput::Scroll(event), cx))?;
+            }
+            "wait" => frames(window, rest.parse()?, cx).await?,
+            "shot" => {
+                frames(window, 260, cx).await?;
+                let (image, scale) = window.update(cx, |_, w, cx| {
+                    w.refresh();
+                    w.draw(cx).clear(cx);
+                    (w.render_to_image(), w.scale_factor())
+                })?;
+                let mut image = image?;
+                if scale > 1.01 {
+                    let (w, h) = ((image.width() as f32 / scale) as u32, (image.height() as f32 / scale) as u32);
+                    image = image::imageops::resize(&image, w, h, image::imageops::FilterType::CatmullRom);
+                }
+                let path = out.join(format!("{rest}.png"));
+                image.save(&path)?;
+                println!("saved {}", path.display());
+            }
+            other => anyhow::bail!("unknown command {other}"),
+        }
+        frames(window, 48, cx).await?;
+    }
+    Ok(())
+}
+
+fn merge(into: &mut serde_json::Value, patch: serde_json::Value) {
+    match (into, patch) {
+        (serde_json::Value::Object(a), serde_json::Value::Object(b)) => {
+            for (k, v) in b {
+                merge(a.entry(k).or_insert(serde_json::Value::Null), v);
+            }
+        }
+        (a, b) => *a = b,
+    }
+}

@@ -47,7 +47,7 @@ open = "5"
 mime_guess2 = "2"
 unicode-segmentation = "1"
 smallvec = "1"
-rust-embed = "8"
+rust-embed = { version = "8", features = ["include-exclude"] }
 ogg = "0.9"
 ropus = "0.14"
 cpal = "0.18"

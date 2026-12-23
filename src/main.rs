@@ -1,3 +1,315 @@
-mod audio; mod model; mod motion; mod settings; mod store; mod theme; mod wa;
-mod ui { pub fn apply_look(_: &mut gpui::App) {} }
-fn main() {}
+//! Tern: a native WhatsApp client for Windows.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod assets;
+mod audio;
+mod hub;
+mod model;
+mod motion;
+mod notify;
+mod platform;
+mod settings;
+#[cfg(feature = "shots")]
+mod shots;
+mod store;
+mod theme;
+mod ui;
+mod wa;
+
+use std::sync::Arc;
+
+use anyhow::Context as _;
+use gpui::{App, AppContext, Bounds, QuitMode, TitlebarOptions, Window, WindowBounds, WindowOptions, point, px, size};
+
+use crate::hub::{ActiveHub, Hub};
+use crate::settings::{Settings, SettingsGlobal};
+use crate::store::Store;
+use crate::ui::nav;
+use crate::ui::shell::Shell;
+use crate::wa::{Command, Paths, Policy};
+
+#[derive(Clone, Debug, Default)]
+struct Args {
+    demo: bool,
+    hidden: bool,
+    /// A second account lives in its own folder with its own window.
+    profile: Option<String>,
+    /// Script for the off-screen driver, and where it saves its pictures.
+    shots: Option<(String, String)>,
+}
+
+impl Args {
+    fn parse(mut args: impl Iterator<Item = String>) -> anyhow::Result<Self> {
+        let mut out = Self::default();
+        while let Some(a) = args.next() {
+            match a.as_str() {
+                "--demo" => out.demo = true,
+                "--hidden" => out.hidden = true,
+                "--profile" => {
+                    let name = args.next().context("--profile needs a name")?;
+                    let ok = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+                    anyhow::ensure!(ok, "a profile name may only have letters, digits, - and _");
+                    out.profile = Some(name);
+                }
+                "--shots" => {
+                    let script = args.next().context("--shots needs a script")?;
+                    out.shots = Some((script, args.next().unwrap_or_else(|| "shots".into())));
+                }
+                other => anyhow::bail!("unknown option {other}"),
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn main() {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,tern=info")).init();
+    if let Err(error) = run() {
+        log::error!("{error:#}");
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("Tern could not start")
+            .set_description(format!("{error:#}"))
+            .show();
+        std::process::exit(1);
+    }
+}
+
+fn run() -> anyhow::Result<()> {
+    let args = Args::parse(std::env::args().skip(1))?;
+    let profile = args.profile.clone().unwrap_or_else(|| if args.demo { "demo" } else { "main" }.into());
+    let scripted = args.shots.is_some();
+    let instance = if scripted {
+        None
+    } else {
+        match platform::only_instance(&profile) {
+            Some(i) => Some(i),
+            None => return Ok(()),
+        }
+    };
+    // The driver starts from nothing every time, so its pictures can be compared.
+    let root = if scripted {
+        let dir = std::env::temp_dir().join(format!("tern-shots-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        dir
+    } else {
+        platform::data_dir(&profile)?
+    };
+    let paths = Arc::new(Paths { root: root.clone() });
+    for dir in [paths.media(), paths.avatars()] {
+        std::fs::create_dir_all(dir)?;
+    }
+    let settings = Settings::load(&paths.settings());
+    let backend_store = Arc::new(Store::open(&paths.archive())?);
+    // The interface reads through its own connection, so a history import never makes it wait.
+    let store = Arc::new(Store::open(&paths.archive())?);
+
+    let app = gpui_platform::application().with_assets(assets::Assets).with_quit_mode(QuitMode::Explicit);
+    app.run(move |cx: &mut App| {
+        cx.set_app_identity("app.tern.desktop", "Tern");
+        assets::load_fonts(cx);
+        cx.set_global(SettingsGlobal { value: settings.clone(), path: paths.settings() });
+        ui::init(cx);
+
+        let (backend, events) = wa::start(paths.clone(), backend_store, Policy::of(&settings), args.demo);
+        let hub = Hub::install(store, backend, events, root.clone(), args.demo, cx);
+        if !scripted {
+            notify::install(cx);
+        }
+        cx.on_app_quit(move |cx| {
+            hub.update(cx, |h, _| {
+                h.flush();
+                h.send(Command::Shutdown);
+            });
+            let wait = cx.background_executor().timer(std::time::Duration::from_millis(600));
+            async move { wait.await }
+        })
+        .detach();
+
+        let options = window_options(&settings, args.hidden && settings.close_to_tray, scripted, cx);
+        let opened = cx.open_window(options, |window, cx| {
+            let shell = cx.new(|cx| Shell::new(window, cx));
+            cx.new(|cx| gpui_component::Root::new(shell, window, cx))
+        });
+        let (settings, args) = (settings.clone(), args.clone());
+        cx.spawn(async move |cx| {
+            let window = match opened.await {
+                Ok(w) => w,
+                Err(error) => {
+                    log::error!("opening the window: {error:#}");
+                    cx.update(|cx| cx.quit());
+                    return;
+                }
+            };
+            #[cfg(feature = "shots")]
+            if let Some((script, out)) = args.shots {
+                shots::play(window.into(), script, out, cx).await;
+                return;
+            }
+            let _ = args;
+            window
+                .update(cx, |_, window, cx| {
+                    apply_window_settings(&settings, window);
+                    tray::install(window, instance, cx);
+                })
+                .ok();
+        })
+        .detach();
+    });
+    Ok(())
+}
+
+fn window_options(s: &Settings, hidden: bool, scripted: bool, cx: &App) -> WindowOptions {
+    let fallback = Bounds::centered(None, size(px(1180.), px(780.)), cx);
+    // A place on a monitor that is gone would open the window out of reach.
+    let saved = s
+        .window
+        .map(|[x, y, w, h]| Bounds::new(point(px(x), px(y)), size(px(w.max(480.)), px(h.max(420.)))))
+        .filter(|b| cx.displays().iter().any(|d| d.bounds().contains(&(b.origin + point(px(60.), px(20.))))));
+    let bounds = saved.unwrap_or(fallback);
+    WindowOptions {
+        window_bounds: Some(if s.maximized && !scripted { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) }),
+        titlebar: Some(TitlebarOptions { title: Some("Tern".into()), appears_transparent: true, traffic_light_position: None }),
+        window_min_size: Some(size(px(420.), px(420.))),
+        focus: !hidden && !scripted,
+        show: !hidden && !scripted,
+        app_id: Some("app.tern.desktop".into()),
+        ..Default::default()
+    }
+}
+
+/// The preferences that change the window itself rather than what is drawn in it.
+pub fn apply_window_settings(s: &Settings, window: &Window) {
+    platform::block_capture(window, s.block_capture);
+    platform::keep_on_top(window, s.on_top);
+}
+
+/// The icon beside the clock, and what comes back through it.
+mod tray {
+    use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+    use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+
+    use super::*;
+
+    enum Ask {
+        Show,
+        Quit,
+    }
+
+    struct Tray {
+        _icon: tray_icon::TrayIcon,
+        _instance: Option<platform::Instance>,
+    }
+    impl gpui::Global for Tray {}
+
+    pub fn install(window: &mut Window, instance: Option<platform::Instance>, cx: &mut App) {
+        let (tx, rx) = async_channel::unbounded();
+        let menu = Menu::new();
+        let (show, quit) = (MenuItem::new("Open Tern", true, None), MenuItem::new("Quit", true, None));
+        let _ = menu.append_items(&[&show, &PredefinedMenuItem::separator(), &quit]);
+        let quit_id = quit.id().clone();
+        let sender = tx.clone();
+        MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| {
+            let _ = sender.try_send(if e.id == quit_id { Ask::Quit } else { Ask::Show });
+        })));
+        let sender = tx.clone();
+        TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+                let _ = sender.try_send(Ask::Show);
+            }
+        }));
+        if let Some(i) = &instance {
+            i.on_show(move || {
+                let _ = tx.try_send(Ask::Show);
+            });
+        }
+        let icon = assets::Assets::get("app/tray.png")
+            .and_then(|f| image::load_from_memory(&f.data).ok())
+            .map(|i| i.into_rgba8())
+            .and_then(|i| {
+                let (w, h) = i.dimensions();
+                tray_icon::Icon::from_rgba(i.into_raw(), w, h).ok()
+            });
+        let mut builder = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("Tern").with_menu_on_left_click(false);
+        if let Some(icon) = icon {
+            builder = builder.with_icon(icon);
+        }
+        match builder.build() {
+            Ok(icon) => cx.set_global(Tray { _icon: icon, _instance: instance }),
+            Err(error) => log::error!("tray icon: {error}"),
+        }
+
+        window
+            .spawn(cx, async move |cx| {
+                while let Ok(ask) = rx.recv().await {
+                    let done = cx.update(|window, cx| match ask {
+                        Ask::Show => {
+                            platform::show_window(window);
+                            window.activate_window();
+                        }
+                        Ask::Quit => cx.quit(),
+                    });
+                    if done.is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+
+        // The unread count on the taskbar button follows the hub.
+        let hub = cx.hub();
+        let mut shown = u32::MAX;
+        window
+            .observe(&hub, cx, move |hub, window, cx| {
+                let unread = hub.read(cx).unread_total();
+                if unread != shown {
+                    shown = unread;
+                    platform::set_badge(window, unread);
+                }
+            })
+            .detach();
+        window
+            .subscribe(&hub, cx, |_, event, window, _| {
+                if let crate::hub::HubEvent::Arrived { .. } = event
+                    && !window.is_window_active()
+                    && platform::is_visible(window)
+                {
+                    platform::ask_attention(window);
+                }
+            })
+            .detach();
+        let handle = window.window_handle();
+        cx.on_system_notification_response(move |response, cx| {
+            let Some((chat, id)) = notify::parse_tag(&response.tag) else { return };
+            let (chat, id) = (chat.to_owned(), id.to_owned());
+            if response.action_id.as_deref() == Some("read") {
+                cx.hub().read(cx).send(Command::MarkRead(chat));
+                return;
+            }
+            handle
+                .update(cx, |_, window, cx| {
+                    platform::show_window(window);
+                    window.activate_window();
+                    nav::open_message(chat, id, window, cx);
+                })
+                .ok();
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(line: &str) -> anyhow::Result<Args> {
+        Args::parse(line.split_whitespace().map(str::to_owned))
+    }
+
+    #[test]
+    fn arguments() {
+        assert!(parse("--demo --hidden").unwrap().demo);
+        assert_eq!(parse("--profile work").unwrap().profile.as_deref(), Some("work"));
+        assert!(parse("--profile ../x").is_err());
+        assert!(parse("--nope").is_err());
+    }
+}

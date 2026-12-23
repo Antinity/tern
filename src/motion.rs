@@ -2,13 +2,30 @@
 
 use std::time::Duration;
 
-use gpui::{Animation, AnimationExt, AnyElement, ElementId, IntoElement, Styled, ease_out_quint, px, prelude::*};
+use gpui::{Animation, AnimationExt, AnyElement, ElementId, IntoElement, Styled, ease_out_quint, px};
 
 use crate::theme::{Effect, Look};
 
 impl Look {
     pub fn duration(&self, base_ms: u64) -> Duration {
+        if self.still {
+            return Duration::ZERO;
+        }
         Duration::from_millis((base_ms as f32 / self.a.motion.speed.clamp(0.25, 4.0)) as u64)
+    }
+
+    /// Draws something part of the way in or out: `p` is 0 when it is away and 1 when it has arrived.
+    pub fn place<E: IntoElement + Styled + 'static>(&self, el: E, effect: Effect, p: f32, toward: f32) -> AnyElement {
+        if p >= 1. {
+            return el.into_any_element();
+        }
+        let el = el.opacity(p);
+        match effect {
+            Effect::None | Effect::Fade | Effect::Unfold => el.into_any_element(),
+            Effect::Rise => el.relative().top(px(8. * (1. - p))).into_any_element(),
+            Effect::Slide => el.relative().left(px(20. * toward * (1. - p))).into_any_element(),
+            Effect::Spring => el.relative().top(px(14. * (1. - overshoot(p)))).into_any_element(),
+        }
     }
 }
 

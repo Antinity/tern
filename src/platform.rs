@@ -1,0 +1,267 @@
+//! What Tern asks of Windows directly.
+
+use std::path::PathBuf;
+
+use gpui::Window;
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, WAIT_OBJECT_0};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::Registry::{
+    HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
+};
+use windows::Win32::System::Threading::{CreateEventW, CreateMutexW, INFINITE, SetEvent, WaitForSingleObject};
+use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateIconFromResourceEx, DestroyIcon, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx, HICON, HWND_NOTOPMOST,
+    HWND_TOPMOST, IsIconic, IsWindowVisible, LR_DEFAULTCOLOR, SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_RESTORE, SW_SHOW,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow, SetWindowDisplayAffinity,
+    SetWindowPos, ShowWindow, SystemParametersInfoW, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+};
+use windows::core::{HSTRING, PCWSTR, w};
+
+/// Whether "Show animations in Windows" is on.
+pub fn animations_on() -> bool {
+    let mut on = windows::core::BOOL(1);
+    // SAFETY: the pointer is to a live BOOL, which is what this query writes.
+    let asked = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(&mut on as *mut _ as *mut _),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    asked.is_err() || on.as_bool()
+}
+
+fn hwnd(window: &Window) -> Option<HWND> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Win32(h) => Some(HWND(h.hwnd.get() as *mut _)),
+        _ => None,
+    }
+}
+
+/// Hides the window; the tray icon brings it back. False when that is not possible.
+pub fn hide_window(window: &Window) -> bool {
+    let Some(h) = hwnd(window) else { return false };
+    // SAFETY: the handle belongs to a window of this thread.
+    let _ = unsafe { ShowWindow(h, SW_HIDE) };
+    true
+}
+
+pub fn show_window(window: &Window) {
+    let Some(h) = hwnd(window) else { return };
+    // SAFETY: as above.
+    unsafe {
+        let _ = ShowWindow(h, if IsIconic(h).as_bool() { SW_RESTORE } else { SW_SHOW });
+        let _ = SetForegroundWindow(h);
+    }
+}
+
+pub fn is_visible(window: &Window) -> bool {
+    // SAFETY: as above.
+    hwnd(window).is_some_and(|h| unsafe { IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() })
+}
+
+/// Makes the window invisible to screenshots and screen sharing.
+pub fn block_capture(window: &Window, on: bool) {
+    if let Some(h) = hwnd(window) {
+        // SAFETY: as above.
+        let done = unsafe { SetWindowDisplayAffinity(h, if on { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) };
+        if let Err(error) = done {
+            log::warn!("capture protection: {error}");
+        }
+    }
+}
+
+pub fn keep_on_top(window: &Window, on: bool) {
+    if let Some(h) = hwnd(window) {
+        let place = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        // SAFETY: as above.
+        let _ = unsafe { SetWindowPos(h, Some(place), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+    }
+}
+
+/// Flashes the taskbar button until the window comes to the front.
+pub fn ask_attention(window: &Window) {
+    if let Some(h) = hwnd(window) {
+        let info = FLASHWINFO {
+            cbSize: size_of::<FLASHWINFO>() as u32,
+            hwnd: h,
+            dwFlags: FLASHW_TRAY | FLASHW_TIMERNOFG,
+            uCount: 3,
+            dwTimeout: 0,
+        };
+        // SAFETY: the struct is complete and only read.
+        let _ = unsafe { FlashWindowEx(&info) };
+    }
+}
+
+/// Puts a dot with the unread count on the taskbar button, or clears it.
+pub fn set_badge(window: &Window, unread: u32) {
+    let Some(h) = hwnd(window) else { return };
+    // SAFETY: COM is initialised by gpui on this thread; the icon outlives the call that copies it.
+    unsafe {
+        let Ok(bar) = CoCreateInstance::<_, ITaskbarList3>(&TaskbarList, None, CLSCTX_INPROC_SERVER) else { return };
+        if unread == 0 {
+            let _ = bar.SetOverlayIcon(h, HICON::default(), PCWSTR::null());
+            return;
+        }
+        let png = badge_png(unread);
+        if let Ok(icon) = CreateIconFromResourceEx(&png, true, 0x0003_0000, 32, 32, LR_DEFAULTCOLOR) {
+            let _ = bar.SetOverlayIcon(h, icon, &HSTRING::from(format!("{unread} unread")));
+            let _ = DestroyIcon(icon);
+        }
+    }
+}
+
+/// Digits as 3×5 dots: enough for a badge, and no font needs loading for it.
+const DIGITS: [u16; 10] = [
+    0b111_101_101_101_111, 0b010_110_010_010_111, 0b111_001_111_100_111, 0b111_001_111_001_111, 0b101_101_111_001_001,
+    0b111_100_111_001_111, 0b111_100_111_101_111, 0b111_001_010_010_010, 0b111_101_111_101_111, 0b111_101_111_001_111,
+];
+
+fn badge_png(unread: u32) -> Vec<u8> {
+    let text: Vec<usize> = unread.min(99).to_string().bytes().map(|b| (b - b'0') as usize).collect();
+    let scale = if text.len() == 1 { 4 } else { 3 };
+    let width = (text.len() * 4 - 1) * scale;
+    let (left, top) = ((32 - width) / 2, (32 - 5 * scale) / 2);
+    let image = image::RgbaImage::from_fn(32, 32, |x, y| {
+        let (dx, dy) = (x as f32 - 15.5, y as f32 - 15.5);
+        let cover = (15.5 - (dx * dx + dy * dy).sqrt() + 0.5).clamp(0., 1.);
+        let (px, py) = ((x as usize).checked_sub(left), (y as usize).checked_sub(top));
+        let lit = match (px, py) {
+            (Some(px), Some(py)) if px < width && py < 5 * scale => {
+                let (cell, column, line) = (px / (4 * scale), px % (4 * scale) / scale, py / scale);
+                column < 3 && DIGITS[text[cell]] >> (14 - (line * 3 + column)) & 1 == 1
+            }
+            _ => false,
+        };
+        if lit { image::Rgba([255, 255, 255, 255]) } else { image::Rgba([225, 48, 48, (cover * 255.) as u8]) }
+    });
+    let mut out = std::io::Cursor::new(vec![]);
+    // Writing to memory cannot fail.
+    let _ = image.write_to(&mut out, image::ImageFormat::Png);
+    out.into_inner()
+}
+
+// ---- starting with Windows ----------------------------------------------------------------------
+
+const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+
+pub fn starts_with_windows() -> bool {
+    // SAFETY: only the presence of the value is asked for.
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN, w!("Tern"), RRF_RT_REG_SZ, None, None, None) }.is_ok()
+}
+
+pub fn start_with_windows(on: bool) -> anyhow::Result<()> {
+    if on {
+        let exe = std::env::current_exe()?;
+        let command = HSTRING::from(format!("\"{}\" --hidden", exe.display()));
+        let bytes = (command.len() as u32 + 1) * 2;
+        // SAFETY: the string is null-terminated and `bytes` counts the terminator.
+        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, RUN, w!("Tern"), REG_SZ.0, Some(command.as_ptr() as *const _), bytes) }.ok()?;
+    } else if starts_with_windows() {
+        // SAFETY: deletes only Tern's own value.
+        unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, w!("Tern")) }.ok()?;
+    }
+    Ok(())
+}
+
+// ---- one instance -------------------------------------------------------------------------------
+
+/// Held for as long as this is the running Tern for a profile.
+pub struct Instance {
+    _mutex: HANDLE,
+    show: HANDLE,
+}
+// SAFETY: kernel handles may be used from any thread.
+unsafe impl Send for Instance {}
+unsafe impl Sync for Instance {}
+
+/// `None` when Tern already runs with this profile; that one is asked to come forward.
+pub fn only_instance(profile: &str) -> Option<Instance> {
+    let name = |what: &str| HSTRING::from(format!("Local\\Tern-{what}-{profile}"));
+    // SAFETY: names are valid strings; a failed call only means we go on without the guard.
+    unsafe {
+        let show = CreateEventW(None, false, false, &name("show")).ok()?;
+        let mutex = CreateMutexW(None, true, &name("one")).ok()?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let _ = SetEvent(show);
+            let _ = CloseHandle(mutex);
+            return None;
+        }
+        Some(Instance { _mutex: mutex, show })
+    }
+}
+
+impl Instance {
+    /// Calls back every time someone starts Tern again.
+    pub fn on_show(&self, f: impl Fn() + Send + 'static) {
+        let show = self.show.0 as usize;
+        std::thread::spawn(move || {
+            loop {
+                // SAFETY: the event lives as long as the process.
+                if unsafe { WaitForSingleObject(HANDLE(show as *mut _), INFINITE) } != WAIT_OBJECT_0 {
+                    break;
+                }
+                f();
+            }
+        });
+    }
+}
+
+// ---- places -------------------------------------------------------------------------------------
+
+/// `%APPDATA%\Tern\<profile>`: archive, session, settings and media.
+pub fn data_dir(profile: &str) -> anyhow::Result<PathBuf> {
+    let base = directories::BaseDirs::new().ok_or_else(|| anyhow::anyhow!("Windows did not say where app data goes"))?;
+    let dir = base.data_dir().join("Tern").join(profile);
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// The text in a picture, read by the recogniser built into Windows.
+pub fn read_text(bytes: &[u8]) -> anyhow::Result<String> {
+    use windows::Graphics::Imaging::BitmapDecoder;
+    use windows::Media::Ocr::OcrEngine;
+    use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
+    let stream = InMemoryRandomAccessStream::new()?;
+    let writer = DataWriter::CreateDataWriter(&stream)?;
+    writer.WriteBytes(bytes)?;
+    writer.StoreAsync()?.join()?;
+    writer.FlushAsync()?.join()?;
+    writer.DetachStream()?;
+    stream.Seek(0)?;
+    let bitmap = BitmapDecoder::CreateAsync(&stream)?.join()?.GetSoftwareBitmapAsync()?.join()?;
+    let engine = OcrEngine::TryCreateFromUserProfileLanguages()?;
+    let lines = engine.RecognizeAsync(&bitmap)?.join()?.Lines()?;
+    let mut out = vec![];
+    for line in lines {
+        out.push(line.Text()?.to_string());
+    }
+    Ok(out.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn badges_are_pngs_of_the_right_size() {
+        for n in [1, 9, 10, 250] {
+            let image = image::load_from_memory(&badge_png(n)).unwrap().to_rgba8();
+            assert_eq!(image.dimensions(), (32, 32));
+            assert!(image.pixels().any(|p| p.0 == [255, 255, 255, 255]), "{n} has no digits");
+            assert_eq!(image.get_pixel(0, 0).0[3], 0, "corners are clear");
+        }
+    }
+
+    #[test]
+    fn a_second_instance_steps_aside() {
+        let profile = format!("test-{}", std::process::id());
+        let first = only_instance(&profile);
+        assert!(first.is_some());
+        assert!(only_instance(&profile).is_none());
+    }
+}
