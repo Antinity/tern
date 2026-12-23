@@ -248,11 +248,11 @@ impl Hub {
 
     // ---- sending ----------------------------------------------------------------------------
 
-    /// Sends text, or holds it for as long as it may still be taken back.
+    /// Sends text, or holds it for as long as it may still be taken back. The chat's draft is left
+    /// alone: this is also how a status is answered.
     pub fn send_text(&mut self, chat: &str, text: String, quote: Option<String>, mentions: Vec<String>, cx: &mut Context<Self>) {
         let s = cx.settings();
         let (hold, preview) = (s.undo_send, s.link_previews);
-        self.set_draft(chat, "", None, cx);
         if hold == 0 {
             self.send(Command::Send { chat: chat.to_owned(), text, quote, mentions, preview });
             return;
