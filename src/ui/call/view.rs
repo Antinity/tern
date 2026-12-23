@@ -625,7 +625,7 @@ impl CallView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ink),
             )
-            .child(row().h(px(18.)).gap(px(5.)).text_size(px(12.5)).line_height(px(18.)).text_color(quiet).child(second))
+            .child(row().h(px(18.)).gap(px(5.)).text_size(px(12.)).line_height(px(18.)).text_color(quiet).child(second))
     }
 
     /// 02:13, Calling, or why it is over; and that nobody can hear them.

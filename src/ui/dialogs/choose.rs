@@ -452,7 +452,7 @@ impl Choose {
                 grow()
                     .child(
                         div()
-                            .text_size(px(13.5))
+                            .text_size(px(14.))
                             .line_height(px(19.))
                             .font_weight(FontWeight::MEDIUM)
                             .overflow_hidden()

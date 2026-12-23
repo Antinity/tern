@@ -408,6 +408,10 @@ impl Live {
             mine = quote.from_me && ChatKind::of(chat) == ChatKind::Group;
         }
         for (user, name) in &mut detail.mentions {
+            if user == user_of(EVERYONE) {
+                mine = true;
+                continue;
+            }
             let server = if name == convert::HIDDEN { "lid" } else { "s.whatsapp.net" };
             let jid = self.store.canonical(&format!("{user}@{server}"));
             mine |= jid == me;

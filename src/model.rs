@@ -550,6 +550,9 @@ pub enum Connection {
 }
 
 /// The user part of a JID, without server or device.
+/// Stands for all members of a group among the people that a message names, where it is written as `@all`.
+pub const EVERYONE: &str = "all@everyone";
+
 pub fn user_of(jid: &str) -> &str {
     let user = jid.split('@').next().unwrap_or(jid);
     user.split(':').next().unwrap_or(user)

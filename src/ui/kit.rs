@@ -619,7 +619,7 @@ impl RenderOnce for Button {
         let look = cx.look();
         let t = &look.t;
         let (bg, hover, press, ink) = match self.tone {
-            Tone::Primary => (t.accent, t.accent.opacity(0.9), t.accent.opacity(0.78), t.accent_text),
+            Tone::Primary => (t.fill, t.fill.opacity(0.9), t.fill.opacity(0.78), t.accent_text),
             Tone::Plain => (t.field, t.press, t.selected, t.text),
             Tone::Quiet => (gpui::transparent_black(), t.hover, t.press, t.accent_ink),
             Tone::Danger => (t.danger.opacity(0.14), t.danger.opacity(0.22), t.danger.opacity(0.3), t.danger),
@@ -815,7 +815,7 @@ impl RenderOnce for Segmented {
                     .rounded(px(6.))
                     .border_1()
                     .border_color(gpui::transparent_black())
-                    .text_size(px(12.5))
+                    .text_size(px(13.))
                     .font_weight(if on { FontWeight::MEDIUM } else { FontWeight::NORMAL })
                     .text_color(if on { t.text } else { t.text2 })
                     .whitespace_nowrap()
@@ -969,7 +969,7 @@ pub fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool, 
         .border_1()
         .border_color(gpui::transparent_black())
         .bg(if on { t.accent.opacity(0.16) } else { t.field })
-        .text_size(px(12.5))
+        .text_size(px(13.))
         .font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
         .text_color(if on { t.accent_ink } else { t.text2 })
         .whitespace_nowrap()
@@ -1152,7 +1152,7 @@ pub fn count(n: u32, quiet: bool, cx: &App) -> Div {
         .h(px(19.))
         .px(px(5.))
         .rounded(px(9.5))
-        .bg(if quiet { t.text.opacity(0.28) } else { t.accent })
+        .bg(if quiet { t.text3 } else { t.fill })
         .text_color(if quiet { t.sidebar } else { t.accent_text })
         .text_size(px(11.))
         .line_height(px(19.))

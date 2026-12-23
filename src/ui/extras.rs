@@ -534,7 +534,7 @@ fn columns(id: &'static str, values: &[u32], label: impl Fn(usize) -> String, na
                 .aria_label(said)
                 .role(gpui::Role::Image)
                 .child(div().h(px(HIGH)).w_full().flex().items_end().child(div().w_full().h(px(tall)).rounded_t(px(3.)).bg(color)))
-                .child(div().h(px(14.)).text_size(px(10.5)).line_height(px(14.)).text_color(t.text3).whitespace_nowrap().child(label(i)))
+                .child(div().h(px(14.)).text_size(px(11.)).line_height(px(14.)).text_color(t.text3).whitespace_nowrap().child(label(i)))
         }))
         .into_any_element()
 }

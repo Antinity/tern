@@ -496,7 +496,7 @@ impl Live {
         };
         if !mentioned.is_empty() {
             let mut context = wa::ContextInfo::default();
-            context.mentioned_jid = mentioned;
+            convert::name_people(&mut context, &mentioned);
             if message.kind == Kind::Text {
                 content = wa::Message::text_with_context(text.to_owned(), context);
             } else {

@@ -25,7 +25,7 @@ use self::popup::Popup;
 use self::tray::Item;
 use self::voice::Voice;
 use crate::hub::{ActiveHub, HubEvent};
-use crate::model::{Activity, ChatKind, Message, Written, user_of};
+use crate::model::{Activity, ChatKind, EVERYONE, Message, Written, user_of};
 use crate::motion::enter;
 use crate::settings::ActiveSettings;
 use crate::store::name_mentions;
@@ -357,7 +357,10 @@ impl Composer {
     fn link_people(&mut self, cx: &mut Context<Self>) {
         let hub = cx.hub();
         let people: Vec<(String, String)> = match hub.read(cx).groups.get(&self.chat) {
-            Some(g) => g.members.iter().filter(|m| !m.me).map(|m| (m.name.clone(), m.jid.clone())).collect(),
+            Some(g) => {
+                let all = popup::may_name_all(g).then(|| (user_of(EVERYONE).to_owned(), EVERYONE.to_owned()));
+                g.members.iter().filter(|m| !m.me).map(|m| (m.name.clone(), m.jid.clone())).chain(all).collect()
+            }
             None => return,
         };
         self.input.update(cx, |s, cx| {
@@ -741,7 +744,7 @@ impl Composer {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .text_size(px(12.5))
+                            .text_size(px(13.))
                             .line_height(px(17.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(ink)
@@ -750,7 +753,7 @@ impl Composer {
                     .child(
                         row()
                             .gap(px(4.))
-                            .text_size(px(12.5))
+                            .text_size(px(13.))
                             .line_height(px(17.))
                             .text_color(t.text2)
                             .children(message.kind.icon().map(|i| icon(i, 13., t.text2)))

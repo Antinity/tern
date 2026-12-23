@@ -674,8 +674,8 @@ impl Sidebar {
                             .child(
                                 div()
                                     .relative()
-                                    .top(drop(13., 11.5))
-                                    .text_size(px(11.5))
+                                    .top(drop(13., 12.))
+                                    .text_size(px(12.))
                                     .text_color(if unread > 0 { t.accent_ink } else { t.text3 })
                                     .child(if unread > 0 { fmt::badge(unread) } else { n.to_string() }),
                             )

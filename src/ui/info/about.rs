@@ -289,7 +289,7 @@ impl Info {
                 .role(Role::Button)
                 .aria_label(label)
                 .child(icon(glyph, 19., t.accent_ink))
-                .child(div().text_size(px(11.5)).line_height(px(15.)).text_color(if on { t.accent_ink } else { t.text2 }).child(label))
+                .child(div().text_size(px(12.)).line_height(px(15.)).text_color(if on { t.accent_ink } else { t.text2 }).child(label))
         };
         let (mute, pin, look) = (jid.to_owned(), jid.to_owned(), jid.to_owned());
         // Nobody is told about what they write to themselves.

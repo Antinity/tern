@@ -305,7 +305,7 @@ pub fn lines(look: &Look) -> (f32, f32, f32) {
 
 /// The time at the end of a row's first line, on the baseline of the name.
 pub fn when(text: impl Into<SharedString>, color: gpui::Hsla) -> gpui::Div {
-    div().relative().top(drop(14., 11.5)).flex_none().text_size(px(11.5)).text_color(color).child(text.into())
+    div().relative().top(drop(14., 12.)).flex_none().text_size(px(12.)).text_color(color).child(text.into())
 }
 
 /// The words of a row, to open its menu beside it and leave the picture in sight.
@@ -384,7 +384,7 @@ fn marks(chat: &Chat, muted: bool, look: &Look, cx: &App) -> gpui::Div {
                     .items_center()
                     .justify_center()
                     .rounded(px(10.))
-                    .bg(t.accent)
+                    .bg(t.fill)
                     .child(icon("at", 12., t.accent_text)),
             )
         })

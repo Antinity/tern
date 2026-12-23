@@ -8,6 +8,7 @@ mod emoji;
 mod hub;
 mod icon;
 mod install;
+mod journal;
 mod model;
 mod motion;
 mod notify;
@@ -86,7 +87,7 @@ impl Args {
 }
 
 fn main() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,tern=info")).init();
+    journal::start();
     if let Err(error) = run() {
         log::error!("{error:#}");
         // A script would wait for ever for somebody to close it.
@@ -133,7 +134,9 @@ fn run() -> anyhow::Result<()> {
         std::fs::create_dir_all(&dir)?;
         dir
     } else {
-        platform::data_dir(&profile)?
+        let dir = platform::data_dir(&profile)?;
+        journal::keep(&dir);
+        dir
     };
     let paths = Arc::new(Paths { root: root.clone() });
     for dir in [paths.media(), paths.avatars()] {

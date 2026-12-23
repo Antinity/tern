@@ -130,6 +130,7 @@ pub const INDEX: &[Entry] = &[
     e(About, 1, concat!("Made by ", env!("CARGO_PKG_AUTHORS")), "author maker developer contributor"),
     e(About, 1, "Source code", "github repository"),
     e(About, 1, "Report a problem", "bug issue feedback github suggest"),
+    e(About, 1, "Log file", "error crash debug problem"),
     e(About, 1, "What is new", "changelog versions releases update"),
     e(About, 2, "Open source", "licences licenses legal credits"),
 ];

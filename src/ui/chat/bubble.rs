@@ -570,6 +570,7 @@ fn follow(ctx: &Ctx) -> Option<Follow> {
     ctx.view.as_ref()?;
     Some(Rc::new(|target: &Target, window: &mut Window, cx: &mut App| match target {
         Target::Url(url) => text::open_url(url),
+        Target::Person(user) if user == user_of(EVERYONE) => window.dispatch_action(Box::new(crate::ui::ToggleInfo), cx),
         Target::Person(user) => {
             let hub = cx.hub();
             let hub = hub.read(cx);
@@ -720,7 +721,7 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_size(px(12.5))
+                .text_size(px(13.))
                 .line_height(px(18.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ink)

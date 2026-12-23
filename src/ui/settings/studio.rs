@@ -59,7 +59,7 @@ fn tag(from: Option<Style>, cx: &App) -> Div {
         .px(px(6.))
         .rounded(px(5.))
         .bg(t.field)
-        .text_size(px(10.5))
+        .text_size(px(11.))
         .line_height(px(16.))
         .text_color(t.text2)
         .child(from.map_or("Custom", Style::label))

@@ -149,7 +149,7 @@ impl CallsPane {
                 .rounded(px(8.))
                 .border_1()
                 .border_color(gpui::transparent_black())
-                .bg(t.accent)
+                .bg(t.fill)
                 .text_color(t.accent_text)
                 .font_weight(FontWeight::MEDIUM)
                 .cursor_pointer()
@@ -301,7 +301,7 @@ fn ended(when: String, video: bool, t: &crate::theme::Tokens) -> gpui::Div {
         .items_end()
         .gap(px(1.))
         // Centred, smaller text stands higher than the name; this puts both on one baseline.
-        .child(div().h(px(20.)).line_height(px(20.)).pt(px(1.)).text_size(px(11.5)).text_color(t.text3).child(when))
+        .child(div().h(px(20.)).line_height(px(20.)).pt(px(1.)).text_size(px(12.)).text_color(t.text3).child(when))
         .child(row().h(px(19.)).child(icon(if video { "video-camera" } else { "phone" }, 16., t.text3)))
 }
 

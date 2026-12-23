@@ -6,6 +6,26 @@ What changed for people who use Tern. The format follows
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-23
+
+### Added
+
+- Messages of businesses have their title, picture, small print and buttons. Codes are copied, links opened, quick
+  replies sent, and lists open to choose from. Messages that came before get their buttons too.
+- `@all` names everyone in a group. In a muted group it reaches you as any other mention does.
+- A log file for problem reports, under **Settings > About**. Messages and phone numbers are not in it.
+
+### Changed
+
+- Small text, the time in bubbles and labels on coloured buttons are easier to read, in every palette.
+- The interface uses fewer sizes of text.
+- The dashed circle stands for status and for nothing else.
+
+### Fixed
+
+- One-time codes that a business only lets the phone show are announced instead of missing.
+- Forwarding a message of a business no longer sends its buttons along, which WhatsApp does not allow.
+
 ## [1.0.0] - 2026-12-23
 
 The first version that is published.
@@ -85,5 +105,6 @@ The first version.
 - The tray, Windows notifications with keywords and focus hours, and several accounts side by side.
 - Incoming calls were shown and could be declined, but not answered.
 
-[Unreleased]: https://github.com/Antinity/tern/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/Antinity/tern/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/Antinity/tern/releases/tag/v1.1.0
 [1.0.0]: https://github.com/Antinity/tern/releases/tag/v1.0.0

@@ -15,6 +15,7 @@ use gpui::{
 };
 use gpui_base::{TextSelection, TextSelectionHandle, TextSelectionRegistration, TextSelectionRun};
 
+use crate::model::{EVERYONE, user_of};
 use crate::ui::kit::{TURN, Words, col, find_all, is_rtl, row, runs, styled};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -107,6 +108,12 @@ fn push(text: &str, marks: Marks, link: Option<Target>, out: &mut Block) {
     }
 }
 
+/// Whether a text begins with the user part of a mention. "@allan" is not "@all".
+fn stands(text: &str, user: &str) -> bool {
+    let after = text.strip_prefix(user).filter(|_| !user.is_empty());
+    after.is_some_and(|after| user != user_of(EVERYONE) || !after.starts_with(char::is_alphanumeric))
+}
+
 /// One line (or the inside of a marked part of it).
 fn inline(s: &str, marks: Marks, before: Option<char>, mentions: &[(String, String)], out: &mut Block) {
     let mut prev = before;
@@ -126,7 +133,7 @@ fn inline(s: &str, marks: Marks, before: Option<char>, mentions: &[(String, Stri
                 continue;
             }
             if c == '@'
-                && let Some((user, name)) = mentions.iter().filter(|(u, _)| !u.is_empty() && s[i + 1..].starts_with(u.as_str())).max_by_key(|(u, _)| u.len())
+                && let Some((user, name)) = mentions.iter().filter(|(u, _)| stands(&s[i + 1..], u)).max_by_key(|(u, _)| u.len())
             {
                 push(&s[plain..i], marks, None, out);
                 let shown = if name.is_empty() { user } else { name };
@@ -1007,6 +1014,13 @@ mod tests {
         }
         let b = parse("www.a.nl", &[]);
         assert_eq!(b[0].spans[0].link, Some(Target::Url("https://www.a.nl".into())));
+    }
+
+    #[test]
+    fn everybody_is_not_allan() {
+        assert!(stands("all, look", "all") && stands("all", "all") && !stands("allan", "all") && !stands("anything", ""));
+        // Digits may go on: people write "@31612345678's".
+        assert!(stands("316123abc", "316123"));
     }
 
     #[test]

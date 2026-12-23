@@ -39,6 +39,7 @@ Its window is up in about 0.7 seconds, one second the first time, and it takes a
 Text with formatting and mentions, replies, edits, reactions, polls, contacts, places, stickers, photos,
 videos, files and voice messages all go both ways. Point at the reactions of a message and a card shows
 who chose what. Groups can be made, joined and managed, from the invite link to who may write.
+Messages of businesses come with their buttons: copy the code, open the link, choose from the list.
 
 Drag a box around messages to select many at once. Deleting them can take back yours for everyone and hide the
 rest only for you, in one step.
@@ -204,6 +205,7 @@ What Tern keeps is in `%APPDATA%\Tern\main`, and in a folder beside it for each 
 | `settings.json` | Your settings and saved looks |
 | `media`, `avatars` | Files you sent or downloaded, and profile pictures |
 | `icon.png`, `ringtone.wav` | An icon and a ringtone of your own, if you chose one |
+| `tern.log`, `tern.previous.log` | What went wrong in the last two sessions, without messages and phone numbers |
 | `%LOCALAPPDATA%\Tern\emoji` | Emoji fonts you downloaded, for all accounts |
 
 None of this is encrypted by Tern: whoever can read the files of your Windows account can read it. The
@@ -234,7 +236,7 @@ decides how much history it hands over. If you do not use WhatsApp on the phone 
 the other devices.
 
 **What Tern does not do.** Group calls have no video. There is one call at a time; a second one rings on your
-phone only. Channels are not shown. Your own status updates can only be text. Scheduled messages and reminders
+phone only. Channels are not shown. Paying, shopping and forms of businesses need the phone. Your own status updates can only be text. Scheduled messages and reminders
 need Tern to be running, if only in the tray. The interface is in English, and there is no build for ARM.
 
 ## Build from source

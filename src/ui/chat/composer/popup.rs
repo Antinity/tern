@@ -12,12 +12,19 @@ use gpui_component::input::InlineToken;
 use super::Composer;
 use super::text::{Query, Trigger, query};
 use crate::hub::ActiveHub;
-use crate::model::{Snippet, phone_label};
+use crate::model::{EVERYONE, GroupInfo, Snippet, phone_label, user_of};
 use crate::motion::enter;
 use crate::settings::ActiveSettings;
 use crate::theme::Look;
 use crate::ui::kit::*;
 use crate::ui::picker;
+
+/// In a larger group only an admin may name everybody at once.
+const SMALL_GROUP: usize = 32;
+
+pub(super) fn may_name_all(group: &GroupInfo) -> bool {
+    group.i_am_admin || group.members.len() <= SMALL_GROUP
+}
 
 const ROW: f32 = 40.;
 const SHOWN: usize = 6;
@@ -80,8 +87,10 @@ impl Composer {
                     })
                     .collect();
                 people.sort_by_cached_key(|p| (p.0, p.1.to_lowercase()));
-                people
-                    .into_iter()
+                let all = may_name_all(group) && ["all", "everyone"].iter().any(|w| w.starts_with(&needle));
+                let all = all.then(|| (false, user_of(EVERYONE).to_owned(), EVERYONE.to_owned()));
+                all.into_iter()
+                    .chain(people)
                     .map(|(_, name, jid)| {
                         let avatar = hub.chat(&jid).and_then(|c| c.avatar.clone()).or_else(|| {
                             hub.store.contact(&jid).ok().flatten().and_then(|c| c.avatar)
@@ -235,6 +244,12 @@ impl Composer {
                 this.accept(Some(i), window, cx);
             }));
         Some(match popup.choices.get(i)? {
+            Choice::Person { jid, name, .. } if jid == EVERYONE => base
+                .aria_label("Everyone in this group")
+                .child(div().size(px(28.)).flex_none().rounded_full().bg(t.accent.opacity(0.16)).flex().items_center().justify_center().child(icon("users-three", 16., t.accent_ink)))
+                .child(line(name.clone()))
+                .child(quiet("Everyone in this group".into()))
+                .into_any_element(),
             Choice::Person { jid, name, avatar: path } => {
                 let number = phone_label(jid);
                 base.aria_label(name.clone())

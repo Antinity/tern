@@ -558,7 +558,7 @@ impl SettingsPane {
                     .rounded(px(6.))
                     .border_1()
                     .border_color(gpui::transparent_black())
-                    .text_size(px(11.5))
+                    .text_size(px(12.))
                     .line_height(px(16.))
                     .font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
                     .text_color(if on { t.accent_ink } else { t.text2 })

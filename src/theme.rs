@@ -309,6 +309,8 @@ pub struct Tokens {
     pub text2: Hsla,
     pub text3: Hsla,
     pub accent: Hsla,
+    /// The accent as the ground of a label, which `accent_text` can be read on.
+    pub fill: Hsla,
     pub accent_text: Hsla,
     /// Accent dark or light enough to be read as text on `sidebar`.
     pub accent_ink: Hsla,
@@ -387,6 +389,31 @@ pub fn readable(color: Hsla, on: Hsla, ratio: f32) -> Hsla {
     out
 }
 
+/// `fg` as it looks on `on`, when some of that shows through.
+fn flat(fg: Hsla, on: Hsla) -> Hsla {
+    let (f, b): (Rgba, Rgba) = (fg.into(), on.into());
+    let mix = |f: f32, b: f32| f * fg.a + b * (1. - fg.a);
+    Rgba { r: mix(f.r, b.r), g: mix(f.g, b.g), b: mix(f.b, b.b), a: 1. }.into()
+}
+
+/// Ink that lets as much of its ground through as `opacity` says, or less where it could not be read otherwise.
+fn faint(ink: Hsla, on: Hsla, opacity: f32, ratio: f32) -> Hsla {
+    let mut out = ink.opacity(opacity);
+    while out.a < 1. && contrast(flat(out, on), on) < ratio {
+        out.a = (out.a + 0.01).min(1.);
+    }
+    out
+}
+
+/// A ground deep enough for its text, when that is white. One with dark text on it is light enough as it is.
+fn grounded(ground: Hsla, text: Hsla, ratio: f32) -> Hsla {
+    let mut out = ground;
+    while luminance(text) > 0.5 && contrast(text, out) < ratio && out.l > 0. {
+        out.l -= 0.005;
+    }
+    out
+}
+
 /// The few colours a palette really decides; the rest is derived so every palette is complete.
 struct Seed {
     accent: u32,
@@ -413,8 +440,8 @@ fn seed(p: Palette, dark: bool) -> Seed {
         //                               accent    own       own_to    own_text  other     chat      chat_to   sidebar   rail      panel     text
         (Palette::WhatsApp, false) => s!(0x1daa61, 0xd9fdd3, 0xd0f9c8, 0x111b21, 0xffffff, 0xf4efe8, 0xece4d9, 0xffffff, 0xf5f4f2, 0xffffff, 0x111b21),
         (Palette::WhatsApp, true) => s!(0x21c063, 0x144d37, 0x115740, 0xe9f2ec, 0x242626, 0x141616, 0x1a1e1c, 0x161717, 0x1d1f1f, 0x161717, 0xf2f4f3),
-        (Palette::IMessage, false) => s!(0x0a7cff, 0x1f8cff, 0x0a78f5, 0xffffff, 0xe9e9eb, 0xffffff, 0xf5f6f8, 0xf6f6f7, 0xececee, 0xfbfbfc, 0x1c1c1e),
-        (Palette::IMessage, true) => s!(0x0a84ff, 0x2590ff, 0x0a72ee, 0xffffff, 0x2c2c2e, 0x1c1c1e, 0x222225, 0x242426, 0x2a2a2d, 0x1e1e20, 0xf5f5f7),
+        (Palette::IMessage, false) => s!(0x0a7cff, 0x0a7cff, 0x0a66dc, 0xffffff, 0xe9e9eb, 0xffffff, 0xf5f6f8, 0xf6f6f7, 0xececee, 0xfbfbfc, 0x1c1c1e),
+        (Palette::IMessage, true) => s!(0x0a84ff, 0x0a7cff, 0x0a60d0, 0xffffff, 0x2c2c2e, 0x1c1c1e, 0x222225, 0x242426, 0x2a2a2d, 0x1e1e20, 0xf5f5f7),
         (Palette::Telegram, false) => s!(0x3390ec, 0xe7fcd3, 0xdcf7c5, 0x0f1a10, 0xffffff, 0xc5d9a4, 0x86b597, 0xffffff, 0xf1f3f5, 0xffffff, 0x0f1419),
         (Palette::Telegram, true) => s!(0x6ab3f3, 0x2f6ea5, 0x3f5fa8, 0xffffff, 0x182533, 0x0e1621, 0x172a3f, 0x17212b, 0x0e1621, 0x17212b, 0xf5f8fa),
         (Palette::Signal, false) => s!(0x2c6bed, 0x2c6bed, 0x2c6bed, 0xffffff, 0xe9e9e9, 0xffffff, 0xf4f6fb, 0xf6f6f6, 0xeeeeee, 0xffffff, 0x1b1b1b),
@@ -452,33 +479,41 @@ impl Tokens {
         } else {
             (c(s.own), c(s.own_to), c(s.own_text))
         };
+        // White on a blue bubble reads as well as it does on Apple's own.
+        let (own, own_to) = (grounded(own, own_text, 4.), grounded(own_to, own_text, 4.));
+        let field = ink.opacity(if dark { 0.085 } else { 0.055 });
+        let accent_text = ink_on(accent);
         let other = c(s.other);
         let other_text = c(s.text);
+        let popover = if dark { Hsla { l: sidebar.l + 0.045, ..sidebar } } else { c(0xffffff) };
         Tokens {
             window: sidebar,
             rail: c(s.rail),
             sidebar,
             panel: c(s.panel),
-            popover: if dark { Hsla { l: sidebar.l + 0.045, ..sidebar } } else { c(0xffffff) },
-            field: ink.opacity(if dark { 0.085 } else { 0.055 }),
+            popover,
+            field,
             hover: ink.opacity(if dark { 0.06 } else { 0.045 }),
             press: ink.opacity(if dark { 0.11 } else { 0.085 }),
             selected: ink.opacity(if dark { 0.12 } else { 0.085 }),
             selected_text: ink,
             line: ink.opacity(if dark { 0.10 } else { 0.09 }),
             text: ink,
-            text2: ink.opacity(if dark { 0.66 } else { 0.72 }),
-            text3: ink.opacity(if dark { 0.50 } else { 0.57 }),
+            // Small print has to be readable in a field as well, which is the least favourable ground.
+            text2: faint(ink, flat(field, sidebar), if dark { 0.66 } else { 0.72 }, 5.5),
+            text3: faint(ink, flat(field, if dark { popover } else { sidebar }), if dark { 0.50 } else { 0.57 }, 4.5),
             accent,
-            accent_text: ink_on(accent),
+            fill: grounded(accent, accent_text, 4.5),
+            accent_text,
             accent_ink: readable(accent, sidebar, 4.5),
             own,
             own_to,
             own_text,
-            own_text2: own_text.opacity(0.68),
+            // White on a colour cannot be much quieter than the text itself.
+            own_text2: faint(own_text, own, 0.68, (contrast(own_text, own) * 0.9).min(4.5)),
             other,
             other_text,
-            other_text2: other_text.opacity(if dark { 0.58 } else { 0.6 }),
+            other_text2: faint(other_text, other, if dark { 0.58 } else { 0.6 }, 4.5),
             chat: c(s.chat),
             chat_to: c(s.chat_to),
             // Printed on the paper, not laid over it: the ground's own hue, much deeper or paler.
@@ -574,7 +609,7 @@ impl Look {
         const HUES: [f32; 10] = [0.02, 0.07, 0.12, 0.38, 0.46, 0.53, 0.60, 0.72, 0.83, 0.93];
         let hash = id.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
         let hue = HUES[hash as usize % HUES.len()];
-        readable(Hsla { h: hue, s: 0.62, l: if self.dark { 0.68 } else { 0.42 }, a: 1. }, on, 4.2)
+        readable(Hsla { h: hue, s: 0.62, l: if self.dark { 0.68 } else { 0.42 }, a: 1. }, on, 4.5)
     }
 }
 
@@ -593,26 +628,23 @@ mod tests {
         for &p in Palette::ALL {
             for dark in [false, true] {
                 let t = Tokens::new(p, dark, None);
-                let flat = |fg: Hsla, bg: Hsla| -> Hsla {
-                    let (f, b): (Rgba, Rgba) = (fg.into(), bg.into());
-                    Rgba {
-                        r: f.r * f.a + b.r * (1. - f.a),
-                        g: f.g * f.a + b.g * (1. - f.a),
-                        b: f.b * f.a + b.b * (1. - f.a),
-                        a: 1.,
-                    }
-                    .into()
-                };
+                let field = flat(t.field, t.sidebar);
                 for (what, fg, bg, min) in [
                     ("text", t.text, t.sidebar, 7.0),
-                    ("text2", t.text2, t.sidebar, 4.5),
-                    ("text3", t.text3, t.sidebar, 3.0),
-                    ("own", t.own_text, t.own, 3.0),
-                    ("own meta", t.own_text2, t.own, 2.2),
+                    ("text2", t.text2, t.sidebar, 5.5),
+                    ("text3", t.text3, t.sidebar, 4.5),
+                    ("text3 on a card", t.text3, t.popover, 4.5),
+                    ("text3 in a field", t.text3, field, 4.45),
+                    // As much as Apple gives white on its blue.
+                    ("own", t.own_text, t.own, 3.99),
+                    ("own at the end", t.own_text, t.own_to, 3.99),
+                    ("own meta", t.own_text2, t.own, 3.55),
                     ("other", t.other_text, t.other, 7.0),
-                    ("accent ink", t.accent_ink, t.sidebar, 4.4),
-                    ("accent text", t.accent_text, t.accent, 2.9),
-                    ("link", t.link, t.other, 4.4),
+                    ("other meta", t.other_text2, t.other, 4.5),
+                    ("accent ink", t.accent_ink, t.sidebar, 4.45),
+                    ("a label on the accent", t.accent_text, t.fill, 4.49),
+                    ("link", t.link, t.other, 4.45),
+                    ("danger", t.danger, t.panel, 4.4),
                 ] {
                     let r = contrast(flat(fg, bg), bg);
                     assert!(r >= min, "{p:?} dark={dark} {what}: {r:.2} < {min}");
@@ -626,7 +658,8 @@ mod tests {
         for (name, v) in ACCENTS {
             for dark in [false, true] {
                 let t = Tokens::new(Palette::WhatsApp, dark, Some(*v));
-                assert!(contrast(t.own_text, t.own) >= 3.0, "{name} dark={dark}");
+                assert!(contrast(t.own_text, t.own) >= 3.9, "{name} dark={dark}");
+                assert!(contrast(t.accent_text, t.fill) >= 4.45, "{name} dark={dark}");
             }
         }
     }

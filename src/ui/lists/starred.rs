@@ -164,9 +164,9 @@ impl StarredPane {
                             .child(
                                 div()
                                     .relative()
-                                    .top(drop(13., 11.5))
+                                    .top(drop(13., 12.))
                                     .flex_none()
-                                    .text_size(px(11.5))
+                                    .text_size(px(12.))
                                     .text_color(t.text3)
                                     .child(fmt::row(m.ts, now(), cx.settings().clock_24h)),
                             )

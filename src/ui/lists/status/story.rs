@@ -561,7 +561,7 @@ impl Story {
                         .px(px(8.))
                         .gap(px(12.))
                         .child(avatar(&v.jid, &v.name, v.avatar.as_deref(), 32.))
-                        .child(line(shown(&v.name, cx)).flex_1().text_size(px(13.5)).font_weight(FontWeight::MEDIUM))
+                        .child(line(shown(&v.name, cx)).flex_1().text_size(px(14.)).font_weight(FontWeight::MEDIUM))
                         .child(div().relative().top(drop(13.5, 12.)).flex_none().text_size(px(12.)).text_color(white.opacity(0.75)).child(fmt::moment(v.ts, now, h24)))
                 }),
             )

@@ -486,6 +486,10 @@ impl SettingsPane {
             .row(link("maker", "user", concat!("Made by ", env!("CARGO_PKG_AUTHORS")), PROFILE.trim_start_matches("https://"), PROFILE.into(), cx))
             .row(link("source", "github-logo", "Source code", SOURCE.trim_start_matches("https://"), SOURCE.into(), cx))
             .row(link("problem", "chat-circle-dots", "Report a problem", "Or suggest something. Never include messages, codes or phone numbers", format!("{SOURCE}/issues"), cx))
+            .row(way("log", "file-text", "Log file", "What went wrong since Tern started, without messages and phone numbers", "folder", {
+                let file = cx.hub().read(cx).root.join(crate::journal::NAME);
+                move |cx| cx.reveal_path(&file)
+            }, cx))
             .row(link("new", "sparkle", "What is new", "Every version, and what changed in it", format!("{SOURCE}/releases"), cx));
         let mut card = section("Open source", cx).note("Thank you to everyone who works on these.");
         for (i, (name, what, licence, text)) in CREDITS.iter().enumerate() {
@@ -530,7 +534,7 @@ impl SettingsPane {
                                 .p(px(12.))
                                 .rounded(px(8.))
                                 .bg(t.field)
-                                .text_size(px(11.5))
+                                .text_size(px(12.))
                                 .line_height(px(17.))
                                 .text_color(t.text2)
                                 .child(text),
@@ -547,6 +551,11 @@ const PROFILE: &str = "https://github.com/Antinity";
 
 /// A row that opens a page in the browser.
 fn link(id: &'static str, glyph: &'static str, label: &'static str, about: &'static str, url: String, cx: &App) -> impl IntoElement {
+    way(id, glyph, label, about, "arrow-square-out", move |_| open_url(&url), cx)
+}
+
+/// A row that leads out of Tern; `end` is the sign for where to.
+fn way(id: &'static str, glyph: &'static str, label: &'static str, about: &'static str, end: &'static str, go: impl Fn(&mut App) + 'static, cx: &App) -> impl IntoElement {
     let t = cx.look().t.clone();
     row()
         .id(id)
@@ -565,8 +574,8 @@ fn link(id: &'static str, glyph: &'static str, label: &'static str, about: &'sta
         .aria_label(label)
         .child(icon(glyph, 18., t.text2))
         .child(grow().child(label).child(hint(about, cx)))
-        .child(icon("arrow-square-out", 16., t.text3))
-        .on_click(move |_, _, _| open_url(&url))
+        .child(icon(end, 16., t.text3))
+        .on_click(move |_, _, cx| go(cx))
 }
 
 /// Name, what it does here, licence, and its text when Tern carries the work itself.

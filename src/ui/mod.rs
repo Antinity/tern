@@ -82,7 +82,7 @@ pub fn apply_look(cx: &mut App) {
         c.foreground = t.text;
         c.muted = t.field;
         c.muted_foreground = t.text3;
-        c.primary = t.accent;
+        c.primary = t.fill;
         c.primary_foreground = t.accent_text;
         c.accent = t.press;
         c.accent_foreground = t.text;

@@ -709,7 +709,7 @@ pub fn tile(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool, 
 pub fn tile_label(text: impl Into<SharedString>, on: bool, cx: &App) -> Div {
     let t = &cx.look().t;
     div()
-        .text_size(px(11.5))
+        .text_size(px(12.))
         .line_height(px(15.))
         .whitespace_nowrap()
         .font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })

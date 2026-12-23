@@ -816,7 +816,7 @@ impl Render for MenuView {
                             icon(&glyph, 16., if danger { t.danger } else { t.text2 }).into_any_element()
                         })
                         .child(grow().whitespace_nowrap().overflow_hidden().text_ellipsis().child(words(label)))
-                        .when_some(keys, |el, k| el.child(div().text_size(px(11.5)).text_color(t.text3).child(k)))
+                        .when_some(keys, |el, k| el.child(div().text_size(px(12.)).text_color(t.text3).child(k)))
                         .when(checked, |el| el.child(icon("check-bold", 13., t.accent_ink)))
                         .when(more, |el| el.child(icon("caret-right", 13., t.text3)))
                         .into_any_element()

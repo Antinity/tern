@@ -426,7 +426,7 @@ impl Picker {
         let shown = self.at.and_then(|at| Some((self.glyph(at, tone)?, self.cells.get(at)?.name())));
         bar.child(match shown {
             Some((glyph, name)) => grow().flex().items_center().gap(px(8.)).child(emoji(glyph, 22.)).child(
-                grow().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).text_color(t.text2).child(sentence(name)),
+                grow().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.)).text_color(t.text2).child(sentence(name)),
             ),
             None => grow().child(hint("Pick an emoji", cx)),
         })

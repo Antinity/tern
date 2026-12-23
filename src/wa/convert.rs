@@ -253,6 +253,9 @@ fn context(m: &wa::Message, b: &mut Body) {
     // Names are filled in later; until then this says which kind of id it is.
     let kind = |j: &String| if j.ends_with("@lid") { HIDDEN.to_owned() } else { String::new() };
     b.detail.mentions = c.mentioned_jid.iter().map(|j| (user_of(j).to_owned(), kind(j))).collect();
+    if c.non_jid_mentions.is_some_and(|m| m & ALL != 0) {
+        b.detail.mentions.push((user_of(EVERYONE).to_owned(), user_of(EVERYONE).to_owned()));
+    }
     if let Some(id) = c.stanza_id.as_ref().filter(|i| !i.is_empty()) {
         let quoted = c.quoted_message.as_option().map(parse);
         let (kind, text) = match quoted {
@@ -291,6 +294,17 @@ pub fn vcard(name: &str, phone: &str) -> String {
     format!("BEGIN:VCARD\nVERSION:3.0\nN:;{name};;;\nFN:{name}\nTEL;type=CELL;waid={digits}:+{digits}\nEND:VCARD")
 }
 
+/// Among the mentions that are not of a person, the one of everybody.
+const ALL: u32 = 1;
+
+/// Says whom a message names.
+pub fn name_people(c: &mut wa::ContextInfo, people: &[String]) {
+    c.mentioned_jid = people.iter().filter(|p| *p != EVERYONE).cloned().collect();
+    if people.iter().any(|p| p == EVERYONE) {
+        c.non_jid_mentions = Some(ALL);
+    }
+}
+
 /// Reply and mention context for an outgoing message.
 pub fn outgoing_context(quote: Option<(&Message, Option<wa::Message>)>, mentions: &[String], ephemeral: u32) -> Option<wa::ContextInfo> {
     if quote.is_none() && mentions.is_empty() && ephemeral == 0 {
@@ -306,7 +320,7 @@ pub fn outgoing_context(quote: Option<(&Message, Option<wa::Message>)>, mentions
             c.remote_jid = Some(STATUS_CHAT.into());
         }
     }
-    c.mentioned_jid = mentions.to_vec();
+    name_people(&mut c, mentions);
     if ephemeral > 0 {
         c.expiration = Some(ephemeral);
     }
@@ -361,6 +375,14 @@ mod tests {
         assert_eq!(b.detail.ephemeral, 86_400);
         let q = b.detail.quote.unwrap();
         assert_eq!((q.id.as_str(), q.text.as_str()), ("Q", "before"));
+    }
+
+    #[test]
+    fn everybody_is_named_with_a_flag_and_not_as_a_person() {
+        let c = outgoing_context(None, &[EVERYONE.into(), "2@s.whatsapp.net".into()], 0).unwrap();
+        assert_eq!((c.mentioned_jid.as_slice(), c.non_jid_mentions), (["2@s.whatsapp.net".to_owned()].as_slice(), Some(1)));
+        let b = some(parse(&wa::Message::text_with_context("@all look, @2", c)));
+        assert_eq!(b.detail.mentions, [("2".to_owned(), String::new()), ("all".to_owned(), "all".to_owned())]);
     }
 
     #[test]

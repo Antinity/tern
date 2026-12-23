@@ -623,7 +623,7 @@ impl Viewer {
             .child(
                 grow()
                     .pr(px(12.))
-                    .child(div().text_size(px(13.5)).line_height(px(18.)).font_weight(FontWeight::SEMIBOLD).overflow_hidden().whitespace_nowrap().text_ellipsis().child(words(title)))
+                    .child(div().text_size(px(14.)).line_height(px(18.)).font_weight(FontWeight::SEMIBOLD).overflow_hidden().whitespace_nowrap().text_ellipsis().child(words(title)))
                     .when(!about.is_empty(), |el| {
                         el.child(div().text_size(px(12.)).line_height(px(16.)).text_color(t.text2).overflow_hidden().whitespace_nowrap().text_ellipsis().child(words(about)))
                     }),
@@ -709,7 +709,7 @@ impl Viewer {
                         centre()
                             .relative()
                             .child(icon("warning-circle", 34., t.text2))
-                            .child(div().max_w(px(380.)).text_center().text_size(px(13.5)).line_height(px(20.)).text_color(t.text).child(why.clone()))
+                            .child(div().max_w(px(380.)).text_center().text_size(px(13.)).line_height(px(20.)).text_color(t.text).child(why.clone()))
                             .when(away && self.now().is_some(), |el| {
                                 el.child(button("retry", "Try again").primary().icon("arrow-clockwise").on_click(cx.listener(|this, _, window, cx| this.show(window, cx))))
                             })

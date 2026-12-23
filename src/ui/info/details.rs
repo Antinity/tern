@@ -78,7 +78,7 @@ impl Info {
                 el.child(row().gap(px(6.)).when_some(m.kind.icon(), |el, i| el.child(icon(i, 15., ink))).child(div().text_size(px(13.)).child(m.kind.label())))
             })
             .when(!text.is_empty(), |el| {
-                el.child(div().id("quoted").max_h(px(220.)).overflow_y_scroll().text_size(px(13.5)).line_height(px(20.)).child(shown(&text, cx)))
+                el.child(div().id("quoted").max_h(px(220.)).overflow_y_scroll().text_size(px(14.)).line_height(px(20.)).child(shown(&text, cx)))
             });
 
         let fact = |label: &'static str, value: String, cx: &App| {

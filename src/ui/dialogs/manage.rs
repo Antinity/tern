@@ -87,7 +87,7 @@ impl Render for Mute {
                             .role(Role::RadioButton)
                             .aria_label(*label)
                             .aria_selected(on)
-                            .child(grow().text_size(px(13.5)).child(*label))
+                            .child(grow().text_size(px(13.)).child(*label))
                             .child(tick(on, cx))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.at = i;
@@ -311,7 +311,7 @@ impl Folders {
                     .child(icon("folder", 19., t.text2))
                     .child(
                         grow()
-                            .child(line(words(f.name.clone())).text_size(px(13.5)).line_height(px(18.)))
+                            .child(line(words(f.name.clone())).text_size(px(14.)).line_height(px(18.)))
                             .child(hint(fmt::plural(n, "chat"), cx)),
                     )
                     .when(picks, |el| el.child(tick(on, cx)))
@@ -388,7 +388,7 @@ impl Folders {
                             .aria_label(c.name.clone())
                             .aria_selected(on)
                             .child(avatar(&c.jid, &c.name, c.avatar.as_deref(), 32.))
-                            .child(line(shown(&c.name, cx)).flex_1().text_size(px(13.5)))
+                            .child(line(shown(&c.name, cx)).flex_1().text_size(px(14.)))
                             .child(tick(on, cx))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.at = i;

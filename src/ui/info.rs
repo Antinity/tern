@@ -316,7 +316,7 @@ impl Info {
                         .rounded(px(5.))
                         .bg(gpui::black().opacity(0.6))
                         .text_color(gpui::white())
-                        .text_size(px(10.5))
+                        .text_size(px(11.))
                         .line_height(px(16.))
                         .font_weight(FontWeight::MEDIUM)
                         .child(label),

@@ -917,6 +917,9 @@ impl Store {
     }
 
     pub fn name_of(&self, jid: &str) -> String {
+        if jid == EVERYONE {
+            return user_of(EVERYONE).to_owned();
+        }
         self.contact(jid)
             .ok()
             .flatten()

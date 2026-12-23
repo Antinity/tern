@@ -308,7 +308,7 @@ impl Palette {
                 };
                 let body = if hidden { SharedString::from(private(&text, cx)).into_any_element() } else { marked(&text, query, cx).into_any_element() };
                 let below = row().min_w_0().when(!who.is_empty(), |el| el.child(div().flex_none().child(kit::words(who)))).child(line(body)).into_any_element();
-                let when = div().relative().top(drop(13.5, 11.5)).text_size(px(11.5)).text_color(t.text3).child(fmt::row(m.ts, now(), cx.settings().clock_24h));
+                let when = div().relative().top(drop(14., 12.)).text_size(px(12.)).text_color(t.text3).child(fmt::row(m.ts, now(), cx.settings().clock_24h));
                 (
                     avatar(&m.chat, &chat, face.as_deref(), FACE).into_any_element(),
                     shown(&chat, cx).into_any_element(),
@@ -332,8 +332,8 @@ impl Palette {
             .aria_label(said)
             .aria_selected(on)
             .child(face)
-            .child(line(name).max_w(px(300.)).flex_none().text_size(px(13.5)).font_weight(FontWeight::MEDIUM))
-            .child(grow().children(hint.map(|h| line(h).relative().top(drop(13.5, 12.5)).text_size(px(12.5)).text_color(t.text3))))
+            .child(line(name).max_w(px(300.)).flex_none().text_size(px(14.)).font_weight(FontWeight::MEDIUM))
+            .child(grow().children(hint.map(|h| line(h).relative().top(drop(14., 12.)).text_size(px(12.)).text_color(t.text3))))
             .children(end.map(|e| div().flex_none().child(e)))
             // Only a moving pointer selects; the list scrolling under a resting one must not.
             .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
@@ -384,7 +384,7 @@ impl Render for Palette {
         }
         let none = rows.is_empty();
         let foot = |key: &'static str, what: &'static str| {
-            row().gap(px(6.)).child(keycap(key, cx)).child(div().text_size(px(11.5)).text_color(t.text3).child(what))
+            row().gap(px(6.)).child(keycap(key, cx)).child(div().text_size(px(12.)).text_color(t.text3).child(what))
         };
         surface(&look)
             .id("palette")
