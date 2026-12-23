@@ -50,9 +50,28 @@ fn the_built_in_set_draws_nearly_everything() {
 
 #[test]
 fn artwork_is_square_in_its_font() {
-    let (_, family, frame) = ready(EmojiSet::Twemoji).unwrap().outline("😀").unwrap();
-    assert_eq!(family.as_ref(), TWEMOJI);
+    let (_, _, frame) = ready(EmojiSet::Twemoji).unwrap().outline("😀").unwrap();
     assert!((frame.x - 0.5).abs() < 0.02 && (frame.side - 1.).abs() < 0.05, "{frame:?}");
+}
+
+#[test]
+fn what_is_written_is_the_glyph_that_was_found() {
+    let font = crate::assets::Assets::get("fonts/TwemojiMozilla.ttf").unwrap().data;
+    let old = ttf_parser::Face::parse(&font, 0).unwrap().glyph_index('😀');
+    let (pack, own) = Pack::from_memory(font.clone()).unwrap();
+    let own = own.unwrap();
+    let face = ttf_parser::Face::parse(&own, 0).unwrap();
+    let glyph = |e: &str| {
+        let (text, family, _) = pack.outline(e).unwrap();
+        assert!(face.names().into_iter().filter_map(|n| n.to_string()).all(|n| n == family.as_ref()));
+        let mut letters = text.chars();
+        let one = face.glyph_index(letters.next().unwrap()).unwrap();
+        assert!(letters.next().is_none(), "one character for {e}");
+        one
+    };
+    assert_eq!(Some(glyph("😀")), old);
+    let whole = ["😶‍🌫️", "😶", "🌫️", "🏴", "🏴󠁧󠁢󠁥󠁮󠁧󠁿"].map(glyph);
+    assert!((0..5).all(|i| (0..i).all(|k| whole[i] != whole[k])), "each has artwork of its own");
 }
 
 #[test]
@@ -200,7 +219,7 @@ fn the_fonts_on_offer_are_the_pinned_ones() {
         let mut last = 0.;
         let data = fetch(source, |p| last = p).unwrap();
         assert_eq!((last, data.len() as u64), (1., source.bytes));
-        let (pack, _) = Pack::from_memory(data).unwrap();
+        let (pack, _) = Pack::from_memory(data.into()).unwrap();
         assert!(look(name, &pack) > 3000);
     }
 }

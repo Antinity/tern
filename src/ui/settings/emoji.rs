@@ -36,14 +36,15 @@ impl SettingsPane {
         cx.defer(emoji::load_all);
         let now = cx.settings().appearance.emoji;
         let file = cx.settings().appearance.emoji_file.clone();
-        let rows = EmojiSet::ALL.chunks(3).map(|three| row().items_stretch().gap(px(8.)).children(three.iter().map(|&set| set_tile(set, set == now, cx))));
+        let rows = EmojiSet::ALL.chunks(3).map(|three| row().items_stretch().gap(px(4.)).children(three.iter().map(|&set| set_tile(set, set == now, cx))));
         let own = match (&file, emoji::state(EmojiSet::Custom)) {
             (Some(_), State::Missing(why)) if !why.is_empty() => why,
             (Some(path), _) => std::path::Path::new(path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned()).into(),
             (None, _) => "Bring any other set, such as Meta's or Samsung's".into(),
         };
         section("Emoji", cx)
-            .row(col().p(px(10.)).gap(px(8.)).children(rows))
+            // The names of the sets start where the text of the row below does.
+            .row(col().p(px(4.)).gap(px(4.)).children(rows))
             .row(setting("Your own emoji", own, button("emoji-file", "Choose…").small().on_open(choose), cx))
             .note("Apple's and Meta's artwork belongs to them, so Tern does not include or download it, but a copy you have is welcome here. What a set lacks is drawn from Twemoji.")
             .into_any_element()
@@ -67,18 +68,20 @@ fn set_tile(set: EmojiSet, on: bool, cx: &App) -> AnyElement {
         (State::Missing(_), Some(source)) => {
             button(("emoji-get", set as usize), format!("Download {}", megabytes(source.bytes))).small().icon("download-simple").on_click(move |_, _, cx| emoji::download(set, cx)).into_any_element()
         }
-        (State::Missing(_), None) if set == EmojiSet::Custom => button("emoji-own", "Choose…").small().on_open(choose).into_any_element(),
+        (State::Missing(why), None) if set == EmojiSet::Custom => quiet(if why.is_empty() { "None chosen yet" } else { "This one cannot be used" }.into()),
         (State::Missing(_), None) => quiet("Not on this PC".into()),
     };
+    // Why a chosen file cannot be used takes a whole sentence, which has room in the row below the tiles.
+    let failed = matches!(&state, State::Missing(why) if !why.is_empty() && set != EmojiSet::Custom);
     let below = match &state {
-        State::Missing(why) if !why.is_empty() => why.clone(),
+        State::Missing(why) if failed => why.clone(),
         State::Missing(_) if set == EmojiSet::Apple => "Cannot be shipped with Tern. Add a copy of yours under Your own".into(),
         _ => licence(set).into(),
     };
     let look = tile(("emoji-set", set as usize), set.label(), on, cx)
         .flex_1()
         .min_w_0()
-        .p(px(10.))
+        .p(px(8.))
         .gap(px(6.))
         .items_start()
         .when(!ready, |el| el.cursor_default())
@@ -86,7 +89,7 @@ fn set_tile(set: EmojiSet, on: bool, cx: &App) -> AnyElement {
             row().w_full().h(px(18.)).child(grow().text_size(px(13.)).font_weight(gpui::FontWeight::MEDIUM).child(set.label())).when(on, |el| el.child(icon("check-bold", 12., t.accent_ink))),
         )
         .child(row().h(px(28.)).child(middle))
-        .child(div().text_size(px(11.)).line_height(px(15.)).text_color(if matches!(&state, State::Missing(w) if !w.is_empty()) { t.danger } else { t.text3 }).child(below));
+        .child(div().text_size(px(11.)).line_height(px(15.)).text_color(if failed { t.danger } else { t.text3 }).child(below));
     look.when(ready, |el| el.on_click(move |_, _, cx| change(cx, |s| s.appearance.emoji = set))).into_any_element()
 }
 
