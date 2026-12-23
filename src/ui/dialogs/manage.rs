@@ -1,18 +1,22 @@
 //! Muting, folders, and joining a group from a link.
 
+use std::sync::Arc;
+
 use gpui::{
-    AnyElement, App, AppContext, Context, DismissEvent, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, Role,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, Context, DismissEvent, DragMoveEvent, Entity, FocusHandle, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Render, Role, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    UniformListScrollHandle, Window, div, prelude::FluentBuilder, px,
 };
-use gpui_component::input::{InputEvent, InputState};
+use gpui_component::input::{Escape, InputEvent, InputState, MoveDown, MoveUp};
 
 use super::choose::{invite_code, tick};
-use super::{LIST_END, cancel, dialog_view, problem};
+use super::{LIST_END, cancel, dialog_view, labelled, problem};
 use crate::hub::{ActiveHub, HubEvent};
 use crate::model::*;
 use crate::theme::ActiveLook;
 use crate::ui::kit::*;
-use crate::ui::{fmt, nav};
+use crate::ui::sidebar::row::{Ghost, line};
+use crate::ui::{Close, fmt, nav};
 use crate::wa::Command;
 
 // ---- mute ---------------------------------------------------------------------------------------
@@ -104,13 +108,27 @@ impl Render for Mute {
 
 // ---- folders ------------------------------------------------------------------------------------
 
+/// Longer names would take the whole row above the list.
+const LONGEST_NAME: usize = 40;
+
+/// A folder being carried to another place in the list.
+struct Carried {
+    id: i64,
+    name: SharedString,
+}
+
 pub struct Folders {
     /// With a chat: tick the folders it is in. Without: manage folders and what is in them.
     chat: Option<String>,
+    /// The name of a new folder.
     name: Entity<InputState>,
-    search: Entity<InputState>,
-    /// The folder whose chats are being chosen.
+    /// The folder that is open, what it is called, and the search in its chats.
     inside: Option<i64>,
+    title: Entity<InputState>,
+    search: Entity<InputState>,
+    /// The chat the arrows are on.
+    at: usize,
+    scroll: UniformListScrollHandle,
     _subs: Vec<Subscription>,
 }
 dialog_view!(Folders, name);
@@ -118,6 +136,7 @@ dialog_view!(Folders, name);
 pub fn folders(chat: Option<String>, window: &mut Window, cx: &mut App) -> Entity<Folders> {
     cx.new(|cx| {
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("New folder"));
+        let title = cx.new(|cx| InputState::new(window, cx).placeholder("Name"));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search chats"));
         let hub = cx.hub();
         let subs = vec![
@@ -132,10 +151,23 @@ pub fn folders(chat: Option<String>, window: &mut Window, cx: &mut App) -> Entit
                 }
                 _ => {}
             }),
-            cx.subscribe_in(&search, window, |_, _, e: &InputEvent, _, cx| {
-                if matches!(e, InputEvent::Change) {
+            cx.subscribe_in(&title, window, |this, _, e: &InputEvent, window, cx| match e {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => {
+                    this.keep_title(cx);
+                    this.search.update(cx, |s, cx| s.focus(window, cx))
+                }
+                InputEvent::Blur => this.keep_title(cx),
+                _ => {}
+            }),
+            cx.subscribe_in(&search, window, |this, _, e: &InputEvent, _, cx| match e {
+                InputEvent::Change => {
+                    this.at = 0;
+                    this.scroll.scroll_to_item(0, ScrollStrategy::Top);
                     cx.notify()
                 }
+                InputEvent::PressEnter { .. } => this.tick_marked(cx),
+                _ => {}
             }),
             cx.subscribe_in(&hub, window, |_, _, e: &HubEvent, _, cx| {
                 if *e == HubEvent::Chats {
@@ -143,20 +175,31 @@ pub fn folders(chat: Option<String>, window: &mut Window, cx: &mut App) -> Entit
                 }
             }),
         ];
-        Folders { chat, name, search, inside: None, _subs: subs }
+        // However the dialog is closed, a new name counts.
+        cx.on_release(|this: &mut Folders, cx| this.keep_title(cx)).detach();
+        Folders { chat, name, inside: None, title, search, at: 0, scroll: UniformListScrollHandle::new(), _subs: subs }
     })
 }
 
+/// What is wrong with a folder's name, given what the others are called.
+fn wrong<'a>(name: &str, others: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let name = name.trim().to_lowercase();
+    if name.chars().count() > LONGEST_NAME {
+        return Some(format!("A folder name can have up to {LONGEST_NAME} characters."));
+    }
+    others.into_iter().any(|o| o.to_lowercase() == name).then(|| "There is already a folder with this name.".to_owned())
+}
+
 impl Folders {
-    fn taken(&self, cx: &App) -> bool {
-        let name = self.name.read(cx).value().trim().to_lowercase();
-        cx.hub().read(cx).folders.iter().any(|f| f.name.to_lowercase() == name)
+    fn wrong(&self, name: &str, of: Option<i64>, cx: &App) -> Option<String> {
+        let hub = cx.hub();
+        wrong(name, hub.read(cx).folders.iter().filter(|f| Some(f.id) != of).map(|f| f.name.as_str()))
     }
 
     /// A new folder starts with the chat it was made for in it.
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.name.read(cx).value().trim().to_owned();
-        if name.is_empty() || self.taken(cx) {
+        if name.is_empty() || self.wrong(&name, None, cx).is_some() {
             return;
         }
         let chat = self.chat.clone();
@@ -168,18 +211,65 @@ impl Folders {
             Some(id)
         });
         self.name.update(cx, |n, cx| n.set_value("", window, cx));
-        if self.chat.is_none() {
-            self.inside = made;
-            if made.is_some() {
-                self.search.update(cx, |s, cx| s.focus(window, cx));
-            }
+        if let Some(id) = made.filter(|_| self.chat.is_none()) {
+            self.open(id, window, cx)
         }
         cx.notify();
+    }
+
+    fn open(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let name = cx.hub().read(cx).folders.iter().find(|f| f.id == id).map(|f| f.name.clone()).unwrap_or_default();
+        (self.inside, self.at) = (Some(id), 0);
+        self.title.update(cx, |t, cx| t.set_value(name, window, cx));
+        self.search.update(cx, |s, cx| {
+            s.set_value("", window, cx);
+            s.focus(window, cx)
+        });
+        cx.notify();
+    }
+
+    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_title(cx);
+        self.inside = None;
+        self.name.update(cx, |n, cx| n.focus(window, cx));
+        cx.notify()
+    }
+
+    /// Gives the open folder the name in its field, when it can have it.
+    fn keep_title(&mut self, cx: &mut App) {
+        let Some(id) = self.inside else { return };
+        let name = self.title.read(cx).value().trim().to_owned();
+        let hub = cx.hub();
+        let same = hub.read(cx).folders.iter().any(|f| f.id == id && f.name == name);
+        if !same && !name.is_empty() && self.wrong(&name, Some(id), cx).is_none() {
+            hub.update(cx, |h, cx| h.rename_folder(id, &name, cx));
+        }
     }
 
     fn toggle(&self, folder: i64, chat: &str, on: bool, cx: &mut Context<Self>) {
         cx.hub().update(cx, |h, cx| h.set_in_folder(folder, chat, on, cx));
         cx.notify();
+    }
+
+    /// The chats the search leaves.
+    fn found(&self, cx: &App) -> Vec<Arc<Chat>> {
+        let q = folded(&self.search.read(cx).value());
+        cx.hub().read(cx).chats.iter().filter(|c| !c.locked && folded(&c.name).contains(&q)).cloned().collect()
+    }
+
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let n = self.found(cx).len();
+        if n > 0 {
+            self.at = (self.at as isize + by).rem_euclid(n as isize) as usize;
+            self.scroll.scroll_to_item(self.at, ScrollStrategy::Nearest);
+            cx.notify()
+        }
+    }
+
+    fn tick_marked(&mut self, cx: &mut Context<Self>) {
+        if let Some((folder, chat)) = self.inside.zip(self.found(cx).get(self.at)) {
+            self.toggle(folder, &chat.jid, !chat.folders.contains(&folder), cx)
+        }
     }
 
     fn list(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -195,10 +285,11 @@ impl Folders {
                 .child(empty("folder", "No folders yet", "Folders group chats above the list. Name your first one here.", cx))
                 .into_any_element();
         }
+        let all = folders.len();
         col()
             .gap(px(2.))
             .mx(px(-8.))
-            .children(folders.into_iter().map(|(f, n)| {
+            .children(folders.into_iter().enumerate().map(|(i, (f, n))| {
                 let (id, on, name) = (f.id, member.contains(&f.id), f.name.clone());
                 let (hover, ring, single) = (t.hover, t.accent, self.chat.clone());
                 let picks = single.is_some();
@@ -220,12 +311,32 @@ impl Folders {
                     .child(icon("folder", 19., t.text2))
                     .child(
                         grow()
-                            .child(div().text_size(px(13.5)).line_height(px(18.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(f.name.clone()))
+                            .child(line(words(f.name.clone())).text_size(px(13.5)).line_height(px(18.)))
                             .child(hint(fmt::plural(n, "chat"), cx)),
                     )
                     .when(picks, |el| el.child(tick(on, cx)))
                     .when(!picks, |el| {
-                        el.child(icon_button(("drop", id as u64), "trash", "Delete folder").size(28., 16.).on_click(move |_, window, cx| {
+                        el.on_drag(Carried { id, name: name.clone().into() }, |c, at, _, cx| {
+                            let name = c.name.clone();
+                            cx.new(|_| Ghost { icon: "folder", name, at })
+                        })
+                        // The others make room while it is still carried.
+                        .on_drag_move(cx.listener(move |_, e: &DragMoveEvent<Carried>, _, cx| {
+                            let carried = e.drag(cx).id;
+                            if carried != id && e.bounds.contains(&e.event.position) {
+                                cx.hub().update(cx, |h, cx| h.move_folder(carried, i, cx))
+                            }
+                        }))
+                        .on_key_down(cx.listener(move |_, e: &KeyDownEvent, _, cx| {
+                            let to = match e.keystroke.key.as_str() {
+                                "up" if e.keystroke.modifiers.alt && i > 0 => i - 1,
+                                "down" if e.keystroke.modifiers.alt && i + 1 < all => i + 1,
+                                _ => return,
+                            };
+                            cx.stop_propagation();
+                            cx.hub().update(cx, |h, cx| h.move_folder(id, to, cx))
+                        }))
+                        .child(icon_button(("drop", id as u64), "trash", "Delete folder").size(28., 16.).on_click(move |_, window, cx| {
                             nav::confirm(
                                 format!("Delete “{name}”?"),
                                 "The chats in it stay where they are.",
@@ -239,14 +350,7 @@ impl Folders {
                     })
                     .on_click(cx.listener(move |this, _, window, cx| match &single {
                         Some(chat) => this.toggle(id, chat, !on, cx),
-                        None => {
-                            this.inside = Some(id);
-                            this.search.update(cx, |s, cx| {
-                                s.set_value("", window, cx);
-                                s.focus(window, cx)
-                            });
-                            cx.notify()
-                        }
+                        None => this.open(id, window, cx),
                     }))
             }))
             .into_any_element()
@@ -254,47 +358,48 @@ impl Folders {
 
     fn chats(&self, folder: i64, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.look().t.clone();
-        let q = self.search.read(cx).value().trim().to_lowercase();
-        let hub = cx.hub();
-        let chats: Vec<_> = hub.read(cx).chats.iter().filter(|c| !c.locked && c.name.to_lowercase().contains(&q)).cloned().collect();
+        let chats = self.found(cx);
+        // As high as all chats need, whatever the search leaves, so that nothing moves while it is typed in.
+        let all = cx.hub().read(cx).chats.iter().filter(|c| !c.locked).count();
+        let height = px((all as f32 * 46. + LIST_END).clamp(184., 322.));
         if chats.is_empty() {
-            return div().h(px(200.)).child(empty("magnifying-glass", "No chats found", "Try another name.", cx)).into_any_element();
+            return div().h(height).mb(px(-BODY_END)).child(empty("magnifying-glass", "No chats found", "Try another name.", cx)).into_any_element();
         }
-        let rows = chats.len();
         gpui::uniform_list(
             "folder-chats",
-            rows,
-            cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
+            chats.len(),
+            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                 range
                     .map(|i| {
                         let c = chats[i].clone();
                         let on = c.folders.contains(&folder);
-                        let (jid, hover, ring) = (c.jid.clone(), t.hover, t.accent);
+                        let (jid, hover, marked) = (c.jid.clone(), t.hover, this.at == i);
                         row()
                             .id(("in", i))
                             .h(px(46.))
                             .w_full()
-                            .px(px(7.))
+                            .px(px(8.))
                             .gap(px(12.))
                             .rounded(px(10.))
-                            .border_1()
-                            .border_color(gpui::transparent_black())
                             .cursor_pointer()
-                            .tab_index(0)
-                            .focus_visible(move |s| s.border_color(ring))
-                            .hover(move |s| s.bg(hover))
+                            .when(marked, |el| el.bg(t.press))
+                            .when(!marked, |el| el.hover(move |s| s.bg(hover)))
                             .role(Role::CheckBox)
                             .aria_label(c.name.clone())
                             .aria_selected(on)
                             .child(avatar(&c.jid, &c.name, c.avatar.as_deref(), 32.))
-                            .child(grow().text_size(px(13.5)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(shown(&c.name, cx)))
+                            .child(line(shown(&c.name, cx)).flex_1().text_size(px(13.5)))
                             .child(tick(on, cx))
-                            .on_click(cx.listener(move |this, _, _, cx| this.toggle(folder, &jid, !on, cx)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.at = i;
+                                this.toggle(folder, &jid, !on, cx)
+                            }))
                     })
                     .collect::<Vec<_>>()
             }),
         )
-        .h(px((rows as f32 * 46. + LIST_END).clamp(140., 322.)))
+        .track_scroll(&self.scroll)
+        .h(height)
         .pb(px(LIST_END))
         .mx(px(-8.))
         .mb(px(-BODY_END))
@@ -305,30 +410,53 @@ impl Folders {
 impl Render for Folders {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let hub = cx.hub();
-        let open = self.inside.and_then(|id| hub.read(cx).folders.iter().find(|f| f.id == id).cloned());
+        let open = self.inside.filter(|id| hub.read(cx).folders.iter().any(|f| f.id == *id));
         let done = button("done", "Done").primary().on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)));
-        if let Some(f) = open {
-            return dialog(f.name.clone(), 400., cx)
-                .child(field(&self.search, Some("magnifying-glass"), cx))
-                .child(self.chats(f.id, cx))
-                .action(button("back", "All folders").on_click(cx.listener(|this, _, window, cx| {
-                    this.inside = None;
-                    this.name.update(cx, |n, cx| n.focus(window, cx));
-                    cx.notify()
-                })))
-                .action(done);
-        }
-        let taken = self.taken(cx);
-        let blank = self.name.read(cx).value().trim().is_empty();
-        dialog(if self.chat.is_some() { "Folders for this chat" } else { "Folders" }, 400., cx)
-            .child(self.list(cx))
-            .child(
-                row().gap(px(8.)).child(grow().child(field(&self.name, Some("plus"), cx))).child(
-                    button("add", "Create").disabled(blank || taken).on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
-                ),
-            )
-            .when(taken, |d| d.child(problem("There is already a folder with this name.", cx)))
-            .action(done)
+        let body = if let Some(id) = open {
+            let wrong = self.wrong(&self.title.read(cx).value(), Some(id), cx);
+            dialog("Folder", 400., cx)
+                .child(labelled("Name", field(&self.title, Some("folder"), cx), cx))
+                .when_some(wrong, |d, w| d.child(problem(w, cx)))
+                .child(labelled("Chats", field(&self.search, Some("magnifying-glass"), cx), cx).mt(px(4.)))
+                .child(self.chats(id, cx))
+                .action(button("back", "All folders").on_click(cx.listener(|this, _, window, cx| this.back(window, cx))))
+                .action(done)
+        } else {
+            let name = self.name.read(cx).value();
+            let wrong = self.wrong(&name, None, cx);
+            let several = self.chat.is_none() && hub.read(cx).folders.len() > 1;
+            dialog(if self.chat.is_some() { "Folders for this chat" } else { "Folders" }, 400., cx)
+                .child(self.list(cx))
+                .when(several, |d| d.child(hint("Drag a folder to move it, or use Alt+Up and Alt+Down.", cx)))
+                .child(
+                    row().gap(px(8.)).child(grow().child(field(&self.name, Some("plus"), cx))).child(
+                        button("add", "Create")
+                            .disabled(name.trim().is_empty() || wrong.is_some())
+                            .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
+                    ),
+                )
+                .when_some(wrong, |d, w| d.child(problem(w, cx)))
+                .action(done)
+        };
+        let inside = open.is_some();
+        div()
+            .when(inside, |el| {
+                el.capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                    cx.stop_propagation();
+                    this.step(1, cx)
+                }))
+                .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                    cx.stop_propagation();
+                    this.step(-1, cx)
+                }))
+                // Escape leaves the folder first, and then the dialog.
+                .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                    cx.stop_propagation();
+                    this.back(window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &Close, window, cx| this.back(window, cx)))
+            })
+            .child(body)
     }
 }
 
@@ -373,5 +501,18 @@ impl Render for Join {
             })
             .action(cancel(cx))
             .action(button("join", "Join group").primary().disabled(!good).on_click(cx.listener(|this, _, window, cx| this.go(window, cx))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_names_are_short_and_distinct() {
+        assert_eq!(wrong(" Plans ", ["Close by"]), None);
+        assert!(wrong("plans ", ["Close by", "Plans"]).is_some());
+        assert_eq!(wrong(&"é".repeat(LONGEST_NAME), []), None);
+        assert!(wrong(&"é".repeat(LONGEST_NAME + 1), []).is_some());
     }
 }

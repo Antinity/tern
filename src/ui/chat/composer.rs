@@ -89,8 +89,6 @@ pub struct Composer {
     hold: Option<Task<()>>,
     /// The send menu opened from a long press; the click that ends the press is not a send.
     held: bool,
-    /// Text handed to the schedule dialog, and how many like it were waiting already.
-    scheduling: Option<(String, usize)>,
     /// The emoji popover that is open, if any.
     picking: Option<Subscription>,
     _subs: Vec<Subscription>,
@@ -133,10 +131,7 @@ impl Composer {
         let subs = vec![
             cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => this.changed(window, cx),
-                InputEvent::Focus => {
-                    this.after_schedule(window, cx);
-                    cx.notify();
-                }
+                InputEvent::Focus => cx.notify(),
                 InputEvent::Blur => {
                     this.popup = None;
                     cx.notify();
@@ -175,7 +170,6 @@ impl Composer {
             save: None,
             hold: None,
             held: false,
-            scheduling: None,
             picking: None,
             _subs: subs,
         };
@@ -536,25 +530,16 @@ impl Composer {
         let people = people.map(|s| (shown[s.range()].trim_start_matches('@').to_owned(), s.token().id().to_string())).collect();
         let text = shown.trim().to_owned();
         let quote = self.reply.as_ref().map(|r| r.message.id.clone());
-        self.scheduling = Some((text.clone(), self.waiting(cx)));
-        dialogs::schedule(Written { chat: self.chat.clone(), text, people, quote }, window, cx);
-    }
-
-    fn waiting(&self, cx: &App) -> usize {
-        let list = cx.hub().read(cx).store.scheduled().unwrap_or_default();
-        list.iter().filter(|s| s.chat == self.chat).count()
-    }
-
-    /// The dialog does not say what became of it, so look: a scheduled text leaves the field.
-    fn after_schedule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((text, before)) = self.scheduling.take()
-            && !text.is_empty()
-            && self.input.read(cx).value().trim() == text
-            && self.waiting(cx) > before
-        {
-            self.reply = None;
-            self.empty(window, cx);
-        }
+        // The text may be changed in the dialog; once it is scheduled, what was written here is done with.
+        let this = cx.weak_entity();
+        let done = move |window: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| {
+                this.reply = None;
+                this.empty(window, cx)
+            })
+            .ok();
+        };
+        dialogs::schedule(Written { chat: self.chat.clone(), text, people, quote }, done, window, cx);
     }
 
     // ---- menus --------------------------------------------------------------------------------
@@ -607,7 +592,7 @@ impl Composer {
             .item("chart-bar-horizontal", "Poll", run(|this, w, cx| dialogs::poll(this.chat.clone(), w, cx)))
             .item("map-pin", "Location", run(|this, w, cx| dialogs::location(this.chat.clone(), w, cx)))
             .line()
-            .item("clock", "Schedule message", run(|this, w, cx| this.schedule(w, cx)))
+            .item("clock", "Schedule", run(|this, w, cx| this.schedule(w, cx)))
             .disabled(!self.tray.is_empty());
         nav::menu(menu, at, window, cx);
     }
@@ -621,7 +606,7 @@ impl Composer {
             .item("paper-plane-right-fill", "Send now", move |window, cx| {
                 now.update(cx, |this, cx| this.send(window, cx)).ok();
             })
-            .item("clock", "Schedule\u{2026}", move |window, cx| {
+            .item("clock", "Schedule", move |window, cx| {
                 later.update(cx, |this, cx| this.schedule(window, cx)).ok();
             });
         nav::menu(menu, at, window, cx);
@@ -659,8 +644,9 @@ impl Composer {
         let t = &look.t;
         row()
             .w_full()
-            .min_h(px(56.))
-            .px(px(16.))
+            // As high as the composer it stands for, on the line of my picture beside it.
+            .min_h(px(FOOT))
+            .px(px(GUTTER))
             .py(px(10.))
             .gap(px(12.))
             .justify_center()
@@ -668,7 +654,7 @@ impl Composer {
             .border_t_1()
             .border_color(t.line)
             .child(icon(if blocked { "prohibit" } else { "megaphone" }, 17., t.text2))
-            .child(div().min_w_0().text_size(px(13.)).line_height(px(18.)).text_color(t.text2).child(text))
+            .child(div().min_w_0().text_size(px(13.)).line_height(px(18.)).text_color(t.text2).child(words(text)))
             .when(blocked, |el| {
                 el.child(button("unblock", "Unblock").small().on_click(move |_, _, cx| {
                     cx.hub().read(cx).send(Command::Block { jid: chat.clone(), on: false });

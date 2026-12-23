@@ -7,19 +7,21 @@ use gpui::{
     Render, Role, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window,
     div, prelude::FluentBuilder, px, uniform_list,
 };
-use gpui_component::input::{InputEvent, InputState, MoveDown, MoveUp};
+use gpui_component::input::{Escape, InputEvent, InputState, MoveDown, MoveUp};
 
 use super::{LIST_END, cancel, dialog_view, problem};
 use crate::hub::{ActiveHub, HubEvent};
 use crate::model::*;
 use crate::theme::ActiveLook;
 use crate::ui::kit::*;
-use crate::ui::{fmt, nav};
+use crate::ui::{Close, fmt, nav};
 use crate::wa::{Command, GroupChange, MemberChange};
 
 const ROW: f32 = 52.;
 /// WhatsApp refuses to forward to more chats than this at once.
 const FORWARD_LIMIT: usize = 5;
+/// Nor does it take longer names for groups.
+const LONGEST_SUBJECT: usize = 100;
 
 #[derive(Clone, PartialEq)]
 pub enum Job {
@@ -81,6 +83,8 @@ pub struct Choose {
     naming: bool,
     looking: Option<String>,
     error: Option<SharedString>,
+    /// One more was asked for than can be forwarded to.
+    refused: bool,
     _subs: Vec<Subscription>,
 }
 dialog_view!(Choose, query);
@@ -99,10 +103,12 @@ fn everyone(job: &Job, cx: &App) -> Vec<Person> {
     let contacts = h.store.contacts().unwrap_or_default();
     // The chat with myself is a place to write to, but I am nobody to add or to share.
     let myself = matches!(job, Job::NewChat | Job::Forward { .. });
+    // A contact is a number, and of some people in groups WhatsApp does not say theirs.
+    let shareable = |jid: &str| !matches!(job, Job::Contact { .. }) || !jid.ends_with("@lid");
     // Locked chats are not even hinted at, so they must not come back as contacts either.
     seen.extend(h.chats.iter().filter(|c| c.locked).map(|c| c.jid.clone()));
     for c in h.chats.iter().filter(|c| c.kind == ChatKind::Direct || (chats && c.kind == ChatKind::Group)) {
-        if (!myself && h.is_me(&c.jid)) || taken.contains(&c.jid) || !seen.insert(c.jid.clone()) {
+        if (!myself && h.is_me(&c.jid)) || taken.contains(&c.jid) || !shareable(&c.jid) || !seen.insert(c.jid.clone()) {
             continue;
         }
         let about = if c.is_group() {
@@ -113,7 +119,7 @@ fn everyone(job: &Job, cx: &App) -> Vec<Person> {
         out.push(Person { jid: c.jid.clone(), name: h.name(&c.jid), about, avatar: c.avatar.clone() });
     }
     for c in contacts {
-        if h.is_me(&c.jid) || taken.contains(&c.jid) || !seen.insert(c.jid.clone()) {
+        if h.is_me(&c.jid) || taken.contains(&c.jid) || !shareable(&c.jid) || !seen.insert(c.jid.clone()) {
             continue;
         }
         let about = if c.about.is_empty() { phone_label(&c.jid) } else { c.about };
@@ -124,13 +130,13 @@ fn everyone(job: &Job, cx: &App) -> Vec<Person> {
 
 /// The people a query means: by any word of the name, or by the digits of the number.
 fn matching(all: &[Person], query: &str) -> Vec<Person> {
-    let q = query.trim().to_lowercase();
+    let q = folded(query);
     if q.is_empty() {
         return all.to_vec();
     }
     let digits: String = q.chars().filter(char::is_ascii_digit).collect();
     let rank = |p: &Person| {
-        let name = p.name.to_lowercase();
+        let name = folded(&p.name);
         if name.starts_with(&q) {
             Some(0)
         } else if name.split_whitespace().any(|w| w.starts_with(&q)) {
@@ -240,6 +246,7 @@ impl Choose {
             naming: false,
             looking: None,
             error: None,
+            refused: false,
             _subs: subs,
         };
         this.refresh(cx);
@@ -317,16 +324,16 @@ impl Choose {
                 cx.emit(DismissEvent)
             }
             Job::Contact { chat } => {
-                let phone = format!("+{}", user_of(&p.jid));
+                let phone = phone_label(&p.jid);
                 cx.hub().read(cx).send(Command::SendContact { chat: chat.clone(), name: p.name, phone });
                 cx.emit(DismissEvent)
             }
             _ => {
                 if let Some(i) = self.chosen.iter().position(|c| c.jid == p.jid) {
                     self.chosen.remove(i);
-                    self.error = None;
-                } else if matches!(self.job, Job::Forward { .. }) && self.chosen.len() == FORWARD_LIMIT {
-                    self.error = Some(format!("You can forward to {FORWARD_LIMIT} chats at a time.").into());
+                    (self.error, self.refused) = (None, false);
+                } else if self.is_full() {
+                    self.refused = true;
                 } else {
                     self.chosen.push(p);
                     self.query.update(cx, |q, cx| {
@@ -339,10 +346,22 @@ impl Choose {
         }
     }
 
+    /// As many are chosen as WhatsApp forwards to at once.
+    fn is_full(&self) -> bool {
+        matches!(self.job, Job::Forward { .. }) && self.chosen.len() >= FORWARD_LIMIT
+    }
+
     fn drop_chosen(&mut self, jid: &str, cx: &mut Context<Self>) {
         self.chosen.retain(|c| c.jid != jid);
-        self.error = None;
+        (self.error, self.refused) = (None, false);
         cx.notify();
+    }
+
+    /// From the name of a new group to its members again.
+    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.naming = false;
+        self.query.update(cx, |q, cx| q.focus(window, cx));
+        cx.notify()
     }
 
     fn go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -360,7 +379,7 @@ impl Choose {
             }
             Job::NewGroup => {
                 let subject = self.name.read(cx).value().trim().to_owned();
-                if subject.is_empty() {
+                if subject.is_empty() || subject.chars().count() > LONGEST_SUBJECT {
                     return;
                 }
                 hub.read(cx).send(Command::CreateGroup { subject, members: to });
@@ -414,6 +433,7 @@ impl Choose {
         let on = matches!(item, Item::Person(p) if self.chosen.iter().any(|c| c.jid == p.jid));
         let q = self.query.read(cx).value().to_string();
         let hover = t.hover;
+        let over = self.is_full() && !on;
         row()
             .id(("choice", i))
             .h(px(ROW))
@@ -444,6 +464,7 @@ impl Choose {
             )
             .when(matches!(item, Item::Lookup(_)) && self.looking.is_some(), |el| el.child(spinner(16., t.accent_ink, cx)))
             .when(many, |el| el.child(tick(on, cx)))
+            .when(over, |el| el.opacity(0.45))
             .on_click(cx.listener(move |this, _, window, cx| this.pick(i, window, cx)))
             .into_any_element()
     }
@@ -488,21 +509,19 @@ pub fn tick(on: bool, cx: &App) -> gpui::Div {
 impl Render for Choose {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let room = f32::from(window.viewport_size().height) - 340.;
-        let height = (self.items.len().max(4) as f32 * ROW).min(room.clamp(ROW * 2., ROW * 6.5));
+        // As high as everybody needs, whoever the search leaves, so that nothing moves while it is typed in.
+        let most = self.all.len() + if self.job == Job::NewChat { 3 } else { 0 };
+        let height = (most.max(4) as f32 * ROW).min(room.clamp(ROW * 2., ROW * 6.5));
         let n = self.chosen.len();
         let body = if self.naming {
             let name = self.name.read(cx).value();
-            let long = name.chars().count() > 100;
+            let long = name.trim().chars().count() > LONGEST_SUBJECT;
             dialog("Name the group", 420., cx)
                 .child(field(&self.name, Some("users-three"), cx))
                 .when_some(long.then(|| problem("A group name can have up to 100 characters.", cx)), |d, p| d.child(p))
                 .child(heading(fmt::plural(n, "member"), cx))
                 .child(self.chips(cx))
-                .action(button("back", "Back").on_click(cx.listener(|this, _, window, cx| {
-                    this.naming = false;
-                    this.query.update(cx, |q, cx| q.focus(window, cx));
-                    cx.notify()
-                })))
+                .action(button("back", "Back").on_click(cx.listener(|this, _, window, cx| this.back(window, cx))))
                 .action(
                     button("create", "Create group")
                         .primary()
@@ -516,7 +535,7 @@ impl Render for Choose {
                 } else {
                     ("Nobody found", "Try another name, or type a full phone number with its country code.")
                 };
-                div().h(px(height)).child(empty("magnifying-glass", title, text, cx)).into_any_element()
+                div().h(px(height)).mb(px(-BODY_END)).child(empty("magnifying-glass", title, text, cx)).into_any_element()
             } else {
                 uniform_list("people", self.items.len(), cx.processor(|this, range: std::ops::Range<usize>, _, cx| range.map(|i| this.row(i, cx)).collect::<Vec<_>>()))
                     .track_scroll(&self.scroll)
@@ -533,6 +552,10 @@ impl Render for Choose {
             if let Some(e) = self.error.clone() {
                 d = d.child(problem(e, cx));
             }
+            if self.is_full() {
+                let most = format!("You can forward to {FORWARD_LIMIT} chats at a time.");
+                d = d.child(if self.refused { problem(format!("{most} Remove one to choose another."), cx) } else { hint(most, cx).into_any_element() });
+            }
             d = d.child(list);
             if self.job.many() {
                 let label = match &self.job {
@@ -548,6 +571,14 @@ impl Render for Choose {
             d
         };
         div()
+            // Escape in the second step goes back to the first, and nobody chosen is lost.
+            .when(self.naming, |el| {
+                el.capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                    cx.stop_propagation();
+                    this.back(window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &Close, window, cx| this.back(window, cx)))
+            })
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
                 if !this.naming {
                     this.step(1, cx);
@@ -595,6 +626,7 @@ mod tests {
         let names = |q: &str| matching(&all, q).into_iter().map(|p| p.name).collect::<Vec<_>>();
         assert_eq!(names("ann"), ["Anna", "Mary Ann", "Joanna"]);
         assert_eq!(names("6123"), ["Anna"]);
+        assert_eq!(names("ánna"), ["Anna", "Joanna"]);
         assert_eq!(names("").len(), 3);
     }
 }
