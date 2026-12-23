@@ -94,8 +94,9 @@ pub const INDEX: &[Entry] = &[
     e(Notifications, 0, "See what one looks like", "send a test try notification"),
     e(Notifications, 1, "Focus hours", "quiet do not disturb night sleep from to"),
     e(Notifications, 2, "Keywords", "words always notify"),
-    e(Calls, 0, "Ringtone", "sound ring incoming"),
-    e(Calls, 0, "Listen to it", "ringtone play try sound"),
+    e(Calls, 0, "Ringtone", "sound ring incoming tone melody listen play try change marimba glass bells electric piano little tern bird telephone pulse"),
+    e(Calls, 0, "Your own ringtone", "sound file song music mp3 m4a ogg wav flac custom choose"),
+    e(Calls, 0, "Volume", "ringtone loud quiet sound"),
     e(Calls, 1, "Microphone", "device audio input"),
     e(Calls, 1, "Loudspeaker", "device audio output headset"),
     e(Calls, 1, "Camera", "device video webcam"),
@@ -228,7 +229,7 @@ mod tests {
     fn what_people_type_leads_somewhere() {
         for (typed, wanted) in [
             ("ghost", "Ghost mode"), ("quiet", "Focus hours"), ("ringtone", "Ringtone"), ("webcam", "Camera"), ("twemoji", "Emoji"),
-            ("bezier", "Your curve"), ("zoom", "Interface size"), ("dark", "Light or dark"), ("colours", "Palette"), ("licence", "Open source"),
+            ("bezier", "Your curve"), ("mp3", "Your own ringtone"), ("zoom", "Interface size"), ("dark", "Light or dark"), ("colours", "Palette"), ("licence", "Open source"),
         ] {
             assert!(find(typed).iter().any(|e| e.label == wanted), "{typed} does not find {wanted}");
         }

@@ -46,6 +46,8 @@ impl Policy {
                 speaker: s.speaker.clone(),
                 camera: s.camera.clone(),
                 ringtone: s.ringtone,
+                tone: s.ringtone_sound,
+                volume: s.ringtone_volume,
             },
         }
     }

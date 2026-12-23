@@ -1,30 +1,42 @@
 //! Calls: the sound of somebody calling, and what Tern hears, speaks and sees with.
 
-use std::time::Duration;
+use std::path::Path;
 
-use gpui::{AnyElement, App, AppContext, Context, IntoElement, Task};
+use gpui::{
+    AnyElement, App, AppContext, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
+    PathPromptOptions, Role, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder, px,
+};
 
-use super::{SettingsPane, chooser, toggle};
-use crate::call::{self, Devices, Sound};
-use crate::settings::{ActiveSettings, Settings, change};
+use super::{SettingsPane, chooser, flush, policy_toggle, slider_with_value, tell_backend};
+use crate::call::{self, Devices, tones};
+use crate::hub::ActiveHub;
+use crate::settings::{ActiveSettings, Ringtone, Settings, change};
+use crate::theme::ActiveLook;
 use crate::ui::kit::*;
-use crate::ui::nav::Menu;
+use crate::ui::nav::{self, Menu, Toast};
+use crate::wa::Policy;
 
 #[derive(Default)]
 pub struct Calls {
     /// `None` until Windows has been asked.
     devices: Option<Devices>,
-    /// The ringtone, while it is tried out.
-    ringing: Option<(Sound, Task<()>)>,
+    /// The ringtone that is being tried out, and what waits for its end.
+    trying: Option<(Ringtone, tones::Playing, Task<()>)>,
+    /// The rows of the ringtones, for the arrow keys.
+    rows: Vec<FocusHandle>,
+    /// A file of one's own is being read.
+    reading: bool,
+    /// Why the last one cannot be used.
+    refused: Option<SharedString>,
+    /// What was made of the one in the settings is no longer there.
+    gone: bool,
 }
 impl Calls {
+    /// The page is left: nothing goes on playing, and what went wrong is old news.
     pub fn hush(&mut self) {
-        self.ringing = None;
+        (self.trying, self.refused) = (None, None);
     }
 }
-
-/// Long enough to know the melody.
-const TRY_OUT: Duration = Duration::from_secs(5);
 
 const WINDOWS: &str = "Windows default";
 
@@ -53,14 +65,28 @@ static KINDS: [Kind; 3] = [
     Kind { id: "camera", label: "Camera", about: "What others see in a video call", glyph: "video-camera", none: "No camera found", now: |s| &mut s.camera, found: |d| &d.cameras },
 ];
 
+/// Changes what calls use, at once also for a ringtone that is playing. The backend has to know too, or an
+/// older state that is still on its way there would win.
+fn set(cx: &mut App, edit: impl FnOnce(&mut Settings)) {
+    change(cx, edit);
+    call::prefer(Policy::of(cx.settings()).calls);
+    tell_backend(cx)
+}
+
 impl SettingsPane {
-    /// Asks Windows what is plugged in, away from the interface.
+    /// The settings are no longer on screen.
+    pub fn hush(&mut self) {
+        self.calls.hush()
+    }
+
+    /// Asks Windows what is plugged in, away from the interface, and looks for the ringtone of one's own.
     pub(super) fn find_devices(&mut self, cx: &mut Context<Self>) {
-        let look = cx.background_spawn(async { call::devices() });
+        let own = call::own_ringtone(&cx.hub().read(cx).root);
+        let look = cx.background_spawn(async move { (call::devices(), own.is_file()) });
         cx.spawn(async move |this, cx| {
-            let found = look.await;
+            let (devices, kept) = look.await;
             this.update(cx, |this, cx| {
-                this.calls.devices = Some(found);
+                (this.calls.devices, this.calls.gone) = (Some(devices), !kept);
                 cx.notify()
             })
             .ok();
@@ -68,34 +94,152 @@ impl SettingsPane {
         .detach();
     }
 
-    fn try_ringtone(&mut self, cx: &mut Context<Self>) {
-        if self.calls.ringing.take().is_none() {
-            let stop = cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(TRY_OUT).await;
-                this.update(cx, |this, cx| {
-                    this.calls.hush();
+    /// Plays a phrase of a ringtone, or stops when it is that one that plays.
+    fn try_ringtone(&mut self, tone: Ringtone, window: &mut Window, cx: &mut Context<Self>) {
+        if self.calls.trying.take().is_none_or(|(before, ..)| before != tone) {
+            // Two sounds at once help nobody.
+            let hub = cx.hub();
+            if hub.read(cx).is_voice_playing() {
+                hub.update(cx, |h, cx| h.pause_voice(cx));
+            }
+            let playing = tones::try_out(tone, call::own_ringtone(&hub.read(cx).root));
+            let end = playing.end();
+            let wait = cx.spawn_in(window, async move |this, cx| {
+                let heard = end.await;
+                this.update_in(cx, |this, window, cx| {
+                    this.calls.trying = None;
+                    if !heard {
+                        nav::toast(Toast::error("That could not be played. Check the loudspeaker below."), window, cx)
+                    }
                     cx.notify()
                 })
                 .ok();
             });
-            self.calls.ringing = Some((call::ring(), stop));
+            self.calls.trying = Some((tone, playing, wait));
         }
         cx.notify();
     }
 
+    /// Asks for a file and makes a ringtone of it, which then is the chosen one.
+    fn choose_ringtone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let asked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Use this sound".into()) });
+        let own = call::own_ringtone(&cx.hub().read(cx).root);
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = asked.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let start = this.update(cx, |this, cx| {
+                this.calls.hush();
+                this.calls.reading = true;
+                cx.notify()
+            });
+            if start.is_err() {
+                return;
+            }
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+            let made = cx.background_executor().spawn(async move { tones::adopt(&path, &own) }).await;
+            this.update(cx, |this, cx| {
+                this.calls.reading = false;
+                match made {
+                    Ok(()) => {
+                        this.calls.gone = false;
+                        set(cx, |s| (s.ringtone_sound, s.ringtone_file) = (Ringtone::Custom, name))
+                    }
+                    Err(error) => {
+                        log::info!("a file could not become the ringtone: {error:#}");
+                        this.calls.refused = Some(error.to_string().into())
+                    }
+                }
+                cx.notify()
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The ringtones to choose from. One's own is among them once there is one.
+    fn ringtones(&mut self, s: &Settings, cx: &mut Context<Self>) -> AnyElement {
+        let own = s.ringtone_file.as_ref().map(|file| Path::new(file).file_stem().map_or_else(|| file.clone(), |n| n.to_string_lossy().into_owned()));
+        let name = |tone: Ringtone| if tone == Ringtone::Custom { own.clone().map(SharedString::from) } else { Some(tone.label().into()) };
+        let all: Vec<_> = Ringtone::ALL.iter().filter_map(|&tone| Some((tone, name(tone)?))).collect();
+        // One's own without a file is the usual one, as it is when somebody calls.
+        let now = all.iter().map(|(tone, _)| *tone).find(|tone| *tone == s.ringtone_sound).unwrap_or_default();
+        self.calls.rows.resize_with(all.len(), || cx.focus_handle().tab_index(0).tab_stop(true));
+        let rows: Vec<_> = all.into_iter().enumerate().map(|(i, (tone, name))| self.ringtone_row(i, tone, name, tone == now, cx)).collect();
+        col().id("ringtones").p(px(6.)).gap(px(BEAT - 40.)).role(Role::RadioGroup).aria_label("Ringtone").children(rows).into_any_element()
+    }
+
+    fn ringtone_row(&self, i: usize, tone: Ringtone, name: SharedString, on: bool, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.look().t.clone();
+        let playing = self.calls.trying.as_ref().is_some_and(|now| now.0 == tone);
+        let (glyph, verb) = if playing { ("stop-fill", "Stop") } else { ("play-fill", "Play") };
+        let play = icon_button(("try-ringtone", i), glyph, format!("{verb} {name}"))
+            // It would say what the row says, over the next one.
+            .silent()
+            .on_click(cx.listener(move |this, _, window, cx| this.try_ringtone(tone, window, cx)));
+        let own = tone == Ringtone::Custom;
+        let line = row()
+            .id(("ringtone", i))
+            .h(px(40.))
+            // Names start and buttons end where those of the other settings do.
+            .px(px(7.))
+            .gap(px(8.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .cursor_pointer()
+            .track_focus(&self.calls.rows[i])
+            .focus_visible(move |s| s.border_color(t.accent))
+            .when(on, |el| el.bg(t.selected))
+            .when(!on, |el| el.hover(move |s| s.bg(t.hover)))
+            .role(Role::RadioButton)
+            .aria_selected(on)
+            .aria_label(if own { format!("{name}, your own").into() } else { name.clone() })
+            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().when(on, |el| el.font_weight(FontWeight::MEDIUM)).child(words(name)))
+            .when(own, |el| el.child(div().flex_none().text_size(px(12.)).text_color(t.text3).child("Your own")))
+            .child(grow())
+            .when(on, |el| el.child(icon("check-bold", 12., t.accent_ink)))
+            .child(flush(play))
+            .on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
+                let to = match e.keystroke.key.as_str() {
+                    "up" => i.checked_sub(1),
+                    "down" => Some(i + 1),
+                    _ => None,
+                };
+                if let Some(row) = to.and_then(|to| this.calls.rows.get(to)) {
+                    row.focus(window, cx);
+                    cx.stop_propagation()
+                }
+            }))
+            .on_click(move |_, _, cx| set(cx, |s| s.ringtone_sound = tone));
+        in_sight(line).into_any_element()
+    }
+
     pub(super) fn calls_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut s = cx.settings().clone();
-        let playing = self.calls.ringing.is_some();
-        let sound = section("Ringing", cx)
-            .row(toggle("ringtone", "Ringtone", "Off shows who is calling without a sound", s.ringtone, |s, on| s.ringtone = on, cx))
-            .row(setting(
-                "Listen to it",
-                "Plays for a few seconds, whether the ringtone is on or off",
-                button("try-ringtone", if playing { "Stop" } else { "Play" })
-                    .icon(if playing { "stop-fill" } else { "play-fill" })
-                    .on_click(cx.listener(|this, _, _, cx| this.try_ringtone(cx))),
-                cx,
-            ));
+        let danger = cx.look().t.danger;
+        if !s.ringtone {
+            // The button that would stop it is not there either.
+            self.calls.hush();
+        }
+        let list = self.ringtones(&s, cx);
+        let gone = (self.calls.gone && s.ringtone_file.is_some()).then(|| "The sound you chose is gone from Tern's folder, and Marimba rings in its place".into());
+        let choose = button("ringtone-file", "Choose a sound file…")
+            .icon("file-audio")
+            .busy(self.calls.reading)
+            .on_click(cx.listener(|this, _, window, cx| this.choose_ringtone(window, cx)));
+        let volume = slider("ringtone-volume", "Ringtone volume", s.ringtone_volume, 0.0..1., 0.05, |v, _, cx| set(cx, |s| s.ringtone_volume = v));
+        let sound = section("Ringtone", cx)
+            .row(policy_toggle("ringtone", "Ringtone", "Off shows who is calling without a sound", s.ringtone, |s, on| s.ringtone = on, cx))
+            .when(s.ringtone, |c| {
+                c.row(list)
+                    .row(
+                        setting("Your own ringtone", "The first 30 seconds of an MP3, M4A, OGG, WAV or FLAC file", choose, cx).when_some(
+                            self.calls.refused.clone().or(gone),
+                            |el, why| el.child(div().w_full().text_size(px(12.)).line_height(px(17.)).text_color(danger).child(why)),
+                        ),
+                    )
+                    .row(setting("Volume", "", slider_with_value(volume, format!("{:.0} %", s.ringtone_volume * 100.), cx), cx))
+            });
         let found = self.calls.devices.clone();
         let mut devices = section("Devices", cx).note("Windows default follows what you choose in Windows, also when you plug in a headset.");
         for kind in &KINDS {
@@ -116,14 +260,14 @@ impl SettingsPane {
 }
 
 fn menu(kind: &'static Kind, now: Option<String>, all: Option<Vec<String>>) -> Menu {
-    let set = |to: Option<String>| move |_: &mut gpui::Window, cx: &mut App| change(cx, |s| *(kind.now)(s) = to.clone());
-    let menu = Menu::new().item("desktop", WINDOWS, set(None)).checked(now.is_none()).line();
+    let pick = |to: Option<String>| move |_: &mut Window, cx: &mut App| set(cx, |s| *(kind.now)(s) = to.clone());
+    let menu = Menu::new().item("desktop", WINDOWS, pick(None)).checked(now.is_none()).line();
     match all {
         None => menu.item("", "Looking for devices", |_, _| {}).disabled(true),
         Some(all) if all.is_empty() => menu.item("", kind.none, |_, _| {}).disabled(true),
         Some(all) => all.into_iter().fold(menu, |m, name| {
             let on = now.as_deref() == Some(name.as_str());
-            m.item(kind.glyph, name.clone(), set(Some(name))).checked(on)
+            m.item(kind.glyph, name.clone(), pick(Some(name))).checked(on)
         }),
     }
 }

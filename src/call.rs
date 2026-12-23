@@ -9,10 +9,13 @@ mod resample;
 pub mod tones;
 pub mod video;
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use parking_lot::RwLock;
+
+use crate::settings::Ringtone;
 
 /// WhatsApp speaks 16 kHz in frames of 60 ms.
 pub const RATE: u32 = 16_000;
@@ -25,10 +28,13 @@ pub struct Preferences {
     pub speaker: Option<String>,
     pub camera: Option<String>,
     pub ringtone: bool,
+    pub tone: Ringtone,
+    /// Of the ringtone, from 0 to 1.
+    pub volume: f32,
 }
 
 static PREFERENCES: RwLock<Preferences> =
-    RwLock::new(Preferences { microphone: None, speaker: None, camera: None, ringtone: true });
+    RwLock::new(Preferences { microphone: None, speaker: None, camera: None, ringtone: true, tone: Ringtone::Marimba, volume: 1. });
 static THEIRS: RwLock<Option<Frame>> = RwLock::new(None);
 static MINE: RwLock<Option<Frame>> = RwLock::new(None);
 static SERIAL: AtomicU64 = AtomicU64::new(1);
@@ -120,15 +126,21 @@ pub struct Sound {
     _playing: Option<tones::Playing>,
 }
 
+/// Where the ringtone that was made of a file of one's own is, in the folder of the profile.
+pub fn own_ringtone(root: &Path) -> PathBuf {
+    root.join("ringtone.wav")
+}
+
 /// The ringtone for somebody calling me; silent when it is turned off in the settings.
-pub fn ring() -> Sound {
-    Sound { _playing: preferences().ringtone.then(|| tones::play(tones::ringtone, true)) }
+pub fn ring(own: PathBuf) -> Sound {
+    let Preferences { ringtone, tone, .. } = preferences();
+    Sound { _playing: ringtone.then(|| tones::ring(tone, own)) }
 }
 /// What the caller hears while the other phone rings.
 pub fn ringback() -> Sound {
-    Sound { _playing: Some(tones::play(tones::ringback, true)) }
+    Sound { _playing: Some(tones::play(tones::ringback, true, || 1.)) }
 }
 /// A short falling tone: the call is over. Plays to its end by itself.
 pub fn over() {
-    tones::play(tones::over, false).detach();
+    tones::play(tones::over, false, || 1.).detach();
 }
