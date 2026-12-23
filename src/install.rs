@@ -44,6 +44,9 @@ const FRESH: &str = "tern.new";
 const ASIDE: &str = "tern.old";
 /// How long a running Tern gets to store what arrived last and close its connection.
 const PATIENCE: Duration = Duration::from_secs(15);
+/// The same when it is updated. Everything is in place by then and nobody sits in front of an installer, so a slow
+/// computer may take its time.
+const MORE_PATIENCE: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Job {
@@ -411,7 +414,9 @@ pub fn update(dir: &Path, report: &Path) -> i32 {
     let done = std::env::current_exe().map_err(Into::into).and_then(|from| replace(&parts(&from), dir)).and_then(|()| reopen(dir));
     let Err(error) = done else { return 0 };
     log::error!("{error:#}");
-    if let Err(error) = fs::write(report, error.to_string()) {
+    // It is read in a narrow column, by somebody who knows where Tern is.
+    let why = error.to_string().replace(&format!("{}\\", dir.display()), "");
+    if let Err(error) = fs::write(report, why) {
         log::error!("nobody will know: {error}");
     }
     if error.is::<StillRunning>() { 2 } else { 1 }
@@ -434,7 +439,7 @@ fn replace(parts: &[(PathBuf, PathBuf)], dir: &Path) -> anyhow::Result<()> {
 /// Asks every Tern in `dir` to quit, and opens those again that did.
 fn reopen(dir: &Path) -> anyhow::Result<()> {
     let exe = dir.join(EXE);
-    let gone = platform::ask_to_quit(&exe, PATIENCE);
+    let gone = platform::ask_to_quit(&exe, MORE_PATIENCE);
     let data = platform::portable_data(&exe).map_or_else(platform::data_root, Ok)?;
     let mut opened = Ok(());
     for words in take_notes(&data) {

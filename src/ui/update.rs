@@ -105,7 +105,7 @@ fn content(state: &State, width: f32, cx: &App) -> Option<Stateful<Div>> {
             (format!("Downloading Tern {}", news.version), row().h(px(17.)).gap(px(8.)).child(bar).child(said))
         }
         State::Ready(news) => ("Restart to update".to_owned(), line(small()).child(format!("Tern {} is downloaded", news.version))),
-        State::Installing(news) => (format!("Installing Tern {}", news.version), line(small()).child("Tern closes and opens again")),
+        State::Installing(news) => (format!("Installing Tern {}", news.version), line(small()).child("Tern closes in a moment")),
         // A reason takes as many lines as it needs.
         State::Failed { why, .. } => ("The update did not work".to_owned(), small().child(why.clone())),
     };
@@ -189,22 +189,37 @@ fn whats_new(news: News, t: &Tokens) -> impl IntoElement + use<> {
 
 // ---- on the rail --------------------------------------------------------------------------------
 
+/// How far a download is, for where there is no room for a bar.
+fn percent(news: &News, here: u64) -> String {
+    format!("{}%", here * 100 / news.size.max(1))
+}
+
+/// What the button on the rail stands for.
+fn in_words(cx: &App) -> SharedString {
+    match &cx.updater().read(cx).state {
+        State::Newest => SharedString::default(),
+        State::Available(news) => format!("Download Tern {}, {} MB", news.version, megabytes(news.size)).into(),
+        State::Fetching(news, here) => format!("Downloading Tern {}, {}", news.version, percent(news, *here)).into(),
+        State::Ready(news) => format!("Restart to update to Tern {}", news.version).into(),
+        State::Installing(news) => format!("Installing Tern {}", news.version).into(),
+        State::Failed { .. } => "The update did not work".into(),
+    }
+}
+
 /// Stands for the strip while there is no list that it could be below.
 pub fn on_rail(wide: bool, cx: &App) -> Option<AnyElement> {
     let t = cx.look().t.clone();
     let state = cx.updater().read(cx).state.clone();
     let (ground, ink) = (t.sun, t.sun_text);
-    let (name, sign) = match &state {
+    let sign = match &state {
         State::Newest => return None,
         State::Fetching(news, here) => {
-            let part = format!("{}%", here * 100 / news.size.max(1));
-            let sign = div().text_size(px(11.)).line_height(px(14.)).font_weight(FontWeight::SEMIBOLD).font_features(steady()).child(part.clone());
-            (format!("Downloading Tern {}, {part}", news.version), sign.into_any_element())
+            let small = div().text_size(px(11.)).line_height(px(14.)).font_weight(FontWeight::SEMIBOLD).font_features(steady());
+            small.child(percent(news, *here)).into_any_element()
         }
-        State::Installing(news) => (format!("Installing Tern {}", news.version), spinner(18., ink, cx)),
-        State::Failed { .. } => ("The update did not work".to_owned(), icon("warning-circle", 20., ink).into_any_element()),
-        State::Available(news) => (format!("Download Tern {}, {} MB", news.version, megabytes(news.size)), icon(verb(&state, cx)?.1, 20., ink).into_any_element()),
-        State::Ready(news) => (format!("Restart to update to Tern {}", news.version), icon("arrow-clockwise", 20., ink).into_any_element()),
+        State::Installing(_) => spinner(18., ink, cx),
+        State::Failed { .. } => icon("warning-circle", 20., ink).into_any_element(),
+        State::Available(_) | State::Ready(_) => icon(verb(&state, cx)?.1, 20., ink).into_any_element(),
     };
     let label = verb(&state, cx).map_or("Updating", |(label, _)| label);
     let (at, track) = anchor();
@@ -228,10 +243,10 @@ pub fn on_rail(wide: bool, cx: &App) -> Option<AnyElement> {
         .hover(move |s| s.bg(ground.opacity(0.88)))
         .active(move |s| s.bg(ground.opacity(0.76)))
         .role(Role::Button)
-        .aria_label(name.clone())
+        .aria_label(in_words(cx))
         .child(track)
         .child(div().w(px(28.)).flex().flex_none().justify_center().child(sign))
-        .map(|el| if wide { el.child(grow().font_weight(FontWeight::SEMIBOLD).child(label)) } else { el.tooltip(tip(name, None)) })
+        .map(|el| if wide { el.child(grow().font_weight(FontWeight::SEMIBOLD).child(label)) } else { el.tooltip(tip_of(in_words, None)) })
         .on_click(move |_, window, cx| match cx.updater().read(cx).state {
             State::Available(_) | State::Ready(_) => go(window, cx),
             // There is more to this than has room here.
@@ -270,7 +285,8 @@ impl Card {
 impl Render for Card {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = cx.updater().read(cx).state.clone();
-        surface(cx.look()).track_focus(&self.focus).w(px(320.)).overflow_hidden().children(content(&state, 320., cx))
+        // As round as the card inside its border, which cuts nothing off at the corners.
+        surface(cx.look()).track_focus(&self.focus).w(px(320.)).children(content(&state, 318., cx).map(|el| el.rounded(px(11.))))
     }
 }
 
@@ -320,6 +336,19 @@ impl Question {
         let hub = cx.hub();
         let hub = hub.read(cx);
         let others = what == Ask::Install && !hub.demo && others_run(&hub.root);
+        // While it is open, a look may find a version that is newer still, or that this one was taken back.
+        let updater = cx.updater();
+        cx.observe(&updater, move |_, updater, cx| {
+            let holds = match updater.read(cx).state {
+                State::Available(_) | State::Failed { here: false, .. } => what == Ask::Fetch,
+                State::Ready(_) | State::Failed { here: true, .. } => what == Ask::Install,
+                _ => false,
+            };
+            if !holds && what != Ask::Nothing {
+                cx.emit(DismissEvent)
+            }
+        })
+        .detach();
         Self { news, what, others, unasked, focus: cx.focus_handle() }
     }
 
@@ -365,7 +394,7 @@ impl Render for Question {
         let body = kit_dialog(title, cx)
             .children(notes)
             .children(match self.what {
-                Ask::Fetch => Some(quiet(&format!("It has {} MB. You can go on using Tern meanwhile.", megabytes(self.news.size)))),
+                Ask::Fetch => Some(quiet(&format!("The download has {} MB. You can go on using Tern meanwhile.", megabytes(self.news.size)))),
                 Ask::Install => Some(quiet("Tern closes, installs it and opens again. This takes a few seconds.")),
                 Ask::Nothing => None,
             })
@@ -400,7 +429,7 @@ impl Render for Question {
 
 /// The frame of the question, whose parts are not always there.
 fn kit_dialog(title: String, cx: &App) -> DialogOf {
-    DialogOf(dialog(title, 420., cx))
+    DialogOf(dialog(title, 460., cx))
 }
 struct DialogOf(Dialog);
 impl DialogOf {
@@ -433,6 +462,7 @@ pub fn follow(window: &mut Window, cx: &mut Context<Shell>) {
         }
     })
     .detach();
+    updater.update(cx, |u, cx| u.begin(cx));
 }
 
 /// Asks once by itself whether Tern may restart, in a pause of a moment, so that it does not come between somebody

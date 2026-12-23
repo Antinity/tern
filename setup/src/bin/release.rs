@@ -16,6 +16,7 @@ mod news;
 use std::fs::{self, File};
 use std::io::{Error, Result, Write as _};
 use std::path::Path;
+use std::process::ExitCode;
 
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use ring::digest::{SHA256, digest};
@@ -24,16 +25,19 @@ use ring::signature::{Ed25519KeyPair, KeyPair as _};
 /// What every Tern of this version checks the next announcement with.
 const PUBLIC: &str = include_str!("../../update.pub");
 
-fn main() -> Result<()> {
+fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    match args.as_slice() {
+    let done = match args.as_slice() {
         ["keygen", private, public] => keygen(Path::new(private), Path::new(public)),
         ["announce", private, setup, version, notes, folder] => {
             announce(Path::new(private), Path::new(setup), version, Path::new(notes), Path::new(folder), PUBLIC)
         }
         _ => Err(wrong("usage: release keygen <private file> <public file>\n       release announce <private file> <setup.exe> <version> <notes.txt> <folder>")),
-    }
+    };
+    let Err(error) = done else { return ExitCode::SUCCESS };
+    eprintln!("{error}");
+    ExitCode::FAILURE
 }
 
 fn wrong(text: impl Into<String>) -> Error {

@@ -16,7 +16,6 @@ use std::fs::{self, File};
 use std::io::{self, Read as _, Seek as _, Write as _};
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::Child;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -184,35 +183,37 @@ fn fetch(releases: &str, news: &News, dir: &Path, stop: &AtomicBool, tell: &dyn 
 
 // ---- installing ---------------------------------------------------------------------------------
 
-/// Starts the setup in `dir` for the folder `home`. It is checked once more, through a handle that lets nobody write
-/// to it, rename it or put another one in its place until it runs.
-fn start(dir: &Path, news: &News, home: &Path) -> Result<Child, Event> {
+/// Starts the setup in `dir` for the folder `home` and waits for it. It ends after this Tern has when all is well, so
+/// whoever hears the answer hears what went wrong.
+///
+/// The setup is checked once more, through a handle that lets nobody write to it, rename it or put another one in its
+/// place until it runs.
+fn hand_over(dir: &Path, news: &News, home: &Path) -> Event {
     use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
     let setup = dir.join(&news.file);
     let held = File::options().read(true).share_mode(FILE_SHARE_READ.0).open(&setup);
     let right = held.and_then(|mut file| Ok((is_right(&mut file, news)?, file)));
-    let _held = match right {
+    let held = match right {
         Ok((true, file)) => file,
-        Ok((false, _)) => return Err(Event::Spoilt("What was downloaded has changed since, so it was not started. Try again.".into())),
-        Err(error) => return Err(Event::Spoilt(format!("What was downloaded cannot be read: {}", install::reason(&error)))),
+        Ok((false, _)) => return Event::Spoilt("What was downloaded has changed since, so it was not started. Try again.".into()),
+        Err(error) => return Event::Spoilt(format!("What was downloaded cannot be read: {}", install::reason(&error))),
     };
     let report = dir.join(REPORT);
     let _ = fs::remove_file(&report);
     let mut command = install::detached(&setup);
     command.arg("--quiet").arg("--dir").arg(home).arg("--update").arg(&report);
-    let started = command.current_dir(std::env::temp_dir()).spawn();
-    started.map_err(|e| Event::Failed(format!("The setup did not start: {}", install::reason(&e))))
-}
-
-/// Waits for the setup. It ends after this Tern has when all is well, so whoever hears the answer hears what is wrong.
-fn wait(mut setup: Child, dir: &Path) -> String {
+    let mut setup = match command.current_dir(std::env::temp_dir()).spawn() {
+        Ok(setup) => setup,
+        Err(error) => return Event::Failed(format!("The setup did not start: {}", install::reason(&error))),
+    };
+    drop(held);
     let code = setup.wait().ok().and_then(|status| status.code());
-    let said = fs::read_to_string(dir.join(REPORT)).unwrap_or_default();
-    match said.trim() {
+    let said = fs::read_to_string(&report).unwrap_or_default();
+    Event::Failed(match said.trim() {
         "" if code == Some(0) => "It is in place, but this Tern is still running. Quit it, then open it again.".into(),
         "" => format!("The setup ended without saying why ({}). Try again.", code.unwrap_or(-1)),
         said => said.to_owned(),
-    }
+    })
 }
 
 // ---- what an earlier start left -----------------------------------------------------------------
@@ -302,6 +303,8 @@ pub struct Updater {
     /// The folder of the profile, and what this Tern was started with.
     root: PathBuf,
     words: Vec<String>,
+    /// Looks for nothing by itself.
+    quiet: bool,
     /// Hears what a download or the setup has to say. Nothing more arrives once it is gone.
     work: Option<Task<()>>,
     stop: Arc<AtomicBool>,
@@ -334,28 +337,29 @@ impl ActiveUpdater for App {
 /// `words` are what this Tern was started with. A `quiet` one looks for nothing by itself.
 pub fn install(root: &Path, words: Vec<String>, demo: bool, quiet: bool, cx: &mut App) {
     let test = if cfg!(debug_assertions) { std::env::var("TERN_UPDATES").ok() } else { None };
-    let source = source(demo, test);
-    let home = install::home().unwrap_or_default();
-    let updater = cx.new(|cx| {
-        if matches!(source, Source::Web(_)) && !quiet {
-            cx.spawn(Updater::keep_looking).detach();
-        }
-        Updater {
-            state: State::Newest,
-            looked: Looked::Never,
-            since: Instant::now(),
-            source,
-            kind: install::kind(&home),
-            root: root.to_owned(),
-            words,
-            work: None,
-            stop: Arc::default(),
-        }
+    let updater = cx.new(|_| Updater {
+        state: State::Newest,
+        looked: Looked::Never,
+        since: Instant::now(),
+        source: source(demo, test),
+        kind: install::kind(&install::home().unwrap_or_default()),
+        root: root.to_owned(),
+        words,
+        quiet,
+        work: None,
+        stop: Arc::default(),
     });
     cx.set_global(UpdaterGlobal(updater));
 }
 
 impl Updater {
+    /// Starts to look, now that somebody hears what comes of it.
+    pub fn begin(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.source, Source::Web(_)) && !self.quiet {
+            cx.spawn(Self::keep_looking).detach();
+        }
+    }
+
     async fn keep_looking(this: WeakEntity<Self>, cx: &mut AsyncApp) {
         let Ok(dir) = this.read_with(cx, |this, _| this.dir()) else { return };
         let left = cx.background_spawn(async move {
@@ -407,12 +411,16 @@ impl Updater {
             self.since = Instant::now();
         }
         match &state {
-            State::Available(news) if self.state != state => log::info!("Tern {} is available", news.version),
+            _ if self.state == state => {}
+            State::Available(news) => log::info!("Tern {} is available", news.version),
+            State::Ready(news) => log::info!("Tern {} is downloaded", news.version),
+            State::Installing(news) => log::info!("installing Tern {}", news.version),
             State::Failed { news, why, .. } => log::warn!("Tern {}: {why}", news.version),
-            _ => {}
+            State::Newest | State::Fetching(..) => {}
         }
         // What waits there belongs to a version that is not wanted any more.
-        if matches!(self.state, State::Ready(_)) && matches!(state, State::Newest | State::Available(_)) {
+        let waited = matches!(self.state, State::Ready(_) | State::Failed { here: true, .. });
+        if waited && matches!(state, State::Newest | State::Available(_)) {
             let dir = self.dir();
             std::thread::spawn(move || clear(&dir));
         }
@@ -477,7 +485,7 @@ impl Updater {
     pub fn wanted(&mut self, on: bool, cx: &mut Context<Self>) {
         if on {
             self.look(cx).detach();
-        } else if matches!(self.state, State::Available(_)) {
+        } else if matches!(self.state, State::Available(_) | State::Failed { .. }) {
             self.turn(State::Newest, cx)
         }
     }
@@ -544,8 +552,10 @@ impl Updater {
         let (told, heard) = async_channel::unbounded();
         let dir = self.dir();
         std::thread::spawn(move || {
-            let started = install::home().map_err(|e| Event::Failed(e.to_string())).and_then(|home| start(&dir, &news, &home));
-            let _ = told.try_send(started.map_or_else(|failed| failed, |setup| Event::Failed(wait(setup, &dir))));
+            let _ = told.try_send(match install::home() {
+                Ok(home) => hand_over(&dir, &news, &home),
+                Err(error) => Event::Failed(error.to_string()),
+            });
         });
         self.listen(heard, cx);
     }
@@ -556,6 +566,9 @@ impl Updater {
         let words: Vec<String> = self.words.iter().cloned().chain(hidden).collect();
         if let Err(error) = install::leave_note(&self.root, &words) {
             log::warn!("this Tern will not be opened again: {error}");
+        }
+        if visible {
+            crate::platform::give_way()
         }
     }
 

@@ -79,6 +79,14 @@ pub fn show(handle: isize) {
     }
 }
 
+/// Lets the next program that wants to come to the front do so. Windows only allows that if the one in front agrees,
+/// and a Tern that opens again after this one has closed was not started by anybody's hand.
+pub fn give_way() {
+    use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+    // SAFETY: only says yes.
+    let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+}
+
 pub fn is_visible(window: &Window) -> bool {
     // SAFETY: as above.
     hwnd(window).is_some_and(|h| unsafe { IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() })

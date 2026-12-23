@@ -80,6 +80,7 @@ jobs:
           path: |
             dist/Tern-Setup-*.exe
             dist/Tern-*-portable-x64.zip
+            dist/update.json*
             dist/SHA256SUMS.txt
           # They are compressed already.
           compression-level: 0

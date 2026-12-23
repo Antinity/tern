@@ -132,7 +132,7 @@ fn what_was_changed_on_the_disk_is_neither_offered_nor_started() {
     let mut other = content.clone();
     other[0] ^= 1;
     fs::write(dir.0.join(SETUP), &other).unwrap();
-    assert!(matches!(start(&dir.0, &news, &dir.0), Err(Event::Spoilt(why)) if why.contains("has changed since")));
+    assert!(matches!(hand_over(&dir.0, &news, &dir.0), Event::Spoilt(why) if why.contains("has changed since")));
     assert_eq!(recall(&dir.0, &public, "1.1.0"), Left::Nothing);
 
     fetch();
@@ -143,7 +143,19 @@ fn what_was_changed_on_the_disk_is_neither_offered_nor_started() {
 
     fetch();
     fs::remove_file(dir.0.join(SETUP)).unwrap();
-    assert!(matches!(start(&dir.0, &news, &dir.0), Err(Event::Spoilt(_))));
+    assert!(matches!(hand_over(&dir.0, &news, &dir.0), Event::Spoilt(_)));
+}
+
+#[test]
+fn a_setup_that_is_right_runs_and_its_end_is_heard() {
+    let dir = Temp::new("runs");
+    fs::create_dir_all(&dir.0).unwrap();
+    // A program of Windows that does not understand what a setup is told, and says so with its code.
+    let program = fs::read(PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/hostname.exe")).unwrap();
+    fs::write(dir.0.join(SETUP), &program).unwrap();
+    fs::write(dir.0.join(REPORT), "from the last time").unwrap();
+    let news = News { file: SETUP.into(), size: program.len() as u64, sha256: crate::settings::hex(&sha2::Sha256::digest(&program)), ..some("1.2.0") };
+    assert_eq!(hand_over(&dir.0, &news, &dir.0), Event::Failed("The setup ended without saying why (1). Try again.".into()));
 }
 
 #[test]
@@ -153,7 +165,7 @@ fn the_setup_cannot_be_changed_between_the_check_and_the_start() {
     fs::create_dir_all(&dir.0).unwrap();
     let setup = dir.0.join(SETUP);
     fs::write(&setup, &content).unwrap();
-    // As `start` opens it.
+    // As `hand_over` opens it.
     let mut held = File::options().read(true).share_mode(FILE_SHARE_READ.0).open(&setup).unwrap();
     let (_, public) = maker();
     let news = News { size: content.len() as u64, sha256: crate::settings::hex(&sha2::Sha256::digest(&content)), ..some("1.2.0") };
