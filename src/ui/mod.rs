@@ -1,5 +1,6 @@
 //! The interface: actions, key bindings, and the screens.
 
+pub mod call;
 pub mod chat;
 pub mod dialogs;
 pub mod extras;

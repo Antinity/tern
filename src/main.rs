@@ -3,6 +3,7 @@
 
 mod assets;
 mod audio;
+mod call;
 mod hub;
 mod model;
 mod motion;
@@ -147,6 +148,7 @@ fn run() -> anyhow::Result<()> {
                     return;
                 }
             };
+            window.update(cx, |_, window, cx| ui::call::install(window, cx)).ok();
             #[cfg(feature = "shots")]
             if let Some((script, out)) = args.shots {
                 shots::play(window.into(), script, out, cx).await;
@@ -156,6 +158,7 @@ fn run() -> anyhow::Result<()> {
             window
                 .update(cx, |_, window, cx| {
                     apply_window_settings(&settings, window);
+                    ui::zoom::keep(window, cx);
                     window.on_window_should_close(cx, |window, cx| {
                         ui::shell::close_window(window, cx);
                         false
