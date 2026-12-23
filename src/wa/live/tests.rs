@@ -195,6 +195,32 @@ async fn hidden_ids_are_filed_under_the_phone_number() {
 }
 
 #[tokio::test]
+async fn an_open_chat_follows_its_person() {
+    let f = fixture("follow").await;
+    f.receive(MAYA_LID, MAYA_LID, None, "A", 100, wa::Message::text("who am I?"));
+    f.app.launch(Command::Open(MAYA_LID.into())).await;
+    f.drain();
+    f.receive(MAYA_LID, MAYA_LID, Some(MAYA), "B", 101, wa::Message::text("Maya"));
+    assert!(f.drain().contains(&Out::OpenChat(MAYA.into())));
+    // Written in the window that still showed the old chat.
+    f.app.launch(Command::Send { chat: MAYA_LID.into(), text: "hi".into(), quote: None, mentions: vec![], preview: false }).await;
+    assert!(f.app.store.chat(ME, MAYA_LID).unwrap().is_none());
+    assert_eq!(f.app.store.page_before(MAYA, None, 9).unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn a_timer_comes_with_the_first_message() {
+    let f = fixture("timer").await;
+    let mut context = wa::ContextInfo::default();
+    context.expiration = Some(86_400);
+    f.receive(MAYA, MAYA, None, "A", now(), wa::Message::text_with_context("hi", context));
+    assert_eq!(f.app.store.chat(ME, MAYA).unwrap().unwrap().ephemeral, 86_400);
+    f.app.launch(Command::Send { chat: MAYA.into(), text: "hello".into(), quote: None, mentions: vec![], preview: false }).await;
+    let sent = f.app.store.page_before(MAYA, None, 1).unwrap().pop().unwrap();
+    assert_eq!((sent.text.as_str(), sent.detail.ephemeral), ("hello", 86_400));
+}
+
+#[tokio::test]
 async fn only_the_author_edits_and_deletes() {
     use wa::message::protocol_message::Type;
     let f = fixture("edit").await;

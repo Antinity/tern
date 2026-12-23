@@ -83,6 +83,8 @@ struct State {
     downloading: HashSet<(String, String)>,
     /// Read receipts that could not be sent while offline: chat, message, sender.
     reads: Vec<(String, String, String)>,
+    /// The chat the person looked at last.
+    open: Option<String>,
     /// A problem that retrying will not solve; keeps its text on screen.
     fatal: bool,
     /// There is a session that WhatsApp knows, rather than one that waits for its code to be scanned.
@@ -319,8 +321,8 @@ impl Live {
         {
             let mut state = self.state.lock();
             // Whoever waits for older messages is told in time that none came.
-            let State { reads, older, serial, .. } = std::mem::take(&mut *state);
-            *state = State { reads, older, serial, ..Default::default() };
+            let State { reads, older, serial, open, .. } = std::mem::take(&mut *state);
+            *state = State { reads, older, serial, open, ..Default::default() };
         }
         // Such a session can only be linked anew. The messages do not depend on it.
         if crate::store::is_damaged(&self.paths.session()) {
@@ -607,8 +609,13 @@ impl Live {
         } else {
             return;
         };
-        if self.keep(self.store.learn_alias(&bare(&lid.to_string()), &bare(&pn.to_string()))) == Some(true) {
+        let (lid, pn) = (bare(&lid.to_string()), bare(&pn.to_string()));
+        if self.keep(self.store.learn_alias(&lid, &pn)) == Some(true) {
             self.emit(Out::Chats);
+            // The chat on screen has just become part of another one.
+            if self.state.lock().open.take_if(|open| *open == lid).is_some() {
+                self.emit(Out::OpenChat(pn));
+            }
         }
     }
 

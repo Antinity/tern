@@ -360,6 +360,10 @@ impl Live {
             return;
         }
         self.changed(&from.chat);
+        // Whoever has a timer for all new chats does not announce it; it comes with the first message.
+        if new_chat && row.detail.ephemeral > 0 && ChatKind::of(&from.chat) == ChatKind::Direct {
+            self.keep(self.store.set_ephemeral(&from.chat, row.detail.ephemeral));
+        }
         if new_chat {
             let (app, chat) = (self.clone(), from.chat.clone());
             tokio::spawn(async move { app.introduce(&chat).await });

@@ -117,6 +117,8 @@ impl Live {
         if text.trim().is_empty() {
             return Ok(());
         }
+        // The number behind a hidden id may have been learned since the chat was opened.
+        let chat = self.store.canonical(&chat);
         let ephemeral = self.ephemeral(&chat);
         let (quote, context) = self.context(&chat, quote.as_deref(), &mentions, ephemeral);
         let detail = Detail {
@@ -137,6 +139,7 @@ impl Live {
     }
 
     pub async fn send_media(self: &Arc<Self>, chat: String, upload: Upload, quote: Option<String>) -> Result<()> {
+        let chat = self.store.canonical(&chat);
         let id = self.new_id();
         let prepared = {
             let _turn = self.prepare.lock().await;
@@ -171,6 +174,7 @@ impl Live {
 
     /// A message that needs no upload: contact cards, places, forwards and status posts.
     pub async fn send_ready(self: &Arc<Self>, chat: String, mut message: wa::Message, source: Option<&Message>) {
+        let chat = self.store.canonical(&chat);
         let ephemeral = self.ephemeral(&chat);
         if ephemeral > 0 {
             message.set_ephemeral_expiration(ephemeral);

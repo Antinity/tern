@@ -351,6 +351,7 @@ impl Live {
     // ---- reading --------------------------------------------------------------------------
 
     async fn open(self: &Arc<Self>, chat: String) -> Result<()> {
+        self.state.lock().open = Some(chat.clone());
         let Ok(client) = self.client() else { return Ok(()) };
         let jid = parse_jid(&chat)?;
         let stale = self.store.avatar_checked(&chat).unwrap_or(0) < now() - 86_400;
