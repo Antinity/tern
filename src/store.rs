@@ -630,6 +630,10 @@ impl Store {
         self.exec("UPDATE messages SET raw = ?3 WHERE chat = ?1 AND id = ?2", params![chat, id, raw])
     }
 
+    pub fn set_thumb(&self, chat: &str, id: &str, jpeg: &[u8]) -> Result<()> {
+        self.exec("UPDATE messages SET thumb = ?3 WHERE chat = ?1 AND id = ?2", params![chat, id, jpeg])
+    }
+
     pub fn react(&self, chat: &str, id: &str, sender: &str, emoji: &str, ts: i64) -> Result<()> {
         self.write(|tx| tx.react(chat, id, sender, emoji, ts))
     }

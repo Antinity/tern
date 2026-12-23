@@ -1,0 +1,495 @@
+//! Sending. Every outgoing message is first a pending row in the store, complete with the
+//! message as it will go out; [`Live::deliver`] is the only way from there to the server. The
+//! same path therefore serves first attempts, retries, and what was written while offline.
+
+use whatsapp_rust::UploadOptions;
+use whatsapp_rust::wacore::download::MediaType;
+use whatsapp_rust::wacore::types::message::AddressingMode;
+use whatsapp_rust::{StatusPrivacySetting, StatusSendOptions};
+
+use super::*;
+use crate::store::NewMessage;
+use crate::wa::{Upload, convert};
+
+/// Unsent messages older than this stay pending until the person retries them.
+const FRESH: i64 = 86_400;
+
+/// Where a stored message lives, in the form the server knows it by.
+pub struct Place {
+    pub chat: Jid,
+    pub sender: Option<Jid>,
+    id: MessageId,
+    mine: bool,
+}
+
+impl Place {
+    pub fn reference(&self) -> Result<MessageRef<'_>> {
+        MessageRef::new(&self.chat, self.id.clone(), self.sender.as_ref(), self.mine)
+            .say("This message cannot be changed because its sender is unknown.")
+    }
+}
+
+impl Live {
+    /// The JID to name a person by in `chat`: groups that hide phone numbers only know people by
+    /// their hidden id.
+    pub async fn wire_person(&self, client: &Client, chat: &Jid, person: &str) -> Result<Jid> {
+        let jid = parse_jid(person)?;
+        if !chat.is_group() || !jid.is_pn() {
+            return Ok(jid);
+        }
+        let hidden = client.groups().routing_info(chat).await.is_ok_and(|g| g.addressing_mode == AddressingMode::Lid);
+        if hidden {
+            if person == self.me() && let Some(lid) = client.lid() {
+                return Ok(lid.to_non_ad());
+            }
+            if let Ok(Some(entry)) = client.get_lid_pn_entry(&jid).await {
+                return Ok(Jid::lid(&*entry.lid));
+            }
+        }
+        Ok(jid)
+    }
+
+    pub async fn locate(&self, client: &Client, chat: &str, id: &str) -> Result<(Place, Message)> {
+        let message = self
+            .keep(self.store.message(chat, id))
+            .flatten()
+            .ok_or_else(|| anyhow!("This message is no longer here."))?;
+        let jid = parse_jid(chat)?;
+        let sender = if jid.is_group() || chat == STATUS_CHAT {
+            Some(self.wire_person(client, &jid, &message.sender).await?)
+        } else {
+            None
+        };
+        let id = MessageId::new(id).say("This message has no usable id.")?;
+        Ok((Place { chat: jid, sender, id, mine: message.from_me }, message))
+    }
+
+    /// A message id the server accepts, also without a connection.
+    pub fn new_id(&self) -> String {
+        match self.client.read().as_ref() {
+            Some(client) => client.generate_message_id().as_str().to_owned(),
+            None => format!("3EB0{}", crate::settings::hex(&rand::random::<[u8; 9]>()).to_uppercase()),
+        }
+    }
+
+    fn ephemeral(&self, chat: &str) -> u32 {
+        self.keep(self.store.chat(&self.me(), chat)).flatten().map_or(0, |c| c.ephemeral)
+    }
+
+    /// The reply part of a row and of the message that goes out.
+    fn context(&self, chat: &str, quote: Option<&str>, mentions: &[String], ephemeral: u32) -> (Option<Quote>, Option<wa::ContextInfo>) {
+        let quoted = quote.and_then(|id| self.keep(self.store.message(chat, id)).flatten());
+        let raw = quoted.as_ref().and_then(|m| self.keep(self.store.raw(chat, &m.id)).flatten()).and_then(|r| convert::decode(&r));
+        let row = quoted.as_ref().map(|m| Quote {
+            id: m.id.clone(),
+            sender: m.sender.clone(),
+            sender_name: m.sender_name.clone(),
+            from_me: m.from_me,
+            kind: m.kind,
+            text: m.text.clone(),
+        });
+        (row, convert::outgoing_context(quoted.as_ref().map(|m| (m, raw)), mentions, ephemeral))
+    }
+
+    /// Files a row as pending and shows it.
+    fn file(&self, chat: &str, id: &str, kind: Kind, text: String, detail: Detail, thumb: Option<Vec<u8>>, raw: Option<&wa::Message>) {
+        let row = NewMessage {
+            id: id.to_owned(),
+            chat: chat.to_owned(),
+            sender: self.me(),
+            from_me: true,
+            ts: now(),
+            kind,
+            text,
+            status: Delivery::Pending,
+            starred: false,
+            detail,
+            thumb,
+            raw: raw.map(convert::encode),
+        };
+        self.keep(self.store.insert(&row, false, false));
+        self.changed(chat);
+    }
+
+    pub async fn send_text(self: &Arc<Self>, chat: String, text: String, quote: Option<String>, mentions: Vec<String>, preview: bool) -> Result<()> {
+        if text.trim().is_empty() {
+            return Ok(());
+        }
+        let ephemeral = self.ephemeral(&chat);
+        let (quote, context) = self.context(&chat, quote.as_deref(), &mentions, ephemeral);
+        let detail = Detail {
+            quote,
+            ephemeral,
+            mentions: mentions.iter().map(|j| (user_of(j).to_owned(), self.store.name_of(j))).collect(),
+            ..Default::default()
+        };
+        let message = match context {
+            Some(context) => wa::Message::text_with_context(text.clone(), context),
+            None => wa::Message::text(text.clone()),
+        };
+        let id = self.new_id();
+        let link = preview.then(|| convert::first_url(&text)).flatten();
+        self.file(&chat, &id, Kind::Text, text, detail, None, Some(&message));
+        self.deliver(chat, id, link).await;
+        Ok(())
+    }
+
+    pub async fn send_media(self: &Arc<Self>, chat: String, upload: Upload, quote: Option<String>) -> Result<()> {
+        let id = self.new_id();
+        let prepared = {
+            let _turn = self.prepare.lock().await;
+            let (dir, name) = (self.paths.media(), id.clone());
+            tokio::task::spawn_blocking(move || media::prepare(upload, &dir, &name))
+                .await
+                .say("The file could not be read.")??
+        };
+        let ephemeral = self.ephemeral(&chat);
+        let (quote, context) = self.context(&chat, quote.as_deref(), &[], ephemeral);
+        let message = file_message(&prepared, context);
+        if prepared.kind == Kind::Sticker && let Some(path) = &prepared.media.path {
+            self.keep(self.store.use_sticker(path));
+        }
+        let detail = Detail { media: Some(prepared.media), quote, ephemeral, ..Default::default() };
+        self.file(&chat, &id, prepared.kind, prepared.caption, detail, prepared.thumb, Some(&message));
+        self.deliver(chat, id, None).await;
+        Ok(())
+    }
+
+    /// Polls get their id and secret from the library when they are sent, so there is no raw
+    /// message yet.
+    pub async fn send_poll(self: &Arc<Self>, chat: String, question: String, options: Vec<String>, multiple: bool) -> Result<()> {
+        let mut seen = HashSet::new();
+        let options: Vec<String> =
+            options.into_iter().map(|o| o.trim().to_owned()).filter(|o| !o.is_empty() && seen.insert(o.clone())).take(12).collect();
+        if question.trim().is_empty() || options.len() < 2 {
+            return Err(anyhow!("A poll needs a question and at least two different options."));
+        }
+        let poll = Poll { options, selectable: if multiple { 0 } else { 1 } };
+        let id = self.new_id();
+        self.file(&chat, &id, Kind::Poll, question, Detail { poll: Some(poll), ..Default::default() }, None, None);
+        self.deliver(chat, id, None).await;
+        Ok(())
+    }
+
+    /// A message that needs no upload: contact cards, places, forwards and status posts.
+    pub async fn send_ready(self: &Arc<Self>, chat: String, mut message: wa::Message, source: Option<&Message>) {
+        let ephemeral = self.ephemeral(&chat);
+        if ephemeral > 0 {
+            message.set_ephemeral_expiration(ephemeral);
+        }
+        let convert::Parsed::Message(mut body) = convert::parse(&message) else { return };
+        body.detail.ephemeral = ephemeral;
+        let id = self.new_id();
+        let mut thumb = body.thumb;
+        if let Some(source) = source {
+            // Keeps what only this computer knows: the downloaded file, names and the thumbnail.
+            body.detail.media = source.detail.media.clone();
+            body.detail.mentions = source.detail.mentions.clone();
+            body.detail.forwarded = true;
+            thumb = self.keep(self.store.thumb(&source.chat, &source.id)).flatten().or(thumb);
+        }
+        self.file(&chat, &id, body.kind, body.text, body.detail, thumb, Some(&message));
+        self.deliver(chat, id, None).await;
+    }
+
+    pub async fn retry(self: &Arc<Self>, chat: String, id: String) {
+        self.keep(self.store.set_status(&chat, &id, Delivery::Pending));
+        self.keep(self.store.update_detail(&chat, &id, |d| d.error = None));
+        self.changed(&chat);
+        self.deliver(chat, id, None).await;
+    }
+
+    /// Sends what was written while offline, also before the last restart.
+    pub fn deliver_waiting(self: &Arc<Self>) {
+        let me = self.me();
+        let since = now() - FRESH;
+        let mut chats: Vec<String> = self
+            .keep(self.store.chats(&me))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|c| c.last_ts >= since)
+            .map(|c| c.jid)
+            .collect();
+        chats.push(STATUS_CHAT.into());
+        for chat in chats {
+            let page = self.keep(self.store.page_before(&chat, None, 100)).unwrap_or_default();
+            let waiting: Vec<String> = page
+                .into_iter()
+                .filter(|m| m.from_me && m.status == Delivery::Pending && m.ts >= since && m.kind != Kind::Notice)
+                .map(|m| m.id)
+                .collect();
+            if waiting.is_empty() {
+                continue;
+            }
+            let app = self.clone();
+            tokio::spawn(async move {
+                for id in waiting {
+                    app.deliver(chat.clone(), id, None).await;
+                }
+            });
+        }
+    }
+
+    /// Takes one pending message to the server. Does nothing while offline: the row stays
+    /// pending and [`Self::deliver_waiting`] picks it up.
+    pub async fn deliver(&self, chat: String, id: String, link: Option<String>) {
+        let turn = self.outbox.lock().entry(chat.clone()).or_default().clone();
+        let _turn = turn.lock().await;
+        let Ok(client) = self.client() else { return };
+        // It may have been sent, or deleted, while this waited for its turn.
+        let Some(row) = self.keep(self.store.message(&chat, &id)).flatten().filter(|m| m.from_me && m.status == Delivery::Pending) else {
+            return;
+        };
+        if let Some(link) = link {
+            self.add_preview(&row, &link).await;
+        }
+        let failure = match self.transmit(&client, &row).await {
+            Ok(id) => {
+                self.keep(self.store.set_status(&chat, &id, Delivery::Sent));
+                None
+            }
+            // A dropped connection is not the message's fault; it goes out after reconnecting.
+            Err(_) if !self.is_online() || !client.is_socket_connected() => None,
+            Err(error) => Some(error.to_string()),
+        };
+        if let Some(error) = failure {
+            self.keep(self.store.set_status(&chat, &id, Delivery::Failed));
+            self.keep(self.store.update_detail(&chat, &id, |d| d.error = Some(error)));
+        }
+        self.changed(&chat);
+    }
+
+    /// Returns the id the message ended up with.
+    async fn transmit(&self, client: &Client, row: &Message) -> Result<String> {
+        const UNSENT: &str = "WhatsApp did not accept this message. Try again in a moment.";
+        let to = parse_jid(&row.chat)?;
+        if let Some(poll) = row.detail.poll.as_ref().filter(|_| row.kind == Kind::Poll) {
+            let sent = client.polls().create(&to, &row.text, &poll.options, poll.selectable).await.say(UNSENT)?;
+            let sent = sent.send_result();
+            let id = sent.message_id.as_str().to_owned();
+            self.keep(self.store.replace_id(&row.chat, &row.id, &id, row.ts));
+            self.keep(self.store.set_raw(&row.chat, &id, &convert::encode(&sent.message)));
+            return Ok(id);
+        }
+        let raw = self.keep(self.store.raw(&row.chat, &row.id)).flatten().and_then(|r| convert::decode(&r));
+        let mut message = raw.ok_or_else(|| anyhow!("This message is damaged and cannot be sent. Write it again."))?;
+        if self.upload(client, row, &mut message).await? {
+            self.keep(self.store.set_raw(&row.chat, &row.id, &convert::encode(&message)));
+        }
+        let id = MessageId::new(&row.id).say(UNSENT)?;
+        if row.chat == STATUS_CHAT {
+            let me = self.me();
+            let viewers: Vec<Jid> = self
+                .keep(self.store.chats(&me))
+                .unwrap_or_default()
+                .iter()
+                .filter(|c| c.kind == ChatKind::Direct && c.jid != me)
+                .filter_map(|c| parse_jid(&c.jid).ok())
+                .collect();
+            if viewers.is_empty() {
+                return Err(anyhow!("There is nobody to show this status to yet. Start a chat first."));
+            }
+            let options = StatusSendOptions::default().with_privacy(StatusPrivacySetting::Contacts).with_message_id(id);
+            client.status().send_raw(message, &viewers, options).await.say(UNSENT)?;
+            return Ok(row.id.clone());
+        }
+        if to.is_group() {
+            self.hide_numbers(client, &to, &mut message).await;
+        }
+        let mut options = SendOptions::default().with_message_id(id);
+        if row.detail.ephemeral > 0 {
+            options = options.with_ephemeral_expiration(row.detail.ephemeral);
+        }
+        let sent = client.send(SendRequest::new(&to, message).with_options(options)).await.say(UNSENT)?;
+        // The sent form carries the secret that later edits and replies need.
+        self.keep(self.store.set_raw(&row.chat, &row.id, &convert::encode(&sent.message)));
+        Ok(row.id.clone())
+    }
+
+    /// In groups that hide numbers, people are quoted and mentioned by their hidden id.
+    async fn hide_numbers(&self, client: &Client, chat: &Jid, message: &mut wa::Message) {
+        let Some(mut context) = message.context_info().cloned() else { return };
+        let mut swaps = Vec::new();
+        for jid in context.mentioned_jid.iter_mut().chain(context.participant.iter_mut()) {
+            if let Ok(wire) = self.wire_person(client, chat, jid).await {
+                let wire = bare(&wire.to_string());
+                if wire != *jid {
+                    swaps.push((format!("@{}", user_of(jid)), format!("@{}", user_of(&wire))));
+                    *jid = wire;
+                }
+            }
+        }
+        if swaps.is_empty() {
+            return;
+        }
+        message.set_context_info(context);
+        if let Some(text) = message.extended_text_message.as_option_mut().and_then(|t| t.text.as_mut()) {
+            for (from, to) in swaps {
+                *text = text.replace(&from, &to);
+            }
+        }
+    }
+
+    /// Uploads the row's file unless the message already points at one. True when it did.
+    async fn upload(&self, client: &Client, row: &Message, message: &mut wa::Message) -> Result<bool> {
+        let kind = match row.kind {
+            Kind::Image => MediaType::Image,
+            Kind::Video | Kind::Gif => MediaType::Video,
+            Kind::Audio | Kind::Voice => MediaType::Audio,
+            Kind::Document => MediaType::Document,
+            Kind::Sticker => MediaType::Sticker,
+            _ => return Ok(false),
+        };
+        if !needs_upload(message) {
+            return Ok(false);
+        }
+        const MISSING: &str = "The file is no longer on this computer. Attach it again.";
+        let path = row.detail.media.as_ref().and_then(|m| m.path.clone()).ok_or_else(|| anyhow!("{MISSING}"))?;
+        let bytes = tokio::fs::read(path).await.say(MISSING)?;
+        let up = client
+            .upload(bytes, kind, UploadOptions::new())
+            .await
+            .say("The file could not be uploaded. Check your connection and try again.")?;
+        fill_upload(message, &up);
+        Ok(true)
+    }
+
+    async fn add_preview(&self, row: &Message, url: &str) {
+        let Some((page, image)) = preview::fetch(url).await else { return };
+        let Some(mut message) = self.keep(self.store.raw(&row.chat, &row.id)).flatten().and_then(|r| convert::decode(&r)) else { return };
+        let thumb = match image {
+            Some(bytes) => tokio::task::spawn_blocking(move || media::link_thumb(&bytes)).await.ok().flatten(),
+            None => None,
+        };
+        let text = message.extended_text_message.get_or_insert_default();
+        if text.text.is_none() {
+            text.text = message.conversation.take();
+        }
+        text.matched_text = Some(url.to_owned());
+        text.title = Some(page.title.clone());
+        text.description = Some(page.description.clone());
+        text.jpeg_thumbnail = thumb.clone();
+        self.keep(self.store.set_raw(&row.chat, &row.id, &convert::encode(&message)));
+        if let Some(thumb) = thumb {
+            self.keep(self.store.set_thumb(&row.chat, &row.id, &thumb));
+        }
+        let link = Link { url: url.to_owned(), title: page.title, description: page.description };
+        self.keep(self.store.update_detail(&row.chat, &row.id, |d| d.link = Some(link)));
+        self.emit(Out::Messages(row.chat.clone()));
+    }
+}
+
+macro_rules! each_file {
+    ($message:expr, $m:ident => $body:expr) => {
+        if let Some($m) = $message.image_message.as_option_mut() {
+            $body
+        } else if let Some($m) = $message.video_message.as_option_mut() {
+            $body
+        } else if let Some($m) = $message.audio_message.as_option_mut() {
+            $body
+        } else if let Some($m) = $message.document_message.as_option_mut() {
+            $body
+        } else if let Some($m) = $message.sticker_message.as_option_mut() {
+            $body
+        }
+    };
+}
+
+fn needs_upload(message: &mut wa::Message) -> bool {
+    let mut missing = false;
+    each_file!(message, m => missing = m.direct_path.is_none());
+    missing
+}
+
+fn fill_upload(message: &mut wa::Message, up: &whatsapp_rust::upload::UploadResponse) {
+    each_file!(message, m => {
+        m.url = Some(up.url.clone());
+        m.direct_path = Some(up.direct_path.clone());
+        m.media_key = Some(up.media_key.to_vec());
+        m.file_sha256 = Some(up.file_sha256.to_vec());
+        m.file_enc_sha256 = Some(up.file_enc_sha256.to_vec());
+        m.file_length = Some(up.file_length);
+        m.media_key_timestamp = Some(up.media_key_timestamp);
+    });
+}
+
+/// The message for a prepared file, still without the place it will be uploaded to.
+fn file_message(p: &media::Prepared, context: Option<wa::ContextInfo>) -> wa::Message {
+    let media = &p.media;
+    let caption = (!p.caption.is_empty()).then(|| p.caption.clone());
+    let context = context.map(MessageField::some).unwrap_or_default();
+    let known = |v: u32| (v > 0).then_some(v);
+    let mut out = wa::Message::default();
+    match p.kind {
+        Kind::Image => {
+            let mut m = wa::message::ImageMessage::default();
+            m.mimetype = Some(media.mime.clone());
+            (m.width, m.height) = (known(media.width), known(media.height));
+            m.caption = caption;
+            m.jpeg_thumbnail = p.wire_thumb.clone();
+            m.context_info = context;
+            out.image_message = MessageField::some(m);
+        }
+        Kind::Video | Kind::Gif => {
+            let mut m = wa::message::VideoMessage::default();
+            m.mimetype = Some(media.mime.clone());
+            (m.width, m.height, m.seconds) = (known(media.width), known(media.height), known(media.seconds));
+            m.gif_playback = (p.kind == Kind::Gif).then_some(true);
+            m.caption = caption;
+            m.jpeg_thumbnail = p.wire_thumb.clone();
+            m.context_info = context;
+            out.video_message = MessageField::some(m);
+        }
+        Kind::Audio | Kind::Voice => {
+            let mut m = wa::message::AudioMessage::default();
+            m.mimetype = Some(media.mime.clone());
+            m.seconds = Some(media.seconds);
+            m.ptt = Some(p.kind == Kind::Voice);
+            m.waveform = (!media.waveform.is_empty()).then(|| media.waveform.clone());
+            m.context_info = context;
+            out.audio_message = MessageField::some(m);
+        }
+        Kind::Sticker => {
+            let mut m = wa::message::StickerMessage::default();
+            m.mimetype = Some(media.mime.clone());
+            (m.width, m.height) = (known(media.width), known(media.height));
+            m.is_animated = Some(media.animated);
+            m.context_info = context;
+            out.sticker_message = MessageField::some(m);
+        }
+        _ => {
+            let mut m = wa::message::DocumentMessage::default();
+            m.mimetype = Some(media.mime.clone());
+            m.file_name = Some(media.file_name.clone());
+            m.title = Some(media.file_name.clone());
+            m.caption = caption;
+            m.jpeg_thumbnail = p.wire_thumb.clone();
+            m.context_info = context;
+            out.document_message = MessageField::some(m);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_messages_wait_for_their_upload() {
+        for kind in [Kind::Image, Kind::Video, Kind::Audio, Kind::Voice, Kind::Document, Kind::Sticker] {
+            let p = media::Prepared {
+                kind,
+                media: Media { mime: "x/y".into(), size: 3, file_name: "a.pdf".into(), ..Default::default() },
+                caption: "c".into(),
+                thumb: None,
+                wire_thumb: None,
+            };
+            let mut m = file_message(&p, None);
+            assert!(needs_upload(&mut m), "{kind:?}");
+            let convert::Parsed::Message(body) = convert::parse(&m) else { panic!("{kind:?}") };
+            assert_eq!(body.kind, kind);
+        }
+        assert!(!needs_upload(&mut wa::Message::text("hi")));
+    }
+}
