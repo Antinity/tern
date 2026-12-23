@@ -10,12 +10,12 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, Background, Bounds, ClickEvent, Div, FontWeight, Hsla, Image, ImageFormat, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit, ParentElement, PathBuilder, Pixels, Role, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, StyledImage, WeakEntity, Window, canvas, div, img, point, prelude::FluentBuilder, px, relative,
+    KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit, ParentElement, Pixels, Role, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, StyledImage, WeakEntity, Window, canvas, div, img, prelude::FluentBuilder, px, relative,
 };
 
 use super::text::{self, Follow, Ink, Target};
-use super::{Conversation, media};
+use super::{Conversation, media, outline};
 use crate::hub::ActiveHub;
 use crate::model::*;
 use crate::settings::{ActiveSettings, DoubleClick};
@@ -27,6 +27,13 @@ use crate::wa::Command;
 
 /// Longer texts are cut until asked for.
 const LONG: usize = 1200;
+
+/// The quick actions beside a bubble: this high, this far from it, and with the time about this wide.
+const TOOLS: f32 = 32.;
+const BESIDE: f32 = 8.;
+const ROOM: f32 = 100.;
+/// The picture of who wrote it.
+const FACE: f32 = 28.;
 
 type Shared<K, V> = Rc<RefCell<HashMap<K, V>>>;
 
@@ -124,6 +131,10 @@ pub struct Colors {
 }
 
 impl Colors {
+    /// What stands for text that must not be read.
+    pub fn veil(&self, hide: bool) -> Option<Hsla> {
+        hide.then(|| self.quiet.opacity(self.quiet.a * 0.32))
+    }
     pub fn of(look: &Look, own: bool) -> Self {
         let t = &look.t;
         let plain = |fill: Hsla, border| Colors {
@@ -192,68 +203,11 @@ pub fn corners(shape: BubbleShape, r: f32, right: bool, first: bool, last: bool)
     // As if the bubble sat at the right; mirrored at the end. `inner` corners face the middle.
     let [inner_top, outer_top, outer_bottom, inner_bottom] = match shape {
         BubbleShape::TopTail if first => [r, 0., r, r],
-        BubbleShape::Notch => [r, if first { r } else { tight }, if last { 2. } else { tight }, r],
+        BubbleShape::Notch => [r, if first { r } else { tight }, if last { 0. } else { tight }, r],
         BubbleShape::Stack => [r, if first { r } else { tight }, if last { r } else { tight }, r],
         _ => [r, r, r, r],
     };
     if right { [inner_top, outer_top, outer_bottom, inner_bottom] } else { [outer_top, inner_top, inner_bottom, outer_bottom] }
-}
-
-/// The tail, overlapping the bubble by a pixel so no seam shows between the two.
-fn tail(shape: BubbleShape, right: bool, look: &Look, c: &Colors, own: bool) -> Option<AnyElement> {
-    let gradient_end = own && look.a.gradient;
-    let (w, h, top) = match shape {
-        BubbleShape::TopTail => (8., 13., true),
-        BubbleShape::Curl => (7., 20., false),
-        BubbleShape::Notch => (7., 14., false),
-        _ => return None,
-    };
-    let fill = if gradient_end && !top { look.t.own_to } else { c.fill };
-    let paint = canvas(
-        |_, _, _| {},
-        move |b: Bounds<Pixels>, _, window, _| {
-            // Written for the right side, x growing outwards from the edge of the bubble.
-            let edge = if right { b.left() } else { b.right() };
-            let sign = if right { 1. } else { -1. };
-            let at = |x: f32, y: f32| point(edge + px(x * sign), if top { b.top() + px(y) } else { b.bottom() - px(y) });
-            let mut p = PathBuilder::fill();
-            match shape {
-                BubbleShape::TopTail => {
-                    p.move_to(at(-2., 0.));
-                    p.line_to(at(w - 2., 0.));
-                    p.curve_to(at(w - 1., 2.4), at(w + 0.4, 0.4));
-                    p.line_to(at(0., h - 2.));
-                    p.line_to(at(-2., h - 2.));
-                }
-                BubbleShape::Curl => {
-                    p.move_to(at(-1., h - 2.));
-                    p.line_to(at(0., h - 2.));
-                    p.curve_to(at(w - 0.5, 0.2), at(0.2, 4.));
-                    p.curve_to(at(-9., 3.6), at(-2.5, -0.8));
-                    p.line_to(at(-9., 8.));
-                }
-                _ => {
-                    p.move_to(at(-2., h - 1.));
-                    p.line_to(at(0., h - 1.));
-                    p.curve_to(at(w - 1., 0.), at(0.8, 3.));
-                    p.line_to(at(-6., 0.));
-                }
-            }
-            p.close();
-            if let Ok(path) = p.build() {
-                window.paint_path(path, fill);
-            }
-        },
-    );
-    Some(
-        paint
-            .absolute()
-            .w(px(w))
-            .h(px(h))
-            .map(|el| if top { el.top_0() } else { el.bottom_0() })
-            .map(|el| if right { el.right(px(-w)) } else { el.left(px(-w)) })
-            .into_any_element(),
-    )
 }
 
 // ---- time and status ---------------------------------------------------------------------------
@@ -361,7 +315,7 @@ fn quote(ctx: &Ctx, m: &Arc<Message>, q: &Quote, c: &Colors, hide: bool, cx: &Ap
     let tint = if own { c.link } else { ctx.look.person(&q.sender, c.fill) };
     let line = summary(q.kind, &q.text);
     let (view, id) = (ctx.view.clone(), q.id.clone());
-    let thumb = if q.kind.is_visual() && !hide { ctx.thumb(&m.chat, &q.id, true, cx) } else { None };
+    let thumb = if q.kind.is_visual() { ctx.thumb(&m.chat, &q.id, true, cx) } else { None };
     let wash = c.quiet.opacity(0.13);
     row()
         .id(SharedString::from(format!("quote-{}", m.id)))
@@ -388,17 +342,20 @@ fn quote(ctx: &Ctx, m: &Arc<Message>, q: &Quote, c: &Colors, hide: bool, cx: &Ap
                         .text_ellipsis()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(tint)
-                        .child(crate::ui::kit::words(if hide { private(&who, cx) } else { who })),
+                        .child(text::say(who, c.veil(hide))),
                 )
                 .child(
                     row()
                         .gap(px(4.))
                         .text_color(c.quiet)
                         .children(q.kind.icon().map(|g| icon(g, 13., c.quiet)))
-                        .child(div().min_w_0().line_clamp(2).child(crate::ui::kit::words(if hide { private(&line, cx) } else { line }))),
+                        .child(div().min_w_0().line_clamp(2).child(text::say(line, c.veil(hide)))),
                 ),
         )
-        .children(thumb.map(|i| img(i).w(px(46.)).min_h(px(46.)).flex_none().object_fit(ObjectFit::Cover)))
+        .children(thumb.map(|i| {
+            let place = div().w(px(46.)).min_h(px(46.)).flex_none();
+            if hide { place.bg(c.quiet.opacity(0.2)) } else { place.relative().child(img(i).absolute().inset_0().size_full().object_fit(ObjectFit::Cover)) }
+        }))
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
             let id = id.clone();
@@ -407,7 +364,7 @@ fn quote(ctx: &Ctx, m: &Arc<Message>, q: &Quote, c: &Colors, hide: bool, cx: &Ap
         .into_any_element()
 }
 
-fn link_card(ctx: &Ctx, m: &Arc<Message>, l: &Link, c: &Colors, cx: &App) -> AnyElement {
+fn link_card(ctx: &Ctx, m: &Arc<Message>, l: &Link, c: &Colors, hide: bool, cx: &App) -> AnyElement {
     let host = l.url.split("://").nth(1).unwrap_or(&l.url).split('/').next().unwrap_or_default().trim_start_matches("www.").to_owned();
     let url = l.url.clone();
     let thumb = ctx.thumb(&m.chat, &m.id, m.has_thumb, cx);
@@ -421,19 +378,26 @@ fn link_card(ctx: &Ctx, m: &Arc<Message>, l: &Link, c: &Colors, cx: &App) -> Any
         .cursor_pointer()
         .role(Role::Link)
         .aria_label(format!("Open {host}"))
-        .children(thumb.map(|i| img(i).w_full().h(px(150.)).object_fit(ObjectFit::Cover)))
+        .children(thumb.map(|i| {
+            let place = div().w_full().h(px(150.)).flex_none();
+            if hide {
+                place.flex().items_center().justify_center().child(icon("eye-slash", 24., c.quiet))
+            } else {
+                place.child(img(i).size_full().object_fit(ObjectFit::Cover))
+            }
+        }))
         .child(
             col()
                 .px(px(10.))
                 .py(px(8.))
                 .gap(px(2.))
                 .when(!l.title.is_empty(), |el| {
-                    el.child(div().text_size(px(13.)).line_height(px(18.)).font_weight(FontWeight::SEMIBOLD).line_clamp(2).child(l.title.clone()))
+                    el.child(div().text_size(px(13.)).line_height(px(18.)).font_weight(FontWeight::SEMIBOLD).line_clamp(2).child(text::say(l.title.clone(), c.veil(hide))))
                 })
                 .when(!l.description.is_empty(), |el| {
-                    el.child(div().text_size(px(12.)).line_height(px(16.)).line_clamp(2).text_color(c.quiet).child(l.description.clone()))
+                    el.child(div().text_size(px(12.)).line_height(px(16.)).line_clamp(2).text_color(c.quiet).child(text::say(l.description.clone(), c.veil(hide))))
                 })
-                .child(row().gap(px(4.)).text_size(px(11.)).text_color(c.quiet).child(icon("link", 12., c.quiet)).child(host)),
+                .child(row().gap(px(4.)).text_size(px(11.)).text_color(c.quiet).child(icon("link", 12., c.quiet)).child(text::say(host, c.veil(hide)))),
         )
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
@@ -465,7 +429,8 @@ pub fn react(m: &Message, emoji: &str, cx: &mut App) {
     cx.hub().read(cx).send(Command::React { chat: m.chat.clone(), id: m.id.clone(), emoji });
 }
 
-fn reactions(ctx: &Ctx, m: &Arc<Message>) -> Option<Div> {
+/// The reactions on a message. Resting on them, or pressing the number, shows who they are from.
+fn reactions(ctx: &Ctx, m: &Arc<Message>) -> Option<Stateful<Div>> {
     let list = tally(&m.reactions);
     if list.is_empty() {
         return None;
@@ -474,41 +439,69 @@ fn reactions(ctx: &Ctx, m: &Arc<Message>) -> Option<Div> {
     let t = &look.t;
     let bg = if look.dark { t.popover } else { t.other };
     let more = list.len().saturating_sub(6);
+    let place = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+    // Opens the card with the names; `at_once` when it was asked for rather than rested on.
+    let show = {
+        let (view, id, place) = (ctx.view.clone(), m.id.clone(), place.clone());
+        move |at_once: bool, cx: &mut App| with_view(&view, cx, |v, cx| v.who(&id, place.get(), at_once, cx))
+    };
+    let show = Rc::new(show);
+    let (set, rest, leave) = (place.clone(), show.clone(), ctx.view.clone());
+    let pills = list.into_iter().take(6).map(|(emoji, who, mine)| {
+        let n = who.len();
+        let (msg, live, pick) = (m.clone(), ctx.view.is_some(), emoji.clone());
+        let (names, keys) = (show.clone(), show.clone());
+        let el = row()
+            .id(SharedString::from(format!("re-{}-{emoji}", m.id)))
+            .h(px(24.))
+            .px(px(6.))
+            .gap(px(4.))
+            .rounded(px(12.))
+            .bg(if mine { crate::ui::chat::over(t.accent.opacity(0.22), bg) } else { bg })
+            .border_1()
+            .border_color(if mine { t.accent.opacity(0.6) } else { t.line })
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .text_color(t.text2)
+            .cursor_pointer()
+            .hover(|s| s.border_color(t.text3))
+            .tab_index(0)
+            .focus_visible(|s| s.border_color(t.accent))
+            .role(Role::Button)
+            .aria_label(format!("{emoji} from {}", who.join(", ")))
+            .child(crate::ui::kit::emoji(emoji.clone(), 15.))
+            .when(n > 1, |el| {
+                el.child(div().id("count").child(n.to_string()).on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    names(true, cx)
+                }))
+            })
+            .on_key_down(move |e: &KeyDownEvent, _, cx| {
+                let k = &e.keystroke;
+                if k.key == "menu" || (k.key == "f10" && k.modifiers.shift) {
+                    cx.stop_propagation();
+                    keys(true, cx)
+                } else if k.key == "enter" {
+                    // The row would open the menu of the message.
+                    cx.stop_propagation()
+                }
+            })
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                if live {
+                    react(&msg, &pick, cx)
+                }
+            });
+        crate::motion::enter(el, SharedString::from(format!("re-in-{}-{emoji}", m.id)), look.a.motion.reaction, 0., 200, look)
+    });
     Some(
         row()
+            .id(SharedString::from(format!("res-{}", m.id)))
             .flex_wrap()
-            .gap(px(3.))
-            .children(list.into_iter().take(6).map(|(emoji, who, mine)| {
-                let n = who.len();
-                let (msg, live, pick) = (m.clone(), ctx.view.is_some(), emoji.clone());
-                let el = row()
-                    .id(SharedString::from(format!("re-{}-{emoji}", m.id)))
-                    .h(px(23.))
-                    .px(px(6.))
-                    .gap(px(3.))
-                    .rounded(px(12.))
-                    .bg(if mine { crate::ui::chat::over(t.accent.opacity(0.22), bg) } else { bg })
-                    .border_1()
-                    .border_color(if mine { t.accent.opacity(0.6) } else { t.line })
-                    .text_size(px(12.))
-                    .line_height(px(17.))
-                    .text_color(t.text2)
-                    .cursor_pointer()
-                    .hover(|s| s.border_color(t.text3))
-                    .tab_index(0)
-                    .role(Role::Button)
-                    .aria_label(format!("{emoji} from {}", who.join(", ")))
-                    .tooltip(tip(who.join(", "), None))
-                    .child(crate::ui::kit::emoji(emoji.clone(), 15.))
-                    .when(n > 1, |el| el.child(n.to_string()))
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        if live {
-                            react(&msg, &pick, cx)
-                        }
-                    });
-                crate::motion::enter(el, SharedString::from(format!("re-in-{}-{emoji}", m.id)), look.a.motion.reaction, 0., 200, look)
-            }))
+            .gap(px(4.))
+            .child(canvas(move |b, _, _| set.set(b), |_, _, _, _| {}).absolute().inset_0().size_full())
+            .on_hover(move |on, _, cx| if *on { rest(false, cx) } else { with_view(&leave, cx, |v, cx| v.unwho(cx)) })
+            .children(pills)
             .when(more > 0, |el| el.child(div().text_size(px(11.)).text_color(t.text2).child(format!("+{more}")))),
     )
 }
@@ -561,8 +554,8 @@ fn failure(m: &Arc<Message>, look: &Look, right: bool) -> AnyElement {
 
 // ---- the whole row ----------------------------------------------------------------------------
 
-/// Text of a message, cut when it is very long.
-fn body(ctx: &Ctx, m: &Arc<Message>, s: &State, c: &Colors, hide: bool, reserve: f32, cx: &App) -> Vec<AnyElement> {
+/// Text of a message, cut when it is very long, and whether the time can stand in its last line.
+fn body(ctx: &Ctx, m: &Arc<Message>, s: &State, c: &Colors, hide: bool, reserve: f32) -> (Vec<AnyElement>, bool) {
     let look = &ctx.look;
     let long = m.text.len() > LONG && !s.expanded && ctx.query.is_empty();
     let shown = if long { text::shorten(&m.text, LONG - 200) } else { &m.text };
@@ -573,12 +566,10 @@ fn body(ctx: &Ctx, m: &Arc<Message>, s: &State, c: &Colors, hide: bool, reserve:
         code: c.quiet.opacity(0.14),
         mark: look.t.warning.opacity(0.42),
         size: look.a.text_size,
+        veil: c.veil(hide),
     };
-    let blocks = if hide {
-        vec![text::Block { kind: text::BlockKind::Text, text: private(shown, cx), spans: vec![] }]
-    } else {
-        text::parse(shown, &m.detail.mentions)
-    };
+    let blocks = text::parse(shown, &m.detail.mentions);
+    let hangs = !long && text::hangs(&blocks);
     let mut out = vec![text::draw(&m.id, &blocks, &ctx.query, if long { 0. } else { reserve }, &ink, follow(ctx))];
     if long {
         let (view, id) = (ctx.view.clone(), m.id.clone());
@@ -602,7 +593,12 @@ fn body(ctx: &Ctx, m: &Arc<Message>, s: &State, c: &Colors, hide: bool, reserve:
                 .into_any_element(),
         );
     }
-    out
+    (out, hangs)
+}
+
+/// How far the baseline of a line of Inter is above its lower edge.
+fn baseline(size: f32, line: f32) -> f32 {
+    (line - 1.21 * size) / 2. + 0.241 * size
 }
 
 pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, window: Option<&mut Window>, cx: &mut App) -> AnyElement {
@@ -625,6 +621,11 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
     let only_picture = visual && m.text.is_empty() && m.detail.quote.is_none() && !m.detail.forwarded && !gone;
     let named = s.first && !own && ctx.group && !flat && !bare;
     let pad = if flat || bare { 0. } else { 4. };
+    // Two lines run down a bubble: boxes stand on the first, words on the second. Round corners need
+    // the words further in.
+    let words = if flat || bare { 0. } else if a.radius >= 16. { 8. } else { 6. };
+    let above = if a.bubble == BubbleShape::Curl { 7. } else { 6. };
+    let line_height = (a.text_size * 1.42).round();
     let inside = a.time == TimePlace::Inside && !flat;
 
     let (when_, width) = meta(ctx, m, &c, true, cx);
@@ -632,10 +633,9 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
 
     // ---- what is in it
     let mut parts: Vec<AnyElement> = vec![];
-    let line = |el: Div| el.px(px(if flat || bare { 0. } else { 6. }));
+    let line = |el: Div| el.px(px(words));
     if named {
         let ink = if a.coloured_names { look.person(&m.sender, c.fill) } else { c.quiet };
-        let name = if hide { private(&m.sender_name, cx) } else { m.sender_name.clone() };
         let (jid, live) = (m.sender.clone(), ctx.view.is_some());
         parts.push(
             line(div())
@@ -649,7 +649,7 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
                 .text_color(ink)
                 .cursor_pointer()
                 .hover(|s| s.underline())
-                .child(name)
+                .child(text::say(m.sender_name.clone(), c.veil(hide)))
                 .on_click(move |_, window, cx| {
                     if live {
                         nav::info(Page::Chat(jid.clone()), window, cx)
@@ -668,7 +668,7 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
             line(row())
                 .gap(px(5.))
                 .text_size(px(if kept { 12. } else { a.text_size }))
-                .line_height(px((a.text_size * 1.42).round()))
+                .line_height(px(line_height))
                 .text_color(c.quiet)
                 .italic()
                 .child(icon("prohibit", 14., c.quiet))
@@ -678,6 +678,7 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
         );
     }
     let mut text_last = gone && !kept;
+    let mut hangs = true;
     if !gone || kept {
         if let Some(q) = &m.detail.quote {
             parts.push(quote(ctx, m, q, &c, hide, cx));
@@ -691,10 +692,10 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
             Kind::Audio => Some(media::audio(ctx, m, &c, hide, cx)),
             Kind::Document => Some(media::document(ctx, m, &c, hide, cx)),
             Kind::Location => Some(media::location(m, &c, hide)),
-            Kind::Contact => Some(media::contacts(m, &c, hide, cx)),
+            Kind::Contact => Some(media::contacts(m, &c, hide)),
             Kind::Poll => Some(media::poll(ctx, m, &c, hide, window, cx)),
             Kind::Event => Some(media::event(m, &c, hide, cx)),
-            Kind::Invite => Some(media::invite(m, &c, hide, cx)),
+            Kind::Invite => Some(media::invite(m, &c, hide)),
             Kind::Call => Some(media::call(m, &c)),
             Kind::ViewOnce | Kind::Unsupported => Some(media::explained(m, &c)),
             Kind::Text | Kind::Notice => None,
@@ -703,24 +704,26 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
             let edge = m.kind.is_visual() || matches!(m.kind, Kind::Document | Kind::Sticker);
             parts.push(if edge { el } else { line(div()).py(px(3.)).child(el).into_any_element() });
         }
-        if let Some(l) = m.detail.link.as_ref().filter(|l| m.kind == Kind::Text && !hide && !(l.title.is_empty() && l.description.is_empty())) {
-            parts.push(link_card(ctx, m, l, &c, cx));
+        if let Some(l) = m.detail.link.as_ref().filter(|l| m.kind == Kind::Text && !(l.title.is_empty() && l.description.is_empty())) {
+            parts.push(link_card(ctx, m, l, &c, hide, cx));
         }
         let speaks = matches!(m.kind, Kind::Text | Kind::Image | Kind::Video | Kind::Gif | Kind::Document | Kind::Audio | Kind::Voice);
         if let Some(n) = huge {
-            let size = match n {
-                1 => 52.,
-                2 => 44.,
-                _ => 38.,
-            };
-            parts.push(crate::ui::kit::big_emoji(if hide { private(&m.text, cx) } else { m.text.trim().to_owned() }, size).into_any_element());
+            let size = huge_size(n);
+            parts.push(div().text_size(px(size / crate::emoji::SIDE)).line_height(px((size * 1.2).round())).child(text::say(m.text.trim().to_owned(), Colors { quiet: t.text2, ..c.clone() }.veil(hide))).into_any_element());
         } else if speaks && !m.text.is_empty() {
             let (w, _) = m.detail.media.as_ref().map_or((0., 0.), |x| media::fit(x.width, x.height));
+            let (lines, one_line) = body(ctx, m, s, &c, hide, reserve);
+            hangs = one_line;
+            // A letter or two are narrower than the narrowest bubble and stand in its middle.
+            let tiny = !inside && m.text.chars().nth(3).is_none();
             parts.push(
                 line(div())
+                    .when(tiny, |el| el.flex().justify_center())
                     .when(m.kind.is_visual(), |el| el.max_w(px(w.max(220.))).pt(px(2.)))
-                    .pb(px(if flat { 0. } else { 1. }))
-                    .children(body(ctx, m, s, &c, hide, reserve, cx))
+                    // Below a picture the padding is that of the picture's frame.
+                    .when(visual && !flat, |el| el.pb(px(above - pad)))
+                    .children(lines)
                     .into_any_element(),
             );
             text_last = true;
@@ -736,7 +739,9 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
     if in_flow {
         parts.push(line(row()).justify_end().mt(px(-2.)).child(if bare { pill(ctx, m, cx) } else { when_ } ).into_any_element());
     } else if inside && !on_picture {
-        parts.push(when_.absolute().right(px(9.)).bottom(px(5.)).into_any_element());
+        // On the baseline of the last line of text, or in a line of its own.
+        let bottom = if hangs { above + baseline(a.text_size, line_height) - baseline(11., 15.) } else { above };
+        parts.push(when_.absolute().right(px(pad + words)).bottom(px(bottom)).into_any_element());
     } else if on_picture {
         let white = Colors { text: gpui::white(), quiet: gpui::white().opacity(0.92), read: gpui::hsla(0.55, 0.9, 0.75, 1.), danger: gpui::white(), fill: gpui::black(), ..c.clone() };
         parts.push(
@@ -745,22 +750,22 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
     }
 
     // ---- the outline
-    let [tl, tr, br, bl] = corners(a.bubble, a.radius, right, s.first, s.last);
-    let pointed = if a.bubble == BubbleShape::TopTail { s.first } else { s.last };
+    let round = corners(a.bubble, a.radius, right, s.first, s.last);
+    let [tl, tr, br, bl] = round;
+    let drawn = !flat && !bare && outline::is_drawn(a.bubble, s.first, s.last);
     let bubble = col()
         .relative()
         .min_w_0()
         .gap(px(3.))
-        .when(!flat && !bare, |el| {
-            el.p(px(pad))
-                .when(!only_picture && !visual, |el| el.py(px(6.)))
-                .bg(c.paint)
-                .rounded_tl(px(tl))
-                .rounded_tr(px(tr))
-                .rounded_br(px(br))
-                .rounded_bl(px(bl))
-                .when_some(c.border, |el, b| el.border_1().border_color(b))
-                .when(pointed, |el| el.children(tail(a.bubble, right, look, &c, own)))
+        .when(!flat && !bare, |el| el.p(px(pad)).when(!only_picture && !visual, |el| el.py(px(above))))
+        .when(!flat && !bare && !drawn, |el| {
+            el.bg(c.paint).rounded_tl(px(tl)).rounded_tr(px(tr)).rounded_br(px(br)).rounded_bl(px(bl)).when_some(c.border, |el, b| el.border_1().border_color(b))
+        })
+        .when(drawn, |el| {
+            let (shape, paint, tail) = (a.bubble, c.paint, if a.bubble == BubbleShape::TopTail { s.first } else { s.last });
+            el.min_w(px(outline::NARROWEST)).child(
+                canvas(|_, _, _| {}, move |b, _, window, _| outline::paint(shape, b, round, tail, right, paint, window)).absolute().inset_0().size_full(),
+            )
         })
         .when(gone && kept, |el| el.opacity(0.75))
         .text_size(px(a.text_size.min(15.)))
@@ -770,25 +775,48 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
     // ---- around the bubble
     let marks = reactions(ctx, m);
     let place = if flat { ReactionPlace::Row } else { a.reactions };
-    let corner = place == ReactionPlace::Corner && marks.is_some();
     let below = match a.time {
         TimePlace::Below if !flat && s.last => Some(meta(ctx, m, &Colors { quiet: t.text3, read: t.accent_ink, fill: t.chat, danger: t.danger, ..c.clone() }, true, cx).0),
         TimePlace::Hover if !flat && own && (s.newest_own || m.status <= Delivery::Pending) => {
             let outside = Colors { quiet: t.text3, read: t.accent_ink, fill: t.chat, danger: t.danger, ..c.clone() };
-            ticks(m, look, &outside).map(|k| row().text_size(px(11.)).line_height(px(15.)).child(k))
+            ticks(m, look, &outside).map(|k| row().h(px(15.)).text_size(px(11.)).line_height(px(15.)).child(k))
         }
         _ => None,
     };
+    let faces = match a.avatars {
+        AvatarIn::Never => false,
+        AvatarIn::Groups => ctx.group || flat,
+        AvatarIn::Always => true,
+    };
+    // Things beside the bubble hang on the bubble itself, not on the lines and reactions below it.
+    let tools = if flat { None } else {
+        // Centred on the last line of text, which for one line is the middle of the bubble.
+        let last = match huge {
+            _ if text_last => line_height + 2. * above,
+            Some(n) if !inside => huge_size(n) * 1.2,
+            _ => TOOLS,
+        };
+        beside(ctx, m, s, (last - TOOLS) / 2., cx)
+    };
+    let face = (faces && !flat && !right).then(|| face(ctx, m, s, cx));
+    let indent = if face.is_some() { FACE + face_gap(a.bubble) } else { 0. };
+    let (over, under) = if place == ReactionPlace::Corner { (marks, None) } else { (None, marks) };
     let framed = div()
-        .relative()
         .min_w_0()
-        .child(bubble)
-        .when(corner, |el| el.mt(px(14.)))
-        .when_some(marks, |el, r| match place {
-            ReactionPlace::Corner => el.child(r.absolute().top(px(-15.)).flex_nowrap().map(|r| if right { r.left(px(-10.)) } else { r.right(px(-10.)) })),
-            ReactionPlace::Edge => el.child(r.mt(px(-7.)).mb(px(2.)).px(px(8.)).when(right, |r| r.justify_end())),
-            ReactionPlace::Row => el.child(r.mt(px(4.)).when(right, |r| r.justify_end())),
-        });
+        .when(over.is_some(), |el| el.mt(px(14.)))
+        .child(
+            div()
+                .relative()
+                .min_w_0()
+                .child(bubble)
+                .children(over.map(|r| r.absolute().top(px(-15.)).flex_nowrap().map(|r| if right { r.left(px(-10.)) } else { r.right(px(-10.)) })))
+                .children(face.flatten())
+                .children(tools),
+        )
+        .children(under.map(|r| {
+            let r = r.when(right, |r| r.justify_end());
+            if place == ReactionPlace::Edge { r.mt(px(-7.)).mb(px(2.)).mx(px(8.)) } else { r.mt(px(4.)) }
+        }));
     let share = if flat { 1. } else if ctx.narrow { a.width.max(0.8) } else { a.width };
     let column = col()
         .min_w_0()
@@ -797,23 +825,24 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
         .child(framed)
         .children(below.map(|b| b.mt(px(3.)).px(px(4.))))
         .when(m.status == Delivery::Failed && own, |el| el.child(failure(m, look, right)));
-
-    let line_ = row()
-        .w_full()
-        .min_w_0()
-        .items_end()
-        .gap(px(8.))
-        .when(right, |el| el.justify_end())
-        .map(|el| {
-            let faces = match a.avatars {
-                AvatarIn::Never => false,
-                AvatarIn::Groups => ctx.group || flat,
-                AvatarIn::Always => true,
-            };
-            if flat { flat_row(ctx, m, s, faces, hide, column, cx) } else { faced(el, ctx, m, s, faces && !right, share, column, cx) }
-        });
-
+    if flat {
+        let line_ = flat_row(ctx, m, s, faces, hide, column, cx);
+        return outer(ctx, m, s, line_, cx);
+    }
+    // The other side of the row always has room for the actions, however narrow the window is.
+    let room = || div().flex_none().w(px(if a.time == TimePlace::Hover { ROOM + 40. } else { ROOM }));
+    let held = div().min_w_0().max_w(relative(share)).ml(px(indent)).child(column);
+    let line_ = row().w_full().min_w_0();
+    let line_ = if right { line_.justify_end().child(room()).child(held) } else { line_.child(held).child(room()) };
     outer(ctx, m, s, line_, cx)
+}
+
+fn huge_size(emoji: usize) -> f32 {
+    match emoji {
+        1 => 52.,
+        2 => 44.,
+        _ => 38.,
+    }
 }
 
 /// The time under a sticker or large emoji, on a chip because the wallpaper is behind it.
@@ -823,29 +852,33 @@ fn pill(ctx: &Ctx, m: &Arc<Message>, cx: &App) -> Div {
     meta(ctx, m, &c, true, cx).0.h(px(20.)).px(px(7.)).rounded(px(10.)).bg(t.other)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn faced(el: Div, ctx: &Ctx, m: &Arc<Message>, s: &State, face: bool, share: f32, column: Div, cx: &App) -> Div {
-    let held = div().min_w_0().max_w(relative(share)).child(column);
-    let tools = beside(ctx, m, s, cx);
-    if on_right(&ctx.look, m.from_me) {
-        return el.children(tools).child(held);
-    }
-    if !face {
-        return el.child(held).children(tools);
+/// Between a picture and the bubble it belongs to; a tail beside the picture takes part of it.
+fn face_gap(shape: BubbleShape) -> f32 {
+    if shape == BubbleShape::TopTail { 12. } else { 8. }
+}
+
+/// Who wrote it, once for every run: where the tail points, else beside the last bubble.
+fn face(ctx: &Ctx, m: &Arc<Message>, s: &State, cx: &App) -> Option<AnyElement> {
+    let top = ctx.look.a.bubble == BubbleShape::TopTail;
+    if !(if top { s.first } else { s.last }) {
+        return None;
     }
     let (jid, live) = (m.sender.clone(), ctx.view.is_some());
-    let picture = s.last.then(|| {
+    Some(
         div()
             .id(SharedString::from(format!("face-{}", m.id)))
+            .absolute()
+            .left(px(-(FACE + face_gap(ctx.look.a.bubble))))
+            .map(|el| if top { el.top_0() } else { el.bottom_0() })
             .cursor_pointer()
-            .child(avatar(&m.sender, &m.sender_name, ctx.face(&m.sender, cx).as_deref(), 28.))
+            .child(avatar(&m.sender, &m.sender_name, ctx.face(&m.sender, cx).as_deref(), FACE))
             .on_click(move |_, window, cx| {
                 if live {
                     nav::info(Page::Chat(jid.clone()), window, cx)
                 }
             })
-    });
-    el.child(div().w(px(28.)).flex_none().children(picture)).child(held).children(tools)
+            .into_any_element(),
+    )
 }
 
 /// Discord and Slack: a face and a header for the first of a run, only text for the rest.
@@ -880,17 +913,18 @@ fn flat_row(ctx: &Ctx, m: &Arc<Message>, s: &State, faces: bool, hide: bool, col
                             .gap(px(8.))
                             .items_baseline()
                             .line_height(px(20.))
-                            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(look.a.text_size)).font_weight(FontWeight::SEMIBOLD).text_color(ink).child(crate::ui::kit::words(if hide { private(&name, cx) } else { name })))
+                            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(look.a.text_size)).font_weight(FontWeight::SEMIBOLD).text_color(ink).child(text::say(name, c.veil(hide))))
                             .child(meta(ctx, m, &Colors { quiet: t.text3, ..c.clone() }, true, cx).0),
                     )
                 })
                 .child(column),
         )
-        .children(beside(ctx, m, s, cx))
+        .children(beside(ctx, m, s, 0., cx))
 }
 
-/// What appears next to a message under the pointer: its time when that is hidden, and quick actions.
-fn beside(ctx: &Ctx, m: &Arc<Message>, s: &State, cx: &App) -> Option<AnyElement> {
+/// What appears next to a message under the pointer: its time when that is hidden, and quick actions,
+/// `bottom` above the lower edge of the bubble.
+fn beside(ctx: &Ctx, m: &Arc<Message>, s: &State, bottom: f32, cx: &App) -> Option<AnyElement> {
     let look = &ctx.look;
     let t = &look.t;
     if !s.hover || s.selected.is_some() || ctx.view.is_none() {
@@ -899,7 +933,7 @@ fn beside(ctx: &Ctx, m: &Arc<Message>, s: &State, cx: &App) -> Option<AnyElement
     let flat = look.a.bubble == BubbleShape::Flat;
     let right = on_right(look, m.from_me);
     let time = (look.a.time == TimePlace::Hover && !flat).then(|| {
-        div().flex_none().px(px(4.)).text_size(px(11.)).text_color(t.text3).whitespace_nowrap().child(fmt::time(m.ts, cx.settings().clock_24h))
+        div().flex_none().text_size(px(11.)).line_height(px(15.)).text_color(t.text3).whitespace_nowrap().child(fmt::time(m.ts, cx.settings().clock_24h))
     });
     let (view, id) = (ctx.view.clone(), m.id.clone());
     let button = |key: &str, glyph: &'static str, label: &'static str| icon_button(SharedString::from(format!("{key}-{id}")), glyph, label).size(28., 16.);
@@ -909,7 +943,7 @@ fn beside(ctx: &Ctx, m: &Arc<Message>, s: &State, cx: &App) -> Option<AnyElement
         .gap(px(1.))
         .p(px(1.))
         .rounded(px(10.))
-        .when(flat, |el| el.absolute().top(px(-14.)).right(px(8.)))
+        .when(flat, |el| el.absolute().top(px(-TOOLS / 2.)).right_0())
         .bg(t.popover)
         .border_1()
         .border_color(t.line)
@@ -922,9 +956,12 @@ fn beside(ctx: &Ctx, m: &Arc<Message>, s: &State, cx: &App) -> Option<AnyElement
     if flat {
         return Some(buttons.into_any_element());
     }
-    let tools = row().absolute().top_0().h(px(32.)).gap(px(2.));
-    let tools = if right { tools.right_0().children(time).child(buttons) } else { tools.left_0().child(buttons).children(time) };
-    Some(div().relative().w_0().h(px(32.)).flex_none().child(tools).into_any_element())
+    let tools = row().absolute().bottom(px(bottom)).h(px(TOOLS)).gap(px(BESIDE));
+    Some(if right {
+        tools.right(relative(1.)).mr(px(BESIDE)).children(time).child(buttons).into_any_element()
+    } else {
+        tools.left(relative(1.)).ml(px(BESIDE)).child(buttons).children(time).into_any_element()
+    })
 }
 
 /// Space around the row, and everything that works on the whole of it.
@@ -939,7 +976,7 @@ fn outer(ctx: &Ctx, m: &Arc<Message>, s: &State, inner: Div, cx: &mut App) -> An
         .relative()
         .w_full()
         .pt(if s.first { far } else { near })
-        .px(px(if ctx.narrow { 14. } else { 24. }))
+        .px(px(if ctx.view.is_some() { GUTTER - 1. } else { GUTTER }))
         .when(flat, |el| el.pb(near));
     let Some(view) = ctx.view.clone() else { return base.child(inner).into_any_element() };
     let place = Rc::new(Cell::new(Bounds::<Pixels>::default()));
