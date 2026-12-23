@@ -415,6 +415,36 @@ mod tests {
         assert!(opus.decode(&[]).is_none_or(|p| p.len() <= 2 * FRAME));
     }
 
+    /// Plays nothing but silence, to see that a real loudspeaker takes frames as fast as they come.
+    #[test]
+    #[ignore]
+    fn a_real_speaker_keeps_time() {
+        let (play, played) = async_channel::unbounded();
+        let (open, (tell, told)) = (Arc::new(AtomicBool::new(true)), mpsc::channel());
+        let (goes_on, frames) = (open.clone(), played.clone());
+        let thread = std::thread::spawn(move || speaker(&Preferences::default(), &goes_on, &frames, tell));
+        told.recv().unwrap().unwrap();
+        let playout = Arc::new(Mutex::new(0usize));
+        let (count, broken) = (playout.clone(), Arc::new(AtomicBool::new(false)));
+        let stream = open_speaker(None, RATE, broken.clone(), move |out| {
+            out.fill(0.);
+            *count.lock() += out.len();
+        })
+        .unwrap();
+        for _ in 0..20 {
+            play.try_send(vec![0; FRAME]).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        let before = *playout.lock();
+        std::thread::sleep(Duration::from_secs(2));
+        let rate = (*playout.lock() - before) as f32 / 2.;
+        println!("{rate} samples a second, {} frames left", played.len());
+        assert!((rate - RATE as f32).abs() < 800. && played.is_empty() && !broken.load(Ordering::Relaxed));
+        drop(stream);
+        open.store(false, Ordering::Relaxed);
+        thread.join().unwrap();
+    }
+
     /// Needs a microphone and a loudspeaker: `cargo test -- --ignored real_devices --nocapture`.
     #[test]
     #[ignore]

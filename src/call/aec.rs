@@ -43,6 +43,14 @@ impl Canceller {
     /// `microphone` and `speaker` are the ids Windows gives its devices, `None` for the usual one.
     /// The canceller belongs to the thread that opens it.
     pub fn open(microphone: Option<&str>, speaker: Option<&str>) -> Result<Self> {
+        let dsp = Self::prepare(microphone, speaker)?;
+        // SAFETY: a plain call on a live interface.
+        unsafe { dsp.AllocateStreamingResources()? };
+        Ok(Self { dsp, buffer: Buffer::new() })
+    }
+
+    /// Everything up to the moment where the microphone is opened.
+    fn prepare(microphone: Option<&str>, speaker: Option<&str>) -> Result<IMediaObject> {
         // SAFETY: every pointer is a live local, the format block is freed after the DSP has copied it.
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -76,8 +84,7 @@ impl Canceller {
             let set = dsp.SetOutputType(0, Some(&kind), 0);
             let _ = MoFreeMediaType(&mut kind);
             set?;
-            dsp.AllocateStreamingResources()?;
-            Ok(Self { dsp, buffer: Buffer::new() })
+            Ok(dsp)
         }
     }
 
@@ -195,4 +202,43 @@ unsafe extern "system" fn buffer_and_length(this: *mut c_void, data: *mut *mut u
         }
     }
     S_OK
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_buffer_keeps_the_rules_of_com() {
+        let buffer = Buffer::new();
+        let lent = buffer.lend();
+        let com = lent.as_ref().unwrap();
+        // SAFETY: plain calls on a buffer that outlives them.
+        unsafe {
+            assert_eq!(com.GetMaxLength().unwrap() as usize, ROOM);
+            let (mut data, mut length) = (std::ptr::null_mut(), 9);
+            com.GetBufferAndLength(Some(&mut data), Some(&mut length)).unwrap();
+            assert_eq!(length, 0);
+            data.copy_from_nonoverlapping([0, 0x40, 0, 0xc0].as_ptr(), 4);
+            com.SetLength(4).unwrap();
+            assert!(com.cast::<IUnknown>().is_ok());
+            assert!(com.cast::<IPropertyStore>().is_err());
+        }
+        assert_eq!(buffer.samples().collect::<Vec<_>>(), [0.5, -0.5]);
+    }
+
+    /// Sets the canceller up without opening the microphone. Needs a Windows that has it.
+    #[test]
+    #[ignore]
+    fn windows_has_a_canceller_that_takes_our_settings() {
+        Canceller::prepare(None, None).unwrap();
+        for (flow, input) in [(eRender, false), (eCapture, true)] {
+            use cpal::traits::{DeviceTrait, HostTrait};
+            let host = cpal::default_host();
+            for device in host.devices().unwrap().filter(|d| if input { d.supports_input() } else { d.supports_output() }) {
+                let id = device.id().unwrap();
+                println!("{input} {} is number {}", device.description().unwrap().name(), index_of(id.id(), flow).unwrap());
+            }
+        }
+    }
 }

@@ -1016,8 +1016,9 @@ mod tests {
         assert!(typed && !store.message(daniel, &answer.unwrap()).unwrap().unwrap().from_me);
         let id = call.unwrap();
         tx.send(Command::RejectCall(id)).unwrap();
-        wait(&events, |e| matches!(e, Event::CallGone(_))).await;
+        // The line in the chat comes first, then the popup goes.
         wait(&events, |e| *e == Event::Messages(noor.clone())).await;
+        wait(&events, |e| matches!(e, Event::CallGone(_))).await;
         assert!(!store.calls().unwrap()[0].missed, "I declined it, so I did not miss it");
 
         let photo = store.gallery(noor, &[Kind::Image], 1).unwrap().pop().unwrap();
