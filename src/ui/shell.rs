@@ -30,6 +30,9 @@ pub const RAIL: f32 = 72.;
 pub const WIDE_RAIL: f32 = 196.;
 /// Close, minimise and zoom of macOS, together.
 const LIGHTS: f32 = 3. * 12. + 2. * 8.;
+/// Width of the panel beside a conversation, and the least that is left for the conversation.
+const PANEL: f32 = 340.;
+const TALK: f32 = 360.;
 /// One of the window buttons of Windows.
 const CAPTION: f32 = 46.;
 
@@ -62,6 +65,8 @@ pub struct Shell {
     starred: Option<Entity<StarredPane>>,
     pub settings: Option<Entity<SettingsPane>>,
     pub chat: Option<Entity<Conversation>>,
+    /// Conversations that were left with files, a recording or a change waiting to be sent.
+    aside: Vec<Entity<Conversation>>,
     info: Option<Entity<Info>>,
     onboarding: Option<Entity<Onboarding>>,
     lock: Option<Entity<Lock>>,
@@ -127,6 +132,7 @@ impl Shell {
             starred: None,
             settings: None,
             chat: None,
+            aside: vec![],
             info: None,
             onboarding: None,
             lock,
@@ -157,7 +163,7 @@ impl Shell {
                         nav::shell(window, cx, move |s, window, cx| {
                             s.open_chat(&written.chat, None, window, cx);
                             if let Some(c) = s.chat.clone() {
-                                c.update(cx, |c, cx| c.insert(&written.text, window, cx));
+                                c.update(cx, |c, cx| c.restore(written, window, cx));
                             }
                         });
                     }
@@ -220,6 +226,11 @@ impl Shell {
 
     pub fn open_chat(&mut self, jid: &str, at: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.layers.update(cx, |l, cx| l.close_all(window, cx));
+        // A notification, a search or a dialog may lead to a chat that is behind the passcode.
+        let on_screen = self.chat.as_ref().is_some_and(|c| c.read(cx).jid() == jid);
+        if !on_screen && self.sidebar.update(cx, |s, cx| s.guards(jid, window, cx)) {
+            return self.show(Pane::Chats, window, cx);
+        }
         if self.pane == Pane::Settings {
             self.pane = Pane::Chats;
         }
@@ -235,7 +246,17 @@ impl Shell {
             }
             None => {
                 self.info = None;
-                let chat = cx.new(|cx| Conversation::new(jid.to_owned(), at, window, cx));
+                self.set_aside(cx);
+                let waiting = self.aside.iter().position(|c| c.read(cx).jid() == jid).map(|i| self.aside.remove(i));
+                let chat = match waiting {
+                    Some(chat) => {
+                        if let Some(id) = at {
+                            chat.update(cx, |c, cx| c.reveal(&id, window, cx));
+                        }
+                        chat
+                    }
+                    None => cx.new(|cx| Conversation::new(jid.to_owned(), at, window, cx)),
+                };
                 chat.update(cx, |c, cx| c.focus_composer(window, cx));
                 self.chat = Some(chat);
             }
@@ -244,8 +265,15 @@ impl Shell {
         cx.notify();
     }
 
+    /// Leaves the conversation without losing what is being prepared in it.
+    fn set_aside(&mut self, cx: &App) {
+        if let Some(chat) = self.chat.take().filter(|c| c.read(cx).is_busy(cx)) {
+            self.aside.push(chat);
+        }
+    }
+
     pub fn close_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.chat = None;
+        self.set_aside(cx);
         self.info = None;
         self.focus.focus(window, cx);
         self.sync_open(window, cx);
@@ -308,7 +336,10 @@ impl Shell {
     pub fn unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.lock = None;
         self.last_input = Instant::now();
-        self.focus.focus(window, cx);
+        match self.chat.clone().filter(|_| self.pane != Pane::Settings) {
+            Some(chat) => chat.update(cx, |c, cx| c.focus_composer(window, cx)),
+            None => self.focus.focus(window, cx),
+        }
         self.sync_open(window, cx);
         cx.notify();
     }
@@ -448,6 +479,15 @@ impl Render for Shell {
         let width = cx.settings().sidebar_width.clamp(260., 460.);
         let show_list = !settings && if narrow { list_in_front } else { self.sidebar_open };
         let show_main = settings || !narrow || !list_in_front;
+        let rail_width = match nav {
+            NavStyle::Rail => RAIL,
+            NavStyle::Labels => WIDE_RAIL,
+            NavStyle::Bottom => 0.,
+        };
+        let room = f32::from(window.viewport_size().width) - rail_width - if show_list { width + 1. } else { 0. };
+        // Where both do not fit, the panel takes the place of the conversation until it is closed.
+        let info = self.info.clone().filter(|_| !settings);
+        let instead = info.is_some() && room < TALK + PANEL;
 
         let main = if settings {
             self.settings.clone().map_or_else(|| div().into_any_element(), |s| s.into_any_element())
@@ -528,13 +568,13 @@ impl Render for Shell {
             .capture_key_down(cx.listener(|this, _, _, _| this.last_input = Instant::now()))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
                 this.last_input = Instant::now();
+                // The button may have been let go over something that kept it to itself.
+                if this.resizing && e.pressed_button != Some(MouseButton::Left) {
+                    this.resizing = false;
+                    return cx.notify();
+                }
                 if this.resizing {
-                    let rail = match cx.look().a.nav {
-                        NavStyle::Rail => RAIL,
-                        NavStyle::Labels => WIDE_RAIL,
-                        NavStyle::Bottom => 0.,
-                    };
-                    let w = (f32::from(e.position.x) - rail).clamp(260., 460.).round();
+                    let w = (f32::from(e.position.x) - rail_width).clamp(260., 460.).round();
                     cx.defer(move |cx| change(cx, move |s| s.sidebar_width = w));
                 }
             }))
@@ -559,7 +599,7 @@ impl Render for Shell {
                             col()
                                 .flex_none()
                                 .h_full()
-                                .map(|el| if narrow { el.flex_1() } else { el.w(px(width)) })
+                                .map(|el| if narrow { el.flex_1().min_w_0() } else { el.w(px(width)) })
                                 .bg(t.sidebar)
                                 .child(div().flex_1().min_h_0().child(self.list_column()))
                                 .children(bottom_bar(cx)),
@@ -591,16 +631,17 @@ impl Render for Shell {
                         })
                     })
                     .when(show_main, |el| {
-                        el.child(div().flex_1().min_w_0().h_full().child(main)).when_some(self.info.clone().filter(|_| !settings), |el, info| {
-                            el.child(div().flex_none().w(px(1.)).h_full().bg(t.line)).child(
-                                crate::motion::enter(div().flex_none().w(px(340.)).h_full().bg(t.panel).child(info.clone()), ("info", info.entity_id()), look.a.motion.panel, 1., 200, &look),
-                            )
+                        el.when(!instead, |el| el.child(div().flex_1().min_w_0().h_full().child(main))).when_some(info, |el, info| {
+                            let panel = div().h_full().bg(t.panel).child(info.clone());
+                            let panel = if instead { panel.flex_1().min_w_0() } else { panel.flex_none().w(px(PANEL)) };
+                            el.when(!instead, |el| el.child(div().flex_none().w(px(1.)).h_full().bg(t.line)))
+                                .child(crate::motion::enter(panel, ("info", info.entity_id()), look.a.motion.panel, 1., 200, &look))
                         })
                     }),
             )
             .child(self.layers.clone())
             // Above everything that floats: the window can always be moved out of the way or closed.
-            .child(deferred(window_buttons(window, cx)).with_priority(60))
+            .child(deferred(window_buttons(self.layers.read(cx).is_full(), window, cx)).with_priority(60))
             .into_any_element()
     }
 }
@@ -635,11 +676,18 @@ fn for_rail(t: &mut crate::theme::Tokens) {
 
 // ---- window buttons -------------------------------------------------------------------------------
 
-/// The buttons of the window in the chosen style, in their corner.
-pub fn window_buttons(window: &Window, cx: &App) -> gpui::Div {
+/// The buttons of the window in the chosen style, in their corner. `dark` when what is behind them is
+/// dark whatever the look is, such as a picture shown large.
+pub fn window_buttons(dark: bool, window: &Window, cx: &App) -> gpui::Div {
     let look = cx.look();
     match look.a.controls {
-        Controls::Windows => div().absolute().top_0().right_0().child(captions(window, cx)),
+        Controls::Windows => {
+            let mut t = look.t.clone();
+            if dark {
+                (t.text2, t.press) = (gpui::white().opacity(0.85), gpui::white().opacity(0.16));
+            }
+            div().absolute().top_0().right_0().child(captions(&t, window))
+        }
         Controls::Mac => {
             // Centred over an icon rail; otherwise on the gutter, as in every Mac app.
             let left = if look.a.nav == NavStyle::Rail { (RAIL - LIGHTS) / 2. } else { GUTTER };
@@ -679,8 +727,8 @@ pub fn lights() -> gpui::Div {
 ///
 /// Windows itself acts on these areas, which is also what shows the snap layouts of Windows 11 over the
 /// middle one, so they need no handlers.
-pub fn captions(window: &Window, cx: &App) -> gpui::Div {
-    let t = cx.look().t.clone();
+fn captions(t: &crate::theme::Tokens, window: &Window) -> gpui::Div {
+    let (ink, press) = (t.text2, t.press);
     let one = |id: &'static str, label: &'static str, glyph: &'static str, area: WindowControlArea| {
         let close = area == WindowControlArea::Close;
         div()
@@ -693,9 +741,9 @@ pub fn captions(window: &Window, cx: &App) -> gpui::Div {
             .window_control_area(area)
             .role(Role::Button)
             .aria_label(label)
-            .hover(move |s| if close { s.bg(gpui::rgb(0xc42b1c)) } else { s.bg(t.press) })
+            .hover(move |s| if close { s.bg(gpui::rgb(0xc42b1c)) } else { s.bg(press) })
             // A glyph cannot change its colour with the button, so close has a second, white one.
-            .child(centred(icon(glyph, 15., t.text2)).when(close, |el| el.group_hover(id, |s| s.opacity(0.))))
+            .child(centred(icon(glyph, 15., ink)).when(close, |el| el.group_hover(id, |s| s.opacity(0.))))
             .when(close, |el| el.child(centred(icon(glyph, 15., gpui::white())).opacity(0.).group_hover(id, |s| s.opacity(1.))))
     };
     row()
@@ -764,7 +812,7 @@ fn rail(wide: bool, cx: &App) -> impl IntoElement {
     let me = &hub.read(cx).me;
     let face = hub.read(cx).store.contact(&me.jid).ok().flatten().and_then(|c| c.avatar);
     // The first icon is on the line of the headers. With the lights of macOS above it, one line lower.
-    let top = if look.a.controls == Controls::Mac { BAR } else { (BAR - 40.) / 2. };
+    let top = (BAR - 40.) / 2. + if look.a.controls == Controls::Mac { BEAT } else { 0. };
     let side = px(if wide { 12. } else { (RAIL - 1. - 48.) / 2. });
     col()
         .flex_none()

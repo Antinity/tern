@@ -391,6 +391,7 @@ impl SettingsPane {
             self.colours(cells, cx),
             bubbles(cells, cx),
             details(cells, cx),
+            self.emoji_section(cx),
             background(cells, cx),
             layout(cells, cx),
             self.easing(room, window, cx),

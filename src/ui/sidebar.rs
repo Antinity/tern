@@ -21,10 +21,10 @@ use self::search::Search;
 use crate::hub::{ActiveHub, Hub, HubEvent};
 use crate::model::*;
 use crate::settings::{ActiveSettings, check_code};
-use crate::theme::{ActiveLook, Controls, Effect};
+use crate::theme::{ActiveLook, Effect};
 use crate::ui::kit::*;
 use crate::ui::nav::{self, ShellGlobal, Toast};
-use crate::ui::shell::{Shell, lights_width};
+use crate::ui::shell::{Shell, lights_width, list_captions_width};
 use crate::ui::{Close, dialogs, fmt, lock};
 use crate::wa::Command;
 
@@ -72,6 +72,8 @@ struct Gate {
     wrong: bool,
     /// When the next code may be tried, after too many wrong ones here or on the lock screen.
     until: i64,
+    /// The chat that was asked for.
+    then: Option<String>,
     task: Option<Task<()>>,
 }
 
@@ -206,7 +208,7 @@ impl Sidebar {
         self.gate = None;
         self.at = None;
         if place == Place::Locked && cx.settings().lock_code.is_some() {
-            self.ask_code(window, cx);
+            self.ask_code(None, window, cx);
             return;
         }
         self.place = place;
@@ -220,7 +222,18 @@ impl Sidebar {
 
     // ---- the passcode -------------------------------------------------------------------------
 
-    fn ask_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks for the passcode when `chat` is a locked one and the locked chats are not open, and opens it
+    /// after the right answer. `false` when nothing is in the way.
+    pub fn guards(&mut self, chat: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let hidden = self.place != Place::Locked && cx.hub().read(cx).chat(chat).is_some_and(|c| c.locked);
+        let guarded = hidden && cx.settings().lock_code.is_some();
+        if guarded {
+            self.ask_code(Some(chat.to_owned()), window, cx);
+        }
+        guarded
+    }
+
+    fn ask_code(&mut self, then: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Passcode").masked(true));
         cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::PressEnter { .. } => this.try_code(window, cx),
@@ -236,7 +249,7 @@ impl Sidebar {
         input.read(cx).focus_handle(cx).focus(window, cx);
         let until = lock::tries(cx).1;
         let task = (until > now()).then(|| cx.spawn(async move |this, cx| Self::count_down(&this, cx).await));
-        self.gate = Some(Gate { input, checking: false, wrong: false, until, task });
+        self.gate = Some(Gate { input, checking: false, wrong: false, until, then, task });
         cx.notify();
     }
 
@@ -267,11 +280,14 @@ impl Sidebar {
             this.update_in(cx, |this, window, cx| {
                 let (_, until) = lock::tried(right, cx);
                 if right {
-                    this.gate = None;
+                    let then = this.gate.take().and_then(|g| g.then);
                     this.place = Place::Locked;
                     this.filter = Filter::All;
                     this.refresh(cx);
                     this.focus.focus(window, cx);
+                    if let Some(chat) = then {
+                        nav::open_chat(chat, window, cx);
+                    }
                 } else if let Some(g) = &mut this.gate {
                     (g.checking, g.wrong, g.until) = (false, true, until);
                     g.input.update(cx, |s, cx| s.set_value("", window, cx));
@@ -459,7 +475,7 @@ impl Sidebar {
         let state = self.state(cx);
         bar()
             .pl(px(if away { EDGE } else { GUTTER - BEARING }) + lights_width(false, cx))
-            .pr(px(EDGE) + list_end(self.current.is_some(), window, cx))
+            .pr(px(EDGE) + list_captions_width(cx))
             .when(away, |el| {
                 el.child(
                     icon_button("back", "caret-left", "Back to chats")
@@ -660,12 +676,6 @@ impl Sidebar {
             )
             .into_any_element()
     }
-}
-
-/// Room for the window buttons when the list is the only column, in a narrow window.
-pub fn list_end(chat_open: bool, window: &Window, cx: &App) -> gpui::Pixels {
-    let alone = window.viewport_size().width < px(760.) && !chat_open;
-    if alone && cx.look().a.controls == Controls::Windows { crate::ui::shell::captions_width(cx) } else { px(0.) }
 }
 
 /// The chat on screen. Only for use while drawing: the shell must not be in the middle of an update.

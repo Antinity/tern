@@ -675,7 +675,7 @@ fn member_menu(group: &str, m: &Member, admin: bool) -> Menu {
                 .when(!m.admin, |menu| {
                     menu.item("crown", "Make admin", move |window, cx| {
                         let promote = promote.clone();
-                        nav::confirm(format!("Make {n1} an admin?"), "Admins can change the group and add or remove people.", "Make admin", move |_, cx| promote(cx), window, cx)
+                        nav::propose(format!("Make {n1} an admin?"), "Admins can change the group and add or remove people.", "Make admin", move |_, cx| promote(cx), window, cx)
                     })
                 })
                 .when(m.admin, |menu| menu.item("crown", "Dismiss as admin", move |_, cx| demote(cx)))

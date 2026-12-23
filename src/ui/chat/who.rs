@@ -108,7 +108,7 @@ impl Conversation {
                     .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).text_color(t.text).child(words(name)))
                     .when(r.from_me, |el| el.child(div().text_size(px(11.)).line_height(px(14.)).text_color(t.text2).child("Click to remove"))),
             )
-            .child(emoji(r.emoji.clone(), 20.))
+            .child(crate::ui::kit::emoji(r.emoji.clone(), 20.))
             .when(r.from_me, |el| {
                 el.border_1()
                     .border_color(gpui::transparent_black())
