@@ -33,6 +33,11 @@ jobs:
       # Running this workflow by hand on main fills the one they share.
       - uses: Swatinem/rust-cache@v2
 
+      # Windows Server comes without Media Foundation, and the tests of the video coder need it.
+      - name: Install Media Foundation
+        shell: powershell
+        run: Install-WindowsFeature Server-Media-Foundation
+
       # The aliases are in .cargo/config.toml.
       - name: Check
         run: cargo chk --locked

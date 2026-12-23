@@ -59,14 +59,10 @@ and when, and it can be exported as a web page, as plain text or as JSON.
 
 ### Call
 
-<img src="docs/images/call.png" align="right" width="300" alt="The small window of a video call, with a pug where the other person would be">
-
 Tern makes voice and video calls with one person, and voice calls in groups. A call has a small window of its
 own that stays in front of the others while you go on working. Somebody who calls you appears in the same
 place, where you can answer, decline or reply with a message. Microphone, loudspeaker and camera are chosen
 in the settings. <!-- check: a call on a real account, in both directions -->
-
-<br clear="right">
 
 ### Fit in with Windows
 
@@ -75,10 +71,14 @@ taskbar and sends Windows notifications. Mentions and keywords of your choice re
 During focus hours, only keywords and the chats you set to always notify do. `Ctrl` with `+` or `-` zooms the
 whole interface between 70 and 200 percent, and a narrow window shows the list or the conversation.
 
-<p align="center"><img src="docs/images/narrow.png" width="380" alt="A narrow window that shows only a conversation, which has pink colours of its own"></p>
-
 A second account runs as a second Tern, with its own window, messages and settings. Add one from your
 profile picture, or start `tern.exe --profile name`.
+
+<p align="center">
+  <img src="docs/images/call.png" width="300" alt="The small window of a video call, with a pug where the other person would be">
+  <img src="docs/images/narrow.png" width="300" alt="A narrow window that shows only a conversation, in pink colours of its own">
+</p>
+<p align="center">A video call in the made-up account, and a narrow window with a chat that has a look of its own</p>
 
 ## Make it yours
 

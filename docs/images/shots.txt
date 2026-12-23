@@ -92,4 +92,7 @@ wait 300
 # The camera in the header of the chat. The other side answers after four seconds.
 click 1009 28
 wait 7000
+# The buttons of the call show themselves when the pointer moves.
+callmove 196 330
+wait 300
 callshot call
