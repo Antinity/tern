@@ -70,9 +70,10 @@ ringtone, which can be a sound file of yours, are chosen in the settings.
 ### Fit in with Windows
 
 Tern stays in the tray when you close it, can start with Windows, puts the number of unread messages on the
-taskbar and sends Windows notifications. Mentions and keywords of your choice reach you from muted chats too.
-During focus hours, only keywords and the chats you set to always notify do. `Ctrl` with `+` or `-` zooms the
-whole interface between 70 and 200 percent, and a narrow window shows the list or the conversation.
+taskbar and sends Windows notifications, with a short sound if you like. Mentions and keywords of your choice
+reach you from muted chats too. During focus hours, only keywords and the chats you set to always notify do.
+`Ctrl` with `+` or `-` zooms the whole interface between 70 and 200 percent, and a narrow window shows the list
+or the conversation.
 
 A second account runs as a second Tern, with its own window, messages and settings. Add one from your
 profile picture, or start `tern.exe --profile name`.
@@ -202,6 +203,7 @@ What Tern keeps is in `%APPDATA%\Tern\main`, and in a folder beside it for each 
 | `session.db` | The keys of this linked device |
 | `settings.json` | Your settings and saved looks |
 | `media`, `avatars` | Files you sent or downloaded, and profile pictures |
+| `icon.png`, `ringtone.wav` | An icon and a ringtone of your own, if you chose one |
 | `%LOCALAPPDATA%\Tern\emoji` | Emoji fonts you downloaded, for all accounts |
 
 None of this is encrypted by Tern: whoever can read the files of your Windows account can read it. The
@@ -223,7 +225,7 @@ no server of ours.
 **The risk.** WhatsApp does not support clients other than its own and may restrict or ban accounts that use
 them. Nothing in Tern can rule that out.
 
-**Its age.** This is an early version, tested mainly with the built-in demo account and with tests that run
+**Its age.** This is the first release, tested mainly with the built-in demo account and with tests that run
 offline. Linking works with a real account; everything else has seen little use with one, calls in particular, so
 treat your first days with it as a trial.
 
