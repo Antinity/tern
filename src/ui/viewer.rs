@@ -31,6 +31,8 @@ const STRIP: f32 = 76.;
 /// Pictures on each side of the current one in the strip.
 const AROUND: usize = 14;
 const LARGEST_ZOOM: f32 = 8.;
+/// A narrower window has no room for the buttons that zoom. The wheel, the keys and a double click do the same.
+const NARROW: f32 = 640.;
 /// How long a picture takes from its small place to the large one.
 const FLIGHT: u64 = 240;
 
@@ -609,7 +611,7 @@ fn tool(id: &'static str, glyph: &'static str, label: &'static str, keys: Option
 }
 
 impl Viewer {
-    fn bar(&self, t: &Tokens, cx: &mut Context<Self>) -> AnyElement {
+    fn bar(&self, t: &Tokens, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let m = self.now();
         let loose = self.loose.is_some();
         let hub = cx.hub();
@@ -643,12 +645,12 @@ impl Viewer {
                         el.child(div().text_size(px(12.)).line_height(px(16.)).text_color(t.text2).overflow_hidden().whitespace_nowrap().text_ellipsis().child(words(about)))
                     }),
             )
-            .when(picture, |el| {
+            .when(picture && window.viewport_size().width >= px(NARROW), |el| {
                 el.child(tool("out", "minus", "Zoom out", Some("-"), 32., t).on_click(cx.listener(|this, _, _, cx| this.zoom_to(this.scale() / 1.25, point(0., 0.), cx))))
                     .child(div().w(px(42.)).flex_none().text_center().text_size(px(12.)).text_color(t.text2).child(format!("{scale}%")))
                     .child(tool("in", "plus", "Zoom in", Some("+"), 32., t).on_click(cx.listener(|this, _, _, cx| this.zoom_to(this.scale() * 1.25, point(0., 0.), cx))))
-                    .child(tool("turn", "arrow-clockwise", "Rotate", Some("R"), 32., t).on_click(cx.listener(|this, _, window, cx| this.rotate(window, cx))))
             })
+            .when(picture, |el| el.child(tool("turn", "arrow-clockwise", "Rotate", Some("R"), 32., t).on_click(cx.listener(|this, _, window, cx| this.rotate(window, cx)))))
             .when(!loose && m.is_some(), |el| {
                 el.child(
                     tool("star", if starred { "star-fill" } else { "star" }, if starred { "Remove star" } else { "Star" }, Some("S"), 32., t)
@@ -876,7 +878,7 @@ impl Render for Viewer {
         let room = self.room.clone();
         let zoomed = self.zoom.is_some();
         let (first, last) = (self.at == 0, self.at + 1 >= self.items.len());
-        let bar = self.bar(&t, cx);
+        let bar = self.bar(&t, window, cx);
         let middle = self.middle(&t, cx);
         let controls = self.controls(&t, cx);
         let strip = self.strip(&t, cx);

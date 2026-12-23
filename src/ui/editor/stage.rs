@@ -112,6 +112,9 @@ impl Editor {
                 window.paint_path(path, colour(pen.ink).opacity(if pen.soft { SOFT } else { 1. }));
             }
             self.paths.retain(|(mark, at, _)| *at == map && marks.iter().any(|m| Arc::ptr_eq(m, mark)));
+            if crop || come < 1. {
+                self.paint_beside(stage, &map, window);
+            }
         });
         for old in self.prints.extract_if(.., |p| !std::mem::take(&mut p.used)) {
             cx.defer(move |cx| cx.drop_image(old.image, None));
@@ -165,6 +168,18 @@ impl Editor {
         let place = Bounds::new(window.pixel_snap_point(corner), print.size);
         if let Err(error) = window.paint_image(place, place, Corners::default(), print.image.clone(), 0, false) {
             log::debug!("text on a photo: {error:#}");
+        }
+    }
+
+    /// The ground around the photo, over what was drawn beyond its edge. It leans with the photo, which nothing that
+    /// only cuts off upright could do.
+    fn paint_beside(&self, stage: Bounds<Pixels>, map: &Map, window: &mut Window) {
+        let (w, h) = self.whole();
+        let mut path = PathBuilder::fill();
+        path.add_polygon(&[stage.origin, stage.top_right(), stage.bottom_right(), stage.bottom_left()], true);
+        path.add_polygon(&[(0., 0.), (w, 0.), (w, h), (0., h)].map(|p| spot(map.to(p))), true);
+        if let Ok(path) = path.build() {
+            window.paint_path(path, gpui::black());
         }
     }
 

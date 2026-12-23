@@ -170,6 +170,7 @@ impl Editor {
                 .rounded_full()
                 .border_2()
                 .border_color(if on { t.text } else { gpui::transparent_black() })
+                .when(!on, |el| el.hover(move |s| s.border_color(ring.opacity(0.35))))
                 .cursor_pointer()
                 .tab_index(0)
                 .focus_visible(move |s| s.border_color(ring.opacity(0.6)))
@@ -204,7 +205,7 @@ impl Editor {
 
     /// How large the photo is shown when that is larger than it fits, and the way back.
     pub(super) fn closer(&self, t: &Tokens, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let hover = t.press;
+        let (hover, ring) = (t.press, t.accent);
         (self.near > 1.).then(|| {
             row()
                 .id("closer")
@@ -225,6 +226,7 @@ impl Editor {
                 .role(Role::Button)
                 .aria_label("Show all of the photo")
                 .tooltip(tip("Show all of it. Drag with the right button to move the photo", Some("0")))
+                .focus_visible(move |s| s.border_color(ring))
                 .hover(move |s| s.bg(hover))
                 .child(icon("magnifying-glass-minus", 15., t.text2))
                 .child(format!("{:.0}%", self.scale() * 100.))

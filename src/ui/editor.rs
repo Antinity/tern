@@ -737,9 +737,12 @@ impl Render for Editor {
             Some(since) if look.a.motion.viewer == Effect::Grow && whole > 0. => (since.elapsed().as_secs_f32() / whole).min(1.),
             Some(_) => 1.,
         };
-        if come < 1. {
+        // A photo that takes long gets a sign that it is on its way, but not one that is there in a moment.
+        let slow = self.photo.is_none() && self.failed.is_none() && self.small.is_none();
+        if come < 1. || slow {
             window.request_animation_frame();
         }
+        let slow = slow && self.since.is_some_and(|s| s.elapsed() > Duration::from_millis(400));
         let dark = look.ease(come).clamp(0., 1.);
         let around = gpui_base::transition("around", if self.arrived { 1f32 } else { 0. }, look.transition(140), window, cx).min(dark);
         let t = Look::resolve(&Appearance { mode: Mode::Dark, ..look.a.clone() }, true, look.still).t;
@@ -772,7 +775,6 @@ impl Render for Editor {
                 move |_, _, window, cx| this.update(cx, |this, cx| this.paint(window, cx))
             },
         );
-        let hidden = self.small.is_some();
         col()
             .id("editor")
             .track_focus(&self.focus)
@@ -811,7 +813,7 @@ impl Render for Editor {
                     }))
                     .children(self.field(cx))
                     .children(self.closer(&t, cx))
-                    .when(self.failed.is_some() || (self.photo.is_none() && !hidden && self.since.is_some_and(|s| s.elapsed() > Duration::from_millis(400))), |el| el.child(self.waiting(&t, cx))),
+                    .when(self.failed.is_some() || slow, |el| el.child(self.waiting(&t, cx))),
             )
             .child(div().w_full().flex_none().opacity(around).child(self.bottom(&t, window, cx)))
             .children(flying)
