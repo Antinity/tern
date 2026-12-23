@@ -5,6 +5,7 @@ pub mod composer;
 mod bubble;
 mod media;
 mod text;
+pub mod wallpaper;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -13,9 +14,8 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
-    InteractiveElement, IntoElement, ListAlignment, ListOffset, ListState, ObjectFit, ParentElement, Pixels, Render, Rgba, Role,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, TransformationMatrix, Window, WindowControlArea,
-    canvas, div, img, linear_color_stop, linear_gradient, list, point, prelude::FluentBuilder, px, size,
+    InteractiveElement, IntoElement, ListAlignment, ListOffset, ListState, ParentElement, Pixels, Render, Rgba, Role, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, WindowControlArea, div, list, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 
@@ -25,7 +25,7 @@ use crate::hub::{ActiveHub, Hub, HubEvent};
 use crate::model::*;
 use crate::motion;
 use crate::settings::ActiveSettings;
-use crate::theme::{ActiveLook, Look, Wallpaper};
+use crate::theme::{ActiveLook, Look};
 use crate::ui::info::Page;
 use crate::ui::kit::*;
 use crate::ui::nav::{Menu, MenuAt, Toast};
@@ -136,85 +136,6 @@ fn difference(old: &[String], new: &[String]) -> Option<(std::ops::Range<usize>,
     Some((head..old.len() - tail, new.len() - head - tail))
 }
 
-// ---- wallpaper --------------------------------------------------------------------------------
-
-fn wallpaper(look: &Look) -> AnyElement {
-    let (t, a) = (look.t.clone(), &look.a);
-    let strength = a.wallpaper_strength.clamp(0., 1.);
-    let base = div().absolute().inset_0().size_full().overflow_hidden().bg(t.chat);
-    let dark = look.dark;
-    match a.wallpaper {
-        Wallpaper::Plain => base.into_any_element(),
-        Wallpaper::Gradient => base.bg(linear_gradient(160., linear_color_stop(t.chat, 0.), linear_color_stop(t.chat_to, 1.))).into_any_element(),
-        Wallpaper::Image => base
-            .when_some(a.wallpaper_image.clone(), |el, p| {
-                el.child(img(PathBuf::from(p)).absolute().inset_0().size_full().object_fit(ObjectFit::Cover).opacity(0.25 + 0.75 * strength))
-            })
-            .into_any_element(),
-        kind => {
-            let ink = t.doodle.opacity(strength * if kind == Wallpaper::Doodle { if dark { 0.085 } else { 0.1 } } else if dark { 0.16 } else { 0.18 });
-            base.child(
-                canvas(
-                    |_, _, _| {},
-                    move |b, _, window, cx| match kind {
-                        Wallpaper::Doodle => doodle(b, ink, window, cx),
-                        Wallpaper::Dots => {
-                            each_cell(b, 22., |x, y, _| {
-                                window.paint_quad(gpui::fill(Bounds::new(point(x, y), size(px(2.), px(2.))), ink).corner_radii(px(1.)))
-                            });
-                        }
-                        _ => {
-                            let mut x = b.left();
-                            while x < b.right() {
-                                window.paint_quad(gpui::fill(Bounds::new(point(x, b.top()), size(px(1.), b.size.height)), ink.opacity(0.4)));
-                                x += px(28.);
-                            }
-                            let mut y = b.top();
-                            while y < b.bottom() {
-                                window.paint_quad(gpui::fill(Bounds::new(point(b.left(), y), size(b.size.width, px(1.))), ink.opacity(0.4)));
-                                y += px(28.);
-                            }
-                        }
-                    },
-                )
-                .size_full(),
-            )
-            .into_any_element()
-        }
-    }
-}
-
-fn each_cell(b: Bounds<Pixels>, step: f32, mut f: impl FnMut(Pixels, Pixels, u32)) {
-    let (cols, rows) = ((f32::from(b.size.width) / step) as u32 + 1, (f32::from(b.size.height) / step) as u32 + 1);
-    for r in 0..rows {
-        for c in 0..cols {
-            f(b.left() + px(c as f32 * step), b.top() + px(r as f32 * step), r.wrapping_mul(7919) ^ c.wrapping_mul(104_729));
-        }
-    }
-}
-
-/// Small line icons on a loose grid. The jitter comes from the position, so it never shimmers.
-fn doodle(b: Bounds<Pixels>, ink: Hsla, window: &mut Window, cx: &mut App) {
-    const ICONS: [&str; 14] = [
-        "chat-circle", "heart", "music-note", "paper-plane-right-fill", "sun", "moon", "star", "camera", "smiley", "airplane-tilt", "headphones",
-        "globe", "map-pin", "sparkle",
-    ];
-    let scale = window.scale_factor();
-    each_cell(b, 58., |x, y, seed| {
-        let h = seed.wrapping_mul(2_654_435_761).rotate_left(13);
-        let name = ICONS[h as usize % ICONS.len()];
-        let glyph = px(17. + (h >> 8 & 7) as f32);
-        let at = point(x + px((h >> 12 & 23) as f32), y + px((h >> 18 & 23) as f32));
-        let bounds = Bounds::new(at, size(glyph, glyph));
-        let centre = bounds.center().scale(scale);
-        let turn = gpui::radians(((h >> 24) as f32 / 255. - 0.5) * 0.9);
-        let matrix = TransformationMatrix::unit().translate(centre).rotate(turn).translate(centre.map(|v| v * -1.));
-        if let Err(error) = window.paint_svg(bounds, format!("icons/{name}.svg").into(), None, matrix, ink, cx) {
-            log::debug!("wallpaper: {error}");
-        }
-    });
-}
-
 // ---- preview ----------------------------------------------------------------------------------
 
 /// A few made-up messages drawn with `look`, for the appearance studio. Uses the real message
@@ -268,7 +189,7 @@ pub fn preview(look: &Look, cx: &mut App) -> AnyElement {
             _ => None,
         })
         .collect();
-    div().relative().w_full().overflow_hidden().child(wallpaper(look)).child(col().relative().w_full().pt(px(6.)).pb(px(16.)).children(rows)).into_any_element()
+    div().relative().w_full().overflow_hidden().child(wallpaper::paper(look)).child(col().relative().w_full().pt(px(6.)).pb(px(16.)).children(rows)).into_any_element()
 }
 
 // ---- calls from inside bubbles ------------------------------------------------------------------
@@ -1468,7 +1389,7 @@ impl Render for Conversation {
             .min_h_0()
             .w_full()
             .overflow_hidden()
-            .child(wallpaper(&look))
+            .child(wallpaper::paper(&look))
             .child(motion::enter(div().size_full().child(messages), SharedString::from(format!("open-{}-{}", self.jid, self.opened)), look.a.motion.chat_open, 1., 200, &look))
             .when_some(day.filter(|_| away), |el, ts| {
                 let chip = div().px(px(12.)).py(px(4.)).rounded(px(13.)).bg(over(t.other.opacity(0.95), t.chat)).shadow_md().text_size(px(12.)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).text_color(t.text2).child(fmt::day(ts, now()));
