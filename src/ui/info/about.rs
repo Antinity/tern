@@ -4,21 +4,28 @@ use gpui::{
     AnyElement, App, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, uniform_list,
 };
+use gpui_component::input::Enter;
 
-use super::{Editing, Info, Page, TILE_GAP, WIDTH, at, gap, line};
+use super::{Editing, Info, Page, TILE_GAP, at, gap, line, tiles};
 use crate::hub::ActiveHub;
 use crate::model::*;
 use crate::settings::ActiveSettings;
 use crate::theme::ActiveLook;
-use crate::ui::dialogs::area;
+use crate::ui::dialogs::{area, caret_to_end};
 use crate::ui::kit::*;
 use crate::ui::nav::{self, Menu};
+use crate::ui::sidebar::row::{ask_clear, ask_delete, ask_leave, has_left};
 use crate::ui::{dialogs, extras, fmt, viewer};
 use crate::wa::{Command, GroupChange, MemberChange};
 
 /// How many members the first page lists before the rest moves to a page of its own.
 const FEW: usize = 12;
 const TIMERS: [(&str, u32); 4] = [("Off", 0), ("24 hours", 86_400), ("7 days", 604_800), ("90 days", 7_776_000)];
+
+/// Whether I may change what the group is called and says, and who is in it.
+fn may_edit(g: &GroupInfo) -> bool {
+    (!g.locked || g.i_am_admin) && !has_left(g)
+}
 
 /// Me, then those in charge, then everybody by name.
 fn ordered(members: &[Member]) -> Vec<Member> {
@@ -80,7 +87,7 @@ impl Info {
         let t = cx.look().t.clone();
         let hub = cx.hub();
         let picture = self.chat.as_ref().and_then(|c| c.avatar.clone()).or_else(|| self.contact.as_ref().and_then(|c| c.avatar.clone()));
-        let may_edit = group.is_some_and(|g| !g.locked || g.i_am_admin);
+        let may_edit = group.is_some_and(may_edit);
         let discreet = cx.settings().discreet;
         let face = {
             let (path, label, ring) = (picture.clone().filter(|_| !discreet), name.to_owned(), t.accent);
@@ -155,7 +162,12 @@ impl Info {
             }
             ChatKind::Group => {
                 let n = group.map_or(0, |g| g.members.len());
-                hint(if n > 0 { format!("Group, {}", fmt::plural(n, "member")) } else { "Group".into() }, cx).into_any_element()
+                let text = match n {
+                    _ if group.is_some_and(has_left) => "You are no longer in this group".to_owned(),
+                    0 => "Group".to_owned(),
+                    n => format!("Group, {}", fmt::plural(n, "member")),
+                };
+                hint(text, cx).into_any_element()
             }
             ChatKind::Channel => hint("Channel", cx).into_any_element(),
             ChatKind::Broadcast => hint("Broadcast list", cx).into_any_element(),
@@ -204,10 +216,8 @@ impl Info {
     fn edit(&mut self, what: Editing, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.editing = Some(what);
         let text = text.to_owned();
-        self.editor.update(cx, |e, cx| {
-            e.set_value(text, window, cx);
-            e.focus(window, cx)
-        });
+        self.editor.update(cx, |e, cx| e.set_value(text, window, cx));
+        caret_to_end(&self.editor, window, cx);
         cx.notify();
     }
 
@@ -232,7 +242,15 @@ impl Info {
         col()
             .w_full()
             .gap(px(8.))
+            // A name has one line, so Enter means that it is finished.
+            .when(subject, |el| {
+                el.capture_action(cx.listener(|this, _: &Enter, _, cx| {
+                    cx.stop_propagation();
+                    this.save_edit(cx)
+                }))
+            })
             .child(area(&self.editor, height, label, cx))
+            .when(text.chars().count() > 100 && subject, |el| el.child(hint("A group name can have up to 100 characters.", cx).text_color(cx.look().t.danger)))
             .child(
                 row()
                     .justify_end()
@@ -274,6 +292,8 @@ impl Info {
                 .child(div().text_size(px(11.5)).line_height(px(15.)).text_color(if on { t.accent_ink } else { t.text2 }).child(label))
         };
         let (mute, pin, look) = (jid.to_owned(), jid.to_owned(), jid.to_owned());
+        // Nobody is told about what they write to themselves.
+        let myself = cx.hub().read(cx).is_me(jid);
         row()
             .px(px(GUTTER))
             .pt(px(18.))
@@ -282,19 +302,22 @@ impl Info {
             .child(one("q-search", "magnifying-glass", "Search", false).on_click(|_, window, cx| {
                 nav::shell(window, cx, |s, window, cx| {
                     if let Some(c) = s.chat.clone() {
+                        s.uncover(cx);
                         c.update(cx, |c, cx| c.search(window, cx))
                     }
                 })
             }))
-            .child(
-                one("q-mute", if muted { "bell-slash-fill" } else { "bell" }, if muted { "Unmute" } else { "Mute" }, muted).on_click(move |_, window, cx| {
-                    if muted {
-                        cx.hub().read(cx).send(Command::Mute { chat: mute.clone(), until: 0 })
-                    } else {
-                        dialogs::mute(mute.clone(), window, cx)
-                    }
-                }),
-            )
+            .when(!myself, |el| {
+                el.child(one("q-mute", if muted { "bell-slash-fill" } else { "bell" }, if muted { "Unmute" } else { "Mute" }, muted).on_click(
+                    move |_, window, cx| {
+                        if muted {
+                            cx.hub().read(cx).send(Command::Mute { chat: mute.clone(), until: 0 })
+                        } else {
+                            dialogs::mute(mute.clone(), window, cx)
+                        }
+                    },
+                ))
+            })
             .child(
                 one("q-pin", if pinned { "push-pin-fill" } else { "push-pin" }, if pinned { "Unpin" } else { "Pin" }, pinned)
                     .on_click(move |_, _, cx| cx.hub().read(cx).send(Command::PinChat { chat: pin.clone(), on: !pinned })),
@@ -304,7 +327,7 @@ impl Info {
     }
 
     fn description(&self, g: &GroupInfo, cx: &mut Context<Self>) -> AnyElement {
-        let may_edit = !g.locked || g.i_am_admin;
+        let may_edit = may_edit(g);
         if self.editing == Some(Editing::Description) {
             return div().px(px(GUTTER)).pt(px(12.)).child(self.edit_box(110., "Description", cx)).into_any_element();
         }
@@ -335,15 +358,21 @@ impl Info {
         col()
             .pt(px(12.))
             .child(
-                line("media", "image", "Media, links and docs", count, false, cx)
+                line("media", "image", "Media and docs", count, false, cx)
                     .child(chevron(cx))
                     .on_click(cx.listener(move |this, _, window, cx| this.go(page.clone(), window, cx))),
             )
             .when(!self.strip.is_empty(), |el| {
-                el.child(row().px(px(GUTTER)).pt(px(4.)).pb(px(6.)).gap(px(TILE_GAP)).children(self.strip.iter().map(|m| {
-                    // Fewer than six keep their size instead of growing.
-                    div().flex_none().size(px((WIDTH - 2. * GUTTER - 5. * TILE_GAP) / 6.)).child(self.tile(m, cx))
-                })))
+                // Fewer than fit keep their size instead of growing.
+                let (n, side) = tiles(self.width, 48.);
+                el.child(
+                    row()
+                        .px(px(GUTTER))
+                        .pt(px(4.))
+                        .pb(px(6.))
+                        .gap(px(TILE_GAP))
+                        .children(self.strip.iter().take(n).map(|m| div().flex_none().size(px(side)).child(self.tile(m, cx)))),
+                )
             })
             .into_any_element()
     }
@@ -363,7 +392,8 @@ impl Info {
         };
         let seconds = group.map_or(chat.ephemeral, |g| g.ephemeral.max(chat.ephemeral));
         let timer = TIMERS.iter().find(|x| x.1 == seconds).map_or_else(|| fmt::span(seconds as i64), |x| x.0.to_owned());
-        let may_time = group.is_none_or(|g| !g.locked || g.i_am_admin);
+        let may_time = group.is_none_or(may_edit);
+        let myself = hub.read(cx).is_me(jid);
         let folders: Vec<String> = hub.read(cx).folders.iter().filter(|f| chat.folders.contains(&f.id)).map(|f| f.name.clone()).collect();
         let starred = if self.starred == 0 { String::new() } else { self.starred.to_string() };
         let page = Page::Starred(me(jid));
@@ -372,20 +402,22 @@ impl Info {
         col()
             .child(line("starred", "star", "Starred messages", starred, false, cx).child(more()).on_click(cx.listener(move |this, _, window, cx| this.go(page.clone(), window, cx))))
             .child(gap(cx))
-            .child(line("alerts", "bell", "Notifications", alert_label(alert), false, cx).child(more()).on_click(move |e, window, cx| {
-                let mut menu = Menu::new();
-                for (rule, glyph) in [
-                    (AlertRule::Default, "bell"),
-                    (AlertRule::Always, "bell-fill"),
-                    (AlertRule::MentionsOnly, "at"),
-                    (AlertRule::Never, "bell-slash"),
-                ] {
-                    let jid = j1.clone();
-                    menu = menu.item(glyph, alert_label(rule), move |_, cx| cx.hub().update(cx, |h, cx| h.set_alert(&jid, rule, cx))).checked(rule == alert);
-                }
-                nav::menu(menu, at(e), window, cx)
-            }))
-            .child(line("mute", "bell-slash", "Mute", muted, false, cx).child(more()).on_click(move |_, window, cx| dialogs::mute(j2.clone(), window, cx)))
+            .when(!myself, |el| {
+                el.child(line("alerts", "bell", "Notifications", alert_label(alert), false, cx).child(more()).on_click(move |e, window, cx| {
+                    let mut menu = Menu::new();
+                    for (rule, glyph) in [
+                        (AlertRule::Default, "bell"),
+                        (AlertRule::Always, "bell-fill"),
+                        (AlertRule::MentionsOnly, "at"),
+                        (AlertRule::Never, "bell-slash"),
+                    ] {
+                        let jid = j1.clone();
+                        menu = menu.item(glyph, alert_label(rule), move |_, cx| cx.hub().update(cx, |h, cx| h.set_alert(&jid, rule, cx))).checked(rule == alert);
+                    }
+                    nav::menu(menu, at(e), window, cx)
+                }))
+                .child(line("mute", "bell-slash", "Mute", muted, false, cx).child(more()).on_click(move |_, window, cx| dialogs::mute(j2.clone(), window, cx)))
+            })
             .when(may_time && chat.kind != ChatKind::Channel, |el| {
                 el.child(line("timer", "timer", "Disappearing messages", timer, false, cx).child(more()).on_click(move |e, window, cx| {
                     let mut menu = Menu::new().label("New messages disappear after");
@@ -443,7 +475,7 @@ impl Info {
     fn group_rows(&self, g: &GroupInfo, cx: &mut Context<Self>) -> AnyElement {
         let list = ordered(&g.members);
         let n = list.len();
-        let admin = g.i_am_admin;
+        let admin = g.i_am_admin && !has_left(g);
         let jid = g.jid.clone();
         let (j1, j2, j3, j4, j5) = (jid.clone(), jid.clone(), jid.clone(), jid.clone(), jid);
         col()
@@ -456,7 +488,7 @@ impl Info {
                         el.child(on_gutter(28., 16.).child(icon_button("find-member", "magnifying-glass", "Search members").size(28., 16.).on_click(cx.listener(|this, _, window, cx| this.show_members(window, cx)))))
                     }),
             )
-            .when(admin || !g.locked, |el| {
+            .when(may_edit(g), |el| {
                 el.child(line("add", "user", "Add members", "", false, cx).child(icon("plus", 14., cx.look().t.text3)).on_click(move |_, window, cx| dialogs::add_members(j1.clone(), window, cx)))
             })
             .when(admin, |el| {
@@ -476,7 +508,7 @@ impl Info {
                 }))
             })
             .child(div().h(px(4.)))
-            .children(list.iter().take(FEW).enumerate().map(|(i, m)| self.member(i, m, g, cx)))
+            .children(list.iter().take(FEW).map(|m| self.member(m, g, cx)))
             .when(n > FEW, |el| {
                 el.child(line("all-members", "users", format!("Show all {n} members"), "", false, cx).child(chevron(cx)).on_click(cx.listener(|this, _, window, cx| this.show_members(window, cx))))
             })
@@ -498,16 +530,17 @@ impl Info {
         cx.notify();
     }
 
-    fn member(&self, i: usize, m: &Member, g: &GroupInfo, cx: &mut Context<Self>) -> AnyElement {
+    fn member(&self, m: &Member, g: &GroupInfo, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.look().t.clone();
         let hub = cx.hub();
         let picture = hub.read(cx).chat(&m.jid).and_then(|c| c.avatar.clone()).or_else(|| self.store(cx).contact(&m.jid).ok().flatten().and_then(|c| c.avatar));
         let name = if m.me { "You".to_owned() } else if m.name.is_empty() { phone_label(&m.jid) } else { m.name.clone() };
         let tag = if m.owner { "Owner" } else if m.admin { "Admin" } else { "" };
-        let (group, who, admin, hover, ring) = (g.jid.clone(), m.clone(), g.i_am_admin, t.hover, t.accent);
+        let (group, who, admin, hover, ring) = (g.jid.clone(), m.clone(), g.i_am_admin && !has_left(g), t.hover, t.accent);
         let label: SharedString = name.clone().into();
         row()
-            .id(("member", i))
+            // By who it is: a new admin moves up, and the keyboard goes along.
+            .id(SharedString::from(format!("member-{}", m.jid)))
             .h(px(46.))
             .mx(px(8.))
             .px(px(7.))
@@ -548,11 +581,11 @@ impl Info {
     pub(super) fn member_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let jid = self.page.chat().to_owned();
         let Some(g) = cx.hub().read(cx).groups.get(&jid).cloned() else { return div().into_any_element() };
-        let q = self.find.read(cx).value().trim().to_lowercase();
+        let q = folded(&self.find.read(cx).value());
         let digits: String = q.chars().filter(char::is_ascii_digit).collect();
         let list: Vec<Member> = ordered(&g.members)
             .into_iter()
-            .filter(|m| q.is_empty() || m.name.to_lowercase().contains(&q) || (m.me && "you".starts_with(&q)) || (digits.len() > 2 && user_of(&m.jid).contains(&digits)))
+            .filter(|m| q.is_empty() || folded(&m.name).contains(&q) || (m.me && "you".starts_with(&q)) || (digits.len() > 2 && user_of(&m.jid).contains(&digits)))
             .collect();
         col()
             .flex_1()
@@ -564,7 +597,7 @@ impl Info {
                 uniform_list(
                     "members",
                     list.len(),
-                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| range.map(|i| this.member(i, &list[i], &g, cx)).collect::<Vec<_>>()),
+                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| range.map(|i| this.member(&list[i], &g, cx)).collect::<Vec<_>>()),
                 )
                 .flex_1()
                 .pb(px(12.))
@@ -576,19 +609,21 @@ impl Info {
     // ---- the end ------------------------------------------------------------------------------
 
     fn last_rows(&self, jid: &str, name: &str, kind: ChatKind, cx: &mut Context<Self>) -> AnyElement {
-        let blocked = cx.hub().read(cx).blocked.contains(jid);
-        let shown = private(name, cx);
+        let hub = cx.hub();
+        let h = hub.read(cx);
+        let (blocked, myself) = (h.blocked.contains(jid), h.is_me(jid));
+        let left = h.groups.get(jid).is_some_and(|g| has_left(g));
+        let name = private(name, cx);
         let (j1, j2, j3, j4) = (jid.to_owned(), jid.to_owned(), jid.to_owned(), jid.to_owned());
-        let (n1, n2, n3) = (shown.clone(), shown.clone(), shown);
         col()
-            .when(kind == ChatKind::Direct, |el| {
+            .when(kind == ChatKind::Direct && !myself, |el| {
                 el.child(line("block", "prohibit", if blocked { "Unblock" } else { "Block" }, "", !blocked, cx).on_click(move |_, window, cx| {
                     let jid = j1.clone();
                     if blocked {
                         return cx.hub().read(cx).send(Command::Block { jid, on: false });
                     }
                     nav::confirm(
-                        format!("Block {n1}?"),
+                        format!("Block {name}?"),
                         "They can no longer call you or send you messages. They are not told.",
                         "Block",
                         move |_, cx| cx.hub().read(cx).send(Command::Block { jid: jid.clone(), on: true }),
@@ -597,45 +632,14 @@ impl Info {
                     )
                 }))
             })
-            .child(line("clear", "selection", "Clear chat", "", true, cx).on_click(move |_, window, cx| {
-                let chat = j2.clone();
-                nav::confirm(
-                    format!("Clear the chat with {n2}?").replace("the chat with", if kind == ChatKind::Group { "all messages in" } else { "the chat with" }),
-                    "All messages are removed from your devices. The other side keeps theirs.",
-                    "Clear chat",
-                    move |_, cx| cx.hub().read(cx).send(Command::Clear { chat: chat.clone() }),
-                    window,
-                    cx,
-                )
-            }))
-            .when(kind == ChatKind::Group, |el| {
-                let n = n3.clone();
-                el.child(line("leave", "sign-out", "Leave group", "", true, cx).on_click(move |_, window, cx| {
-                    let group = j4.clone();
-                    nav::confirm(
-                        format!("Leave {n}?"),
-                        "You no longer receive messages from this group. Only its admins can see that you left.",
-                        "Leave group",
-                        move |_, cx| cx.hub().read(cx).send(Command::LeaveGroup(group.clone())),
-                        window,
-                        cx,
-                    )
-                }))
+            .child(line("clear", "selection", "Clear messages", "", true, cx).on_click(move |_, window, cx| ask_clear(j2.clone(), window, cx)))
+            .when(kind == ChatKind::Group && !left, |el| {
+                el.child(line("leave", "sign-out", "Leave group", "", true, cx).on_click(move |_, window, cx| ask_leave(j4.clone(), window, cx)))
             })
-            .child(line("delete", "trash", "Delete chat", "", true, cx).on_click(move |_, window, cx| {
-                let chat = j3.clone();
-                nav::confirm(
-                    format!("Delete the chat {}{n3}?", if kind == ChatKind::Direct { "with " } else { "" }),
-                    "The chat and its messages are removed from your devices.",
-                    "Delete chat",
-                    move |window, cx| {
-                        cx.hub().read(cx).send(Command::DeleteChat { chat: chat.clone() });
-                        nav::shell(window, cx, |s, window, cx| s.close_chat(window, cx))
-                    },
-                    window,
-                    cx,
-                )
-            }))
+            .when(kind != ChatKind::Group || left, |el| {
+                let label = if left { "Delete group" } else { "Delete chat" };
+                el.child(line("delete", "trash", label, "", true, cx).on_click(move |_, window, cx| ask_delete(j3.clone(), window, cx)))
+            })
             .into_any_element()
     }
 }

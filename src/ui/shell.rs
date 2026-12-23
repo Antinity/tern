@@ -68,6 +68,8 @@ pub struct Shell {
     /// Conversations that were left with files, a recording or a change waiting to be sent.
     aside: Vec<Entity<Conversation>>,
     info: Option<Entity<Info>>,
+    /// The panel has the place of the conversation, because both do not fit.
+    covered: bool,
     onboarding: Option<Entity<Onboarding>>,
     lock: Option<Entity<Lock>>,
     pub layers: Entity<Layers>,
@@ -134,6 +136,7 @@ impl Shell {
             chat: None,
             aside: vec![],
             info: None,
+            covered: false,
             onboarding: None,
             lock,
             layers,
@@ -237,6 +240,7 @@ impl Shell {
         self.list_in_front = false;
         match self.chat.clone().filter(|c| c.read(cx).jid() == jid) {
             Some(chat) => {
+                self.uncover(cx);
                 chat.update(cx, |c, cx| {
                     match at {
                         Some(id) => c.reveal(&id, window, cx),
@@ -265,6 +269,14 @@ impl Shell {
         cx.notify();
     }
 
+    /// Closes a panel that is in the way of the conversation, before something is shown there.
+    pub fn uncover(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.covered) {
+            self.info = None;
+            cx.notify()
+        }
+    }
+
     /// Leaves the conversation without losing what is being prepared in it.
     fn set_aside(&mut self, cx: &App) {
         if let Some(chat) = self.chat.take().filter(|c| c.read(cx).is_busy(cx)) {
@@ -280,16 +292,21 @@ impl Shell {
         cx.notify();
     }
 
+    /// Closes the panel. The keyboard goes back to the message field beside it.
+    fn close_info(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.info = None;
+        if let Some(chat) = self.chat.clone() {
+            chat.update(cx, |c, cx| c.focus_composer(window, cx));
+        }
+        cx.notify();
+    }
+
     pub fn open_info(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         if self.info.as_ref().is_some_and(|i| *i.read(cx).page() == page) {
-            self.info = None;
+            self.close_info(window, cx);
         } else {
             let info = cx.new(|cx| Info::new(page, window, cx));
-            cx.subscribe_in(&info, window, |this, _, _: &gpui::DismissEvent, _, cx| {
-                this.info = None;
-                cx.notify()
-            })
-            .detach();
+            cx.subscribe_in(&info, window, |this, _, _: &gpui::DismissEvent, window, cx| this.close_info(window, cx)).detach();
             self.info = Some(info);
         }
         cx.notify();
@@ -369,7 +386,15 @@ impl Shell {
         {
             return;
         }
-        if self.info.take().is_none() && self.pane != Pane::Chats {
+        // A page inside the panel, or an edit in it, comes before the panel itself.
+        if let Some(info) = self.info.clone()
+            && info.update(cx, |i, cx| i.escape(window, cx))
+        {
+            return;
+        }
+        if self.info.is_some() {
+            self.close_info(window, cx);
+        } else if self.pane != Pane::Chats {
             self.show(Pane::Chats, window, cx);
         }
         cx.notify();
@@ -488,6 +513,7 @@ impl Render for Shell {
         // Where both do not fit, the panel takes the place of the conversation until it is closed.
         let info = self.info.clone().filter(|_| !settings);
         let instead = info.is_some() && room < TALK + PANEL;
+        self.covered = instead;
 
         let main = if settings {
             self.settings.clone().map_or_else(|| div().into_any_element(), |s| s.into_any_element())
@@ -509,7 +535,10 @@ impl Render for Shell {
                 this.sidebar.update(cx, |s, cx| s.focus_search(window, cx))
             }))
             .on_action(cx.listener(|this, _: &SearchChat, window, cx| match this.chat.clone() {
-                Some(c) => c.update(cx, |c, cx| c.search(window, cx)),
+                Some(c) => {
+                    this.uncover(cx);
+                    c.update(cx, |c, cx| c.search(window, cx))
+                }
                 None => this.sidebar.update(cx, |s, cx| s.focus_search(window, cx)),
             }))
             .on_action(cx.listener(|_, _: &NewChat, window, cx| dialogs::new_chat(window, cx)))

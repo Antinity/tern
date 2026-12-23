@@ -6,31 +6,29 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, list, prelude::FluentBuilder, px,
 };
 
-use super::{Info, Page, TILE_GAP, WIDTH};
+use super::{Info, Page, TILE_GAP, tiles};
 use crate::hub::ActiveHub;
 use crate::model::*;
 use crate::settings::ActiveSettings;
-use crate::store::Store;
+use crate::store::{Store, name_mentions};
 use crate::theme::ActiveLook;
 use crate::ui::kit::*;
+use crate::ui::sidebar::row::clean;
 use crate::ui::{fmt, nav};
 
 pub(super) const VOICE: usize = 3;
 const TABS: [&str; 4] = ["Media", "Docs", "Links", "Voice"];
 /// More than anybody scrolls through, and still read in a few milliseconds.
 const LIMIT: usize = 3000;
-const COLUMNS: usize = 3;
+/// About how large a picture in the grid is.
+const TILE: f32 = 98.;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Row {
     Month(String),
-    /// Up to three pictures beside each other: places in the shelf.
+    /// Pictures beside each other: places in the shelf.
     Tiles(Vec<usize>),
     One(usize),
-}
-
-pub(super) fn starred_in(store: &Store, chat: &str) -> Vec<Message> {
-    store.starred().unwrap_or_default().into_iter().filter(|m| m.chat == chat).collect()
 }
 
 fn month(ts: i64, now: i64) -> String {
@@ -42,8 +40,8 @@ fn month(ts: i64, now: i64) -> String {
     }
 }
 
-/// Groups a shelf, newest first, by month; `wide` puts several on one row.
-fn arrange(times: &[i64], wide: bool, now: i64) -> Vec<Row> {
+/// Groups a shelf, newest first, by month; with `columns` as pictures, so many on a row.
+fn arrange(times: &[i64], columns: Option<usize>, now: i64) -> Vec<Row> {
     let mut rows = vec![];
     let mut last = String::new();
     for (i, &ts) in times.iter().enumerate() {
@@ -53,8 +51,8 @@ fn arrange(times: &[i64], wide: bool, now: i64) -> Vec<Row> {
             last = name;
         }
         match rows.last_mut() {
-            Some(Row::Tiles(tiles)) if tiles.len() < COLUMNS => tiles.push(i),
-            _ if wide => rows.push(Row::Tiles(vec![i])),
+            Some(Row::Tiles(tiles)) if Some(tiles.len()) < columns => tiles.push(i),
+            _ if columns.is_some() => rows.push(Row::Tiles(vec![i])),
             _ => rows.push(Row::One(i)),
         }
     }
@@ -98,19 +96,27 @@ impl Info {
     pub(super) fn load_shelf(&mut self, fresh: bool, store: &Store, cx: &mut Context<Self>) {
         let chat = self.page.chat().to_owned();
         self.shelf = match (&self.page, self.tab) {
-            (Page::Starred(_), _) => starred_in(store, &chat),
+            (Page::Starred(_), _) => store.starred_in(&chat).unwrap_or_default(),
             (_, 0) => store.gallery(&chat, &[Kind::Image, Kind::Video, Kind::Gif], LIMIT).unwrap_or_default(),
             (_, 1) => store.gallery(&chat, &[Kind::Document], LIMIT).unwrap_or_default(),
             (_, 2) => store.links(&chat, LIMIT).unwrap_or_default(),
             _ => store.gallery(&chat, &[Kind::Voice, Kind::Audio], LIMIT).unwrap_or_default(),
         };
+        self.arrange();
+        if fresh {
+            self.list.scroll_to(ListOffset::default());
+        }
+        cx.notify();
+    }
+
+    /// Puts the shelf in rows for the width the panel has.
+    pub(super) fn arrange(&mut self) {
         let times: Vec<i64> = self.shelf.iter().map(|m| m.ts).collect();
-        let wide = self.tab == 0 && matches!(self.page, Page::Media(_));
-        self.rows = arrange(&times, wide, now());
+        let pictures = self.tab == 0 && matches!(self.page, Page::Media(_));
+        self.rows = arrange(&times, pictures.then(|| tiles(self.width, TILE).0), now());
         let keep = self.list.logical_scroll_top();
         self.list.reset(self.rows.len());
-        self.list.scroll_to(if fresh { ListOffset::default() } else { keep });
-        cx.notify();
+        self.list.scroll_to(keep);
     }
 
     fn list_view(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -149,19 +155,16 @@ impl Info {
     fn shelf_row(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         match self.rows.get(i).cloned() {
             Some(Row::Month(name)) => div().px(px(GUTTER)).pt(px(12.)).pb(px(8.)).child(heading(name, cx)).into_any_element(),
-            Some(Row::Tiles(tiles)) => row()
-                .w_full()
-                .px(px(GUTTER))
-                .pb(px(TILE_GAP))
-                .gap(px(TILE_GAP))
-                .children((0..COLUMNS).map(|c| {
-                    let cell = div().flex_1().h(px((WIDTH - 2. * GUTTER - (COLUMNS - 1) as f32 * TILE_GAP) / COLUMNS as f32));
-                    match tiles.get(c).and_then(|&n| self.shelf.get(n)) {
-                        Some(m) => cell.child(self.tile(m, cx)),
-                        None => cell,
-                    }
-                }))
-                .into_any_element(),
+            Some(Row::Tiles(row_of)) => {
+                let side = tiles(self.width, TILE).1;
+                row()
+                    .w_full()
+                    .px(px(GUTTER))
+                    .pb(px(TILE_GAP))
+                    .gap(px(TILE_GAP))
+                    .children(row_of.iter().filter_map(|&n| self.shelf.get(n)).map(|m| div().flex_none().size(px(side)).child(self.tile(m, cx))))
+                    .into_any_element()
+            }
             Some(Row::One(n)) => {
                 // A row on its own would grow as wide as its text; inside a block it is as wide as the panel.
                 div()
@@ -229,13 +232,13 @@ impl Info {
         let name = if media.file_name.is_empty() { "Document".to_owned() } else { media.file_name.clone() };
         let when = fmt::row(m.ts, now(), cx.settings().clock_24h);
         let about = if failed { "Could not be downloaded. Click to try again.".to_owned() } else { format!("{}, {}, {when}", human_size(media.size), Self::who(m, cx)) };
-        let (chat, id, path) = (m.chat.clone(), m.id.clone(), media.path.clone());
+        let (chat, id, path, title) = (m.chat.clone(), m.id.clone(), media.path.clone(), name.clone());
         let have = path.is_some();
         Self::shelf_line(m, Self::sign(file_icon(&name), cx).into_any_element(), private(&name, cx), about, cx)
             .when(busy, |el| el.child(spinner(16., t.accent_ink, cx)))
             .when(!busy && !have, |el| el.child(icon("download-simple", 17., t.text2)))
             .on_click(cx.listener(move |this, _, window, cx| match &path {
-                Some(p) if std::path::Path::new(p).exists() => cx.open_with_system(p.as_ref()),
+                Some(p) if std::path::Path::new(p).exists() => crate::ui::chat::media::open_file(p, &title, window, cx),
                 Some(_) => nav::toast(nav::Toast::error("This file was moved or deleted."), window, cx),
                 None => {
                     this.failed.remove(&id);
@@ -294,7 +297,8 @@ impl Info {
         let t = cx.look().t.clone();
         let (chat, id) = (m.chat.clone(), m.id.clone());
         let (hover, ring) = (t.hover, t.accent);
-        let text = if m.text.trim().is_empty() { m.kind.label().to_owned() } else { private(&m.text, cx) };
+        let text = clean(&name_mentions(&m.text, &m.detail.mentions));
+        let text = if text.trim().is_empty() { m.kind.label().to_owned() } else { private(text.trim(), cx) };
         let picture = m.kind.is_visual().then(|| div().flex_none().size(px(46.)).child(self.tile(m, cx)));
         let (c2, i2) = (chat.clone(), id.clone());
         row()
@@ -345,7 +349,7 @@ mod tests {
         let now = at(2026, 12, 23);
         let times = [at(2026, 12, 20), at(2026, 12, 10), at(2026, 12, 3), at(2026, 12, 1), at(2026, 11, 3), at(2025, 12, 1)];
         assert_eq!(
-            arrange(&times, true, now),
+            arrange(&times, Some(3), now),
             [
                 Row::Month("This month".into()),
                 Row::Tiles(vec![0, 1, 2]),
@@ -356,7 +360,8 @@ mod tests {
                 Row::Tiles(vec![5]),
             ]
         );
-        assert_eq!(arrange(&times[..2], false, now), [Row::Month("This month".into()), Row::One(0), Row::One(1)]);
+        assert_eq!(arrange(&times[..2], None, now), [Row::Month("This month".into()), Row::One(0), Row::One(1)]);
+        assert_eq!(arrange(&times[..4], Some(5), now), [Row::Month("This month".into()), Row::Tiles(vec![0, 1, 2, 3])]);
     }
 
     #[test]
