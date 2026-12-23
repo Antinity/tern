@@ -1,12 +1,14 @@
 //! What is behind the messages: doodles, dots, lines, a gradient, a picture or nothing.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Bounds, Hsla, IntoElement, ObjectFit, ParentElement, Pixels, Styled, StyledImage, TransformationMatrix, Window, canvas,
-    div, img, linear_color_stop, linear_gradient, point, px, size,
+    AnyElement, App, Asset, Bounds, Corners, DevicePixels, Global, Hsla, IntoElement, ObjectFit, ParentElement, Pixels, RenderImage, Styled,
+    StyledImage, SvgSize, TransformationMatrix, Window, canvas, div, img, linear_color_stop, linear_gradient, point, px, size,
 };
 
+use crate::assets::Assets;
 use crate::theme::{Look, Wallpaper};
 
 /// A square drawing that repeats in both directions.
@@ -19,8 +21,8 @@ struct Tile {
 
 /// Drawn by scripts/doodles.py.
 const DOODLES: Tile = Tile { file: "wallpaper/doodles.svg", step: 640., steps: 1. };
-const DOTS: Tile = Tile { file: "wallpaper/dots.svg", step: 22., steps: 4. };
-const GRID: Tile = Tile { file: "wallpaper/grid.svg", step: 28., steps: 4. };
+const DOTS: Tile = Tile { file: "wallpaper/dots.svg", step: 22., steps: 8. };
+const GRID: Tile = Tile { file: "wallpaper/grid.svg", step: 28., steps: 8. };
 
 impl Tile {
     /// The side in device pixels at `scale`. A step is always a whole number of them: the lines that
@@ -49,20 +51,27 @@ pub fn paper(look: &Look) -> AnyElement {
 pub fn pattern(look: &Look, zoom: f32) -> Option<AnyElement> {
     // How much ink full strength is, on a light and on a dark ground.
     let (tile, light, dark) = match look.a.wallpaper {
-        Wallpaper::Doodle | Wallpaper::Gradient => (&DOODLES, 0.24, 0.13),
-        Wallpaper::Dots => (&DOTS, 0.36, 0.2),
-        Wallpaper::Grid => (&GRID, 0.16, 0.09),
+        Wallpaper::Doodle | Wallpaper::Gradient => (&DOODLES, 0.17, 0.125),
+        Wallpaper::Dots => (&DOTS, 0.24, 0.17),
+        Wallpaper::Grid => (&GRID, 0.1, 0.075),
         Wallpaper::Plain | Wallpaper::Image => return None,
     };
-    // Smaller lines are thinner and need more ink to look the same.
-    let ink = look.t.doodle.opacity((look.a.wallpaper_strength.clamp(0., 1.) * if look.dark { dark } else { light } / zoom).min(1.));
-    (ink.a > 0.).then(|| canvas(|_, _, _| {}, move |b, _, window, cx| repeat(tile, b, zoom, ink, window, cx)).absolute().inset_0().size_full().into_any_element())
+    // Lines drawn smaller are thinner and need more ink to look the same.
+    let ink = look.a.wallpaper_strength.clamp(0., 1.) * if look.dark { dark } else { light } / zoom;
+    let (colour, on_dark) = (look.t.doodle, look.dark);
+    let drawing = canvas(|_, _, _| {}, move |b, _, window, cx| repeat(tile, b, zoom, colour, on_dark, window, cx)).size_full();
+    (ink > 0.).then(|| div().absolute().inset_0().size_full().opacity(ink.min(1.)).child(drawing).into_any_element())
 }
 
-/// Lays `tile` over `b`. The renderer turns the file into a mask once for every size and keeps it, so
-/// a frame costs a few sprites however full the drawing is.
-fn repeat(tile: &Tile, b: Bounds<Pixels>, zoom: f32, ink: Hsla, window: &mut Window, cx: &mut App) {
+/// Lays `tile` over `b`: a few sprites in every frame, however full the drawing is.
+fn repeat(tile: &'static Tile, b: Bounds<Pixels>, zoom: f32, colour: Hsla, on_dark: bool, window: &mut Window, cx: &mut App) {
     let scale = window.scale_factor();
+    let sheet = if std::ptr::eq(tile, &DOODLES) {
+        let Some(sheet) = doodles(tile.side(scale) as i32, on_dark, window, cx) else { return };
+        Some(sheet)
+    } else {
+        None
+    };
     let side = tile.side(zoom * scale) / scale;
     let whole = |v: Pixels| (f32::from(v) * scale).floor() / scale;
     let (left, top) = (whole(b.left()), whole(b.top()));
@@ -71,7 +80,11 @@ fn repeat(tile: &Tile, b: Bounds<Pixels>, zoom: f32, ink: Hsla, window: &mut Win
         for column in 0..count(left, b.right()) {
             let corner = point(px(left + column as f32 * side), px(top + row as f32 * side));
             let place = Bounds::new(corner, size(px(side), px(side)));
-            if let Err(error) = window.paint_svg(place, tile.file.into(), None, TransformationMatrix::unit(), ink, cx) {
+            let painted = match &sheet {
+                Some(sheet) => window.paint_image(place, place, Corners::default(), sheet.clone(), 0, false),
+                None => window.paint_svg(place, tile.file.into(), None, TransformationMatrix::unit(), colour, cx),
+            };
+            if let Err(error) = painted {
                 log::debug!("wallpaper: {error:#}");
                 return;
             }
@@ -79,16 +92,55 @@ fn repeat(tile: &Tile, b: Bounds<Pixels>, zoom: f32, ink: Hsla, window: &mut Win
     }
 }
 
+/// The doodles as a picture. Turning hundreds of strokes into pixels takes longer than a frame, so it is
+/// done once for every size, away from the interface: a conversation opens at once and its paper follows.
+enum Sheet {}
+
+impl Asset for Sheet {
+    /// The side in device pixels, and whether the ground is dark.
+    type Source = (i32, bool);
+    type Output = Option<Arc<RenderImage>>;
+
+    fn load((side, on_dark): Self::Source, cx: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
+        let renderer = cx.svg_renderer();
+        async move {
+            // Black or white is enough: at a few per cent it takes on the colour of any ground.
+            let ink = if on_dark { "#fff" } else { "#000" };
+            let drawing = String::from_utf8_lossy(&Assets::get(DOODLES.file)?.data).replacen("#000", ink, 1);
+            let side = DevicePixels(side);
+            let made = renderer.parse_svg(drawing.as_bytes()).and_then(|svg| renderer.render_parsed(&svg, SvgSize::ExactSize(size(side, side))));
+            made.inspect_err(|error| log::warn!("wallpaper: {error}")).ok()
+        }
+    }
+}
+
+/// The doodles painted last on light and on dark grounds.
+#[derive(Default)]
+struct Latest([Option<Arc<RenderImage>>; 2]);
+impl Global for Latest {}
+
+/// The doodles for a tile of `side` device pixels. While they are being made, those of the size before
+/// stand in, so that the paper does not blink when the interface is zoomed; at first there are none.
+fn doodles(side: i32, on_dark: bool, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
+    let slot = usize::from(on_dark);
+    let made = window.use_asset::<Sheet>(&(side, on_dark), cx).flatten();
+    let latest = cx.try_global::<Latest>().and_then(|l| l.0[slot].clone());
+    if made.is_some() && made != latest {
+        cx.default_global::<Latest>().0[slot] = made.clone();
+    }
+    made.or(latest)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::assets::Assets;
+    use gpui::SvgRenderer;
 
     #[test]
     fn steps_are_whole_pixels_at_every_size() {
         for tile in [&DOODLES, &DOTS, &GRID] {
             for display in [1., 1.25, 1.5, 1.75, 2.] {
-                for zoom in [0.7, 0.8, 0.9, 1., 1.1, 1.2, 1.3, 1.45, 1.6, 1.8, 2.] {
+                for zoom in [0.5, 0.7, 0.8, 0.9, 1., 1.1, 1.2, 1.3, 1.45, 1.6, 1.8, 2.] {
                     let step = tile.side(display * zoom) / tile.steps;
                     assert_eq!(step.fract(), 0.);
                     assert!((step - tile.step * display * zoom).abs() <= 0.5);
@@ -107,5 +159,22 @@ mod tests {
             assert!(text.contains(&format!("viewBox=\"0 0 {side} {side}\"")), "{}", tile.file);
             assert!(text.contains("fill=\"none\" stroke=\"#000\""), "{} has to be made of strokes", tile.file);
         }
+    }
+
+    /// Going over the edge into the next tile changes the picture no more than going one pixel on inside it.
+    #[test]
+    fn doodles_go_on_across_the_edge() {
+        let renderer = SvgRenderer::new(Arc::new(Assets));
+        let drawing = renderer.parse_svg(&Assets::get(DOODLES.file).unwrap().data).unwrap();
+        let side = DevicePixels(DOODLES.step as i32);
+        let picture = renderer.render_parsed(&drawing, SvgSize::ExactSize(size(side, side))).unwrap();
+        let (n, bytes) = (DOODLES.step as usize, picture.as_bytes(0).unwrap());
+        let ink = |x: usize, y: usize| f32::from(bytes[(y % n * n + x % n) * 4 + 3]);
+        let across = |x: usize| (0..n).map(|y| (ink(x, y) - ink(x + 1, y)).abs()).sum::<f32>();
+        let down = |y: usize| (0..n).map(|x| (ink(x, y) - ink(x, y + 1)).abs()).sum::<f32>();
+        let usual = (0..n - 1).map(|i| across(i) + down(i)).sum::<f32>() / (n - 1) as f32;
+        assert!(usual > 0., "the drawing is empty");
+        let edge = across(n - 1) + down(n - 1);
+        assert!(edge < usual * 1.5, "{edge} at the edge, {usual} inside");
     }
 }

@@ -1653,13 +1653,13 @@ def pose(strokes, degrees, flip, wobble):
     return out
 
 
-def ink(strokes, size, origin, scale, width=LINE):
+def ink(strokes, size, origin, scale):
     """Strokes as an anti-aliased picture, 0 to 255."""
     fine = 3
     canvas = np.zeros((round(size[1] * scale) * fine, round(size[0] * scale) * fine), np.uint8)
     for s in strokes:
         points = np.round((s + origin) * scale * fine * 16 - 8).astype(np.int32)
-        cv2.polylines(canvas, [points.reshape(-1, 1, 2)], False, 255, max(1, round(width * scale * fine)), cv2.LINE_AA, 4)
+        cv2.polylines(canvas, [points.reshape(-1, 1, 2)], False, 255, round(LINE * scale * fine), cv2.LINE_AA, 4)
     return cv2.resize(canvas, None, fx=1 / fine, fy=1 / fine, interpolation=cv2.INTER_AREA)
 
 
@@ -1868,12 +1868,10 @@ def svg(field):
 
 
 def main():
-    command, *rest = sys.argv[1:] or ["build"]
-    if command == "sheet":
-        return sheet(rest[0], rest[1:])
+    if sys.argv[1:2] == ["sheet"]:
+        return sheet(sys.argv[2], sys.argv[3:])
     field = lay_out(random.Random(SEED))
-    target = Path(rest[0]) if rest else Path(__file__).parent.parent / "assets/wallpaper/doodles.svg"
-    target.parent.mkdir(parents=True, exist_ok=True)
+    target = Path(__file__).parent.parent / "assets/wallpaper/doodles.svg"
     target.write_text(svg(field), encoding="ascii", newline="\n")
     names = [n for n, _, _ in field.placed]
     kinds = {n for n in names if n in DRAWINGS}

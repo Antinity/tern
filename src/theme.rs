@@ -473,8 +473,7 @@ impl Tokens {
             other_text2: other_text.opacity(if dark { 0.58 } else { 0.6 }),
             chat: c(s.chat),
             chat_to: c(s.chat_to),
-            // Printed on the paper, not laid over it: the ground's own hue, much deeper or paler.
-            doodle: Hsla { s: c(s.chat).s.min(0.5), l: if dark { 0.9 } else { 0.3 }, ..c(s.chat) },
+            doodle: ink,
             link: readable(c(if dark { 0x53bdeb } else { 0x0b6bcb }), other, 4.5),
             own_link: readable(c(if dark { 0x7fd0f5 } else { 0x0b6bcb }), own, 4.5),
             read: readable(c(0x34b7f1), own, 3.0),
