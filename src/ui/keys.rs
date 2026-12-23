@@ -110,9 +110,9 @@ fn rebind(old: &InUse, new: &InUse) -> Vec<KeyBinding> {
     let all = || KEYS.iter().zip(old.iter().zip(new));
     let off = all().flat_map(|(k, (old, new))| {
         let gone = old.iter().filter(move |keys| !new.contains(keys));
-        gone.map(move |keys| KeyBinding::new(*keys, Unbind((k.action)().into()), Some(k.place)))
+        gone.map(move |keys| KeyBinding::new(keys, Unbind((k.action)().into()), Some(k.place)))
     });
-    let on = all().flat_map(|(k, (old, new))| new.iter().filter(move |keys| !old.contains(keys)).map(move |keys| (k.bind)(*keys, k.place)));
+    let on = all().flat_map(|(k, (old, new))| new.iter().filter(move |keys| !old.contains(keys)).map(move |keys| (k.bind)(keys, k.place)));
     off.chain(on).collect()
 }
 
