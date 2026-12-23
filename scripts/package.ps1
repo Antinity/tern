@@ -9,7 +9,7 @@ $version = (Select-String '^version = "(.+)"' Cargo.toml | Select-Object -First 
 
 # The linker cannot write to a program that is running, but Windows lets it be renamed. The two names are
 # those of one file.
-foreach ($folder in "$target\release", "$target\release\deps") {
+foreach ($folder in @("$target\release", "$target\release\deps") + @(Get-Item "$target\release\build\tern\*\out")) {
     Remove-Item "$folder\tern.exe.old-*" -ErrorAction SilentlyContinue
     if (-not (Test-Path "$folder\tern.exe")) { continue }
     try { [IO.File]::Open((Resolve-Path "$folder\tern.exe"), 'Open', 'ReadWrite', 'None').Close() }

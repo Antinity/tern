@@ -250,7 +250,7 @@ cargo build --release
 .\target\release\tern.exe --demo
 ```
 
-`scripts\package.ps1` makes the zip of a release. [CONTRIBUTING.md](CONTRIBUTING.md) has the shorter commands
+`scripts\package.ps1` makes the setup and the portable zip of a release. [CONTRIBUTING.md](CONTRIBUTING.md) has the shorter commands
 for development, the tests, and the driver that made the pictures on this page.
 
 ## How it is built
