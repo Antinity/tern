@@ -454,7 +454,7 @@ impl Choose {
                     .pr(px(8.))
                     .aria_label(format!("Remove {}", p.name))
                     .child(avatar(&p.jid, &p.name, p.avatar.as_deref(), 22.))
-                    .child(div().max_w(px(130.)).overflow_hidden().text_ellipsis().child(private(&p.name, cx)))
+                    .child(div().max_w(px(130.)).overflow_hidden().text_ellipsis().child(shown(&p.name, cx)))
                     .child(icon("x-bold", 10., t.accent_ink))
                     .on_click(cx.listener(move |this, _, _, cx| this.drop_chosen(&jid, cx)))
             }))

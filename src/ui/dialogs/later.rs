@@ -219,7 +219,7 @@ impl Render for Later {
                 .rounded(px(10.))
                 .bg(t.field)
                 .child(icon("alarm", 18., t.accent_ink))
-                .child(grow().max_h(px(54.)).overflow_hidden().text_size(px(13.)).line_height(px(18.)).child(private(text, cx)))
+                .child(grow().max_h(px(54.)).overflow_hidden().text_size(px(13.)).line_height(px(18.)).child(shown(text, cx)))
                 .into_any_element(),
         };
         let chosen_day = self.when.day;
@@ -281,7 +281,7 @@ impl Render for Later {
                         .border_color(t.line)
                         .child(
                             grow()
-                                .child(div().text_size(px(13.)).line_height(px(18.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(private(&w.text.replace('\n', " "), cx)))
+                                .child(div().text_size(px(13.)).line_height(px(18.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(shown(&w.text.replace('\n', " "), cx)))
                                 .child(hint(about, cx)),
                         )
                         .child(icon_button(("drop", id as u64), "trash", "Delete").size(28., 16.).on_click(cx.listener(move |this, _, _, cx| this.remove(id, cx))))

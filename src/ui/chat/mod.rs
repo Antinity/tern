@@ -1036,7 +1036,7 @@ impl Conversation {
                                 .child(
                                     row()
                                         .gap(px(5.))
-                                        .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(15.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).text_color(t.text).child(private(&name, cx)))
+                                        .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(15.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).text_color(t.text).child(shown(&name, cx)))
                                         .when(muted, |el| el.child(icon("bell-slash-fill", 13., t.text3))),
                                 )
                                 .when(!line.is_empty(), |el| {
@@ -1081,7 +1081,7 @@ impl Conversation {
                 })))
                 .child(icon("push-pin-fill", 14., t.accent_ink))
                 .child(
-                    grow().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.)).line_height(px(18.)).text_color(t.text).child(private(&text, cx)),
+                    grow().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.)).line_height(px(18.)).text_color(t.text).child(shown(&text, cx)),
                 )
                 .when(n > 1, |el| el.child(div().flex_none().text_size(px(11.)).text_color(t.text3).child(format!("{} of {n}", at + 1))))
                 .child(icon_button("unpin", "x", "Unpin").size(26., 14.).on_click(move |_, _, cx| {
@@ -1280,7 +1280,7 @@ impl Conversation {
                     .px(px(40.))
                     .pt(px(8.))
                     .pb(px(pad))
-                    .child(chip(private(&crate::store::name_mentions(&m.text, &m.detail.mentions), cx)).font_weight(FontWeight::NORMAL).text_center().max_w(px(460.)).min_w_0())
+                    .child(chip(shown(&crate::store::name_mentions(&m.text, &m.detail.mentions), cx)).font_weight(FontWeight::NORMAL).text_center().max_w(px(460.)).min_w_0())
                     .into_any_element()
             }
             Row::Msg { at, count, first, last } => {

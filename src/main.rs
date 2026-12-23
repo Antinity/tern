@@ -153,6 +153,7 @@ fn run() -> anyhow::Result<()> {
                     apply_window_settings(&settings, window);
                     tray::install(window, instance, cx);
                     ui::dialogs::install_reminders(window, cx);
+                    ui::dialogs::install_reminders(window, cx);
                 })
                 .ok();
         })

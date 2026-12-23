@@ -72,7 +72,7 @@ impl Info {
                 el.child(row().gap(px(6.)).when_some(m.kind.icon(), |el, i| el.child(icon(i, 15., ink))).child(div().text_size(px(13.)).child(m.kind.label())))
             })
             .when(!text.is_empty(), |el| {
-                el.child(div().id("quoted").max_h(px(220.)).overflow_y_scroll().text_size(px(13.5)).line_height(px(20.)).child(private(&text, cx)))
+                el.child(div().id("quoted").max_h(px(220.)).overflow_y_scroll().text_size(px(13.5)).line_height(px(20.)).child(shown(&text, cx)))
             });
 
         let fact = |label: &'static str, value: String, cx: &App| {
@@ -142,7 +142,7 @@ impl Info {
                         .child(avatar(&jid, &name, picture.as_deref(), 32.))
                         .child(
                             grow()
-                                .child(div().text_size(px(13.)).line_height(px(17.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(private(&name, cx)))
+                                .child(div().text_size(px(13.)).line_height(px(17.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(shown(&name, cx)))
                                 .child(hint(fmt::moment(ts, now, h24), cx)),
                         )
                 }))
@@ -164,7 +164,7 @@ impl Info {
                         .gap(px(3.))
                         .rounded(px(10.))
                         .bg(t.field)
-                        .child(div().text_size(px(13.)).line_height(px(19.)).child(private(text, cx)))
+                        .child(div().text_size(px(13.)).line_height(px(19.)).child(shown(text, cx)))
                         .child(hint(format!("Until {}", fmt::moment(*ts, now, h24)), cx))
                 }))
         });

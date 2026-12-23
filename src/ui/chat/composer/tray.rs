@@ -335,7 +335,7 @@ impl Composer {
                                             .text_ellipsis()
                                             .text_size(px(12.5))
                                             .line_height(px(17.))
-                                            .child(private(&item.name, cx)),
+                                            .child(shown(&item.name, cx)),
                                     )
                                     .child(div().text_size(px(11.)).line_height(px(15.)).text_color(t.text2).child(human_size(item.size))),
                             )

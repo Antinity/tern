@@ -608,7 +608,7 @@ impl Render for StatsDialog {
                 let people = col().gap(px(7.)).children(s.top_senders.iter().map(|(who, n)| {
                     row()
                         .gap(px(10.))
-                        .child(div().flex_none().w(px(130.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(private(who, cx)))
+                        .child(div().flex_none().w(px(130.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(shown(who, cx)))
                         .child(div().flex_1().min_w_0().h(px(8.)).child(div().h_full().rounded(px(3.)).bg(t.accent.opacity(0.7)).w(gpui::relative((*n as f32 / most).max(0.01)))))
                         .child(div().flex_none().w(px(52.)).text_right().text_color(t.text2).child(thousands(*n as usize)))
                 }));

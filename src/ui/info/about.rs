@@ -146,7 +146,7 @@ impl Info {
                                 .role(Role::Button)
                                 .aria_label(format!("Copy {number}"))
                                 .tooltip(tip("Copy number", None))
-                                .child(private(&number, cx))
+                                .child(shown(&number, cx))
                                 .on_click(move |_, window, cx| nav::copy(copied.clone(), "Number", window, cx)),
                         )
                     })
@@ -177,7 +177,7 @@ impl Info {
                         .text_size(px(18.))
                         .line_height(px(24.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(private(name, cx)),
+                        .child(shown(name, cx)),
                 )
                 .when(may_edit, |el| {
                     let subject = name.to_owned();
@@ -196,7 +196,7 @@ impl Info {
             .child(heading_row)
             .child(div().mt(px(2.)).child(sub))
             .when_some(about, |el, a| {
-                el.child(div().mt(px(8.)).max_w(px(280.)).text_center().text_size(px(13.)).line_height(px(19.)).child(private(&a, cx)))
+                el.child(div().mt(px(8.)).max_w(px(280.)).text_center().text_size(px(13.)).line_height(px(19.)).child(shown(&a, cx)))
             })
             .into_any_element()
     }
@@ -323,7 +323,7 @@ impl Info {
             .child(if text.trim().is_empty() {
                 hint(if may_edit { "Say what this group is for." } else { "This group has no description." }, cx).into_any_element()
             } else {
-                div().text_size(px(13.)).line_height(px(19.)).child(private(&text, cx)).into_any_element()
+                div().text_size(px(13.)).line_height(px(19.)).child(shown(&text, cx)).into_any_element()
             })
             .when_some(created, |el, c| el.child(hint(c, cx).pt(px(2.))))
             .into_any_element()
@@ -519,7 +519,7 @@ impl Info {
             .role(Role::Button)
             .aria_label(label)
             .child(avatar(&m.jid, &name, picture.as_deref(), 32.))
-            .child(grow().text_size(px(13.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(private(&name, cx)))
+            .child(grow().text_size(px(13.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(shown(&name, cx)))
             .when(!tag.is_empty(), |el| {
                 el.child(
                     div()

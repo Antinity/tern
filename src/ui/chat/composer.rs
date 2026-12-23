@@ -657,7 +657,7 @@ impl Composer {
                             .line_height(px(17.))
                             .text_color(t.text2)
                             .children(message.kind.icon().map(|i| icon(i, 13., t.text2)))
-                            .child(grow().overflow_hidden().whitespace_nowrap().text_ellipsis().child(private(&text, cx))),
+                            .child(grow().overflow_hidden().whitespace_nowrap().text_ellipsis().child(shown(&text, cx))),
                     ),
             )
             .when_some(thumb.filter(|_| !cx.settings().discreet), |el, image| {

@@ -324,6 +324,7 @@ impl Picker {
             .size(px(CELL))
             .rounded(px(8.))
             .text_size(px(23.))
+            .font_family(EMOJI)
             .line_height(px(30.))
             .cursor_pointer()
             .role(Role::Button)
@@ -404,6 +405,7 @@ impl Picker {
                     .border_1()
                     .border_color(gpui::transparent_black())
                     .text_size(px(20.))
+                    .font_family(EMOJI)
                     .cursor_pointer()
                     .tab_index(0)
                     .role(Role::RadioButton)
@@ -422,7 +424,7 @@ impl Picker {
         }
         let shown = self.at.and_then(|at| Some((self.glyph(at, tone)?, self.cells.get(at)?.name())));
         bar.child(match shown {
-            Some((glyph, name)) => grow().flex().items_center().gap(px(8.)).child(div().text_size(px(20.)).child(glyph)).child(
+            Some((glyph, name)) => grow().flex().items_center().gap(px(8.)).child(div().text_size(px(20.)).font_family(EMOJI).child(glyph)).child(
                 grow().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).text_color(t.text2).child(sentence(name)),
             ),
             None => grow().child(hint("Pick an emoji", cx)),
@@ -439,6 +441,7 @@ impl Picker {
                 .border_1()
                 .border_color(gpui::transparent_black())
                 .text_size(px(20.))
+                .font_family(EMOJI)
                 .cursor_pointer()
                 .tab_index(0)
                 .role(Role::Button)

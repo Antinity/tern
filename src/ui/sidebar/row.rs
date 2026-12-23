@@ -309,7 +309,7 @@ fn preview(chat: &Chat, hub: &Hub, look: &Look, cx: &App) -> AnyElement {
     if !draft.is_empty() {
         return base
             .child(div().flex_none().text_color(t.danger).child("Draft:"))
-            .child(line(private(&draft, cx)))
+            .child(line(shown(&draft, cx)))
             .into_any_element();
     }
     let Some(p) = &chat.preview else {
@@ -331,7 +331,7 @@ fn preview(chat: &Chat, hub: &Hub, look: &Look, cx: &App) -> AnyElement {
     base.when_some(p.from_me.then(|| ticks(p.status, look)).flatten().filter(|_| !plainly), |el, tick| el.child(tick))
         .when_some(who, |el, who| el.child(div().flex_none().max_w(px(110.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(who)))
         .when_some(p.kind.icon(), |el, name| el.child(icon(name, 14., tint)))
-        .child(line(private(&words(p.kind, &p.text), cx)))
+        .child(line(shown(&words(p.kind, &p.text), cx)))
         .into_any_element()
 }
 

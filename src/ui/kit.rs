@@ -116,6 +116,10 @@ pub fn styled(text: SharedString, styles: Vec<(Range<usize>, gpui::HighlightStyl
 pub fn private(text: &str, cx: &App) -> String {
     if cx.settings().discreet { mask(text) } else { text.to_owned() }
 }
+/// Private text as it is drawn: masked when that is wanted, with emoji in the right font.
+pub fn shown(text: &str, cx: &App) -> gpui::StyledText {
+    words(private(text, cx))
+}
 fn mask(text: &str) -> String {
     text.chars().take(24).map(|c| if c.is_whitespace() { ' ' } else { '•' }).collect()
 }

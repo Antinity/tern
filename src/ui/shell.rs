@@ -485,7 +485,7 @@ impl Shell {
                             .aria_label("Your profile")
                             .when(!wide, |el| el.tooltip(tip("Your profile", None)))
                             .child(avatar(&me.jid, &me.name, face.as_deref(), 32.))
-                            .when(wide, |el| el.child(grow().overflow_hidden().whitespace_nowrap().text_ellipsis().child(private(&me.name, cx))))
+                            .when(wide, |el| el.child(grow().overflow_hidden().whitespace_nowrap().text_ellipsis().child(shown(&me.name, cx))))
                             .on_click(cx.listener(|this, _, window, cx| this.open_settings(Section::Account, window, cx))),
                     ),
             )
@@ -565,7 +565,7 @@ impl Shell {
                 .child(avatar(&call.from, &call.name, face.as_deref(), 44.))
                 .child(
                     grow()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).overflow_hidden().whitespace_nowrap().text_ellipsis().child(private(&call.name, cx)))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).overflow_hidden().whitespace_nowrap().text_ellipsis().child(shown(&call.name, cx)))
                         .child(hint(if call.video { "Video call. Answer on your phone." } else { "Voice call. Answer on your phone." }, cx)),
                 )
                 .child(

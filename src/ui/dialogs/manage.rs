@@ -288,7 +288,7 @@ impl Folders {
                             .aria_label(c.name.clone())
                             .aria_selected(on)
                             .child(avatar(&c.jid, &c.name, c.avatar.as_deref(), 32.))
-                            .child(grow().text_size(px(13.5)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(private(&c.name, cx)))
+                            .child(grow().text_size(px(13.5)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(shown(&c.name, cx)))
                             .child(tick(on, cx))
                             .on_click(cx.listener(move |this, _, _, cx| this.toggle(folder, &jid, !on, cx)))
                     })

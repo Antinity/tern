@@ -402,12 +402,12 @@ impl Rich {
             let from = shown.len();
             shown.push(' ');
             shown.extend(std::iter::repeat_n('0', digits));
-            styles.push((from..shown.len(), HighlightStyle { color: Some(gpui::transparent_black()), ..Default::default() }));
+            styles.push((from..shown.len(), HighlightStyle { fade_out: Some(1.), ..Default::default() }));
         }
         Self {
             id: SharedString::from(id).into(),
             text: b.text.clone().into(),
-            styled: StyledText::new(shown).with_highlights(styles),
+            styled: crate::ui::kit::styled(shown.into(), styles),
             links: b.spans.iter().filter_map(|s| Some((s.range.clone(), s.link.clone()?))).collect(),
             follow,
         }

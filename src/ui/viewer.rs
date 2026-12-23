@@ -806,7 +806,7 @@ impl Render for Viewer {
                             .text_center()
                             .text_size(px(14.))
                             .line_height(px(21.))
-                            .child(private(&c, cx)),
+                            .child(shown(&c, cx)),
                     )
                 })
                 .children(controls)

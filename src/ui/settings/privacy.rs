@@ -213,7 +213,7 @@ fn blocked(cx: &App) -> AnyElement {
             .child(avatar(&jid, &name, face.as_deref(), 34.))
             .child(
                 grow()
-                    .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(private(&name, cx)))
+                    .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(shown(&name, cx)))
                     .child(hint(private(&phone_label(&jid), cx), cx)),
             )
             .child(
