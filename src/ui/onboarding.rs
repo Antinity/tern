@@ -4,9 +4,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, Div, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-    Render, Role, SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, canvas, div, fill, img,
-    point, prelude::FluentBuilder, px, size,
+    AnyElement, App, AppContext, Bounds, Context, Div, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
+    Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, canvas, div, fill, point, prelude::FluentBuilder, px, size,
 };
 use gpui_component::input::{InputEvent, InputState};
 
@@ -186,7 +185,7 @@ impl Onboarding {
                             .p(px(3.))
                             .rounded(px(9.))
                             .bg(paper)
-                            .child(img("app/tern.png").size(px(mark)).object_fit(ObjectFit::Contain)),
+                            .child(crate::icon::mark(mark)),
                     ),
                     ("qr", id),
                     Effect::Fade,

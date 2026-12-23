@@ -8,6 +8,7 @@ use gpui::{App, AppContext, Global};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
+use crate::icon::AppIcon;
 use crate::theme::{Appearance, choice};
 
 choice!(DoubleClick { #[default] React = "React", Reply = "Reply", Nothing = "Nothing" });
@@ -18,6 +19,8 @@ pub struct Settings {
     pub appearance: Appearance,
     /// Looks saved by name in the studio.
     pub looks: Vec<(String, Appearance)>,
+    #[serde(deserialize_with = "known")]
+    pub icon: AppIcon,
 
     pub enter_sends: bool,
     /// Seconds a sent message can still be taken back; 0 turns it off.
@@ -77,6 +80,7 @@ impl Default for Settings {
         Self {
             appearance: Appearance::default(),
             looks: vec![],
+            icon: AppIcon::default(),
             enter_sends: true,
             undo_send: 0,
             double_click: DoubleClick::React,
@@ -120,6 +124,12 @@ impl Default for Settings {
             voice_speed: 1.,
         }
     }
+}
+
+/// A choice that is not known here, such as one a newer Tern has, is the usual one. Without this it would be
+/// an error, and all the other settings would be set aside with it.
+fn known<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + Default>(from: D) -> Result<T, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(from)?).unwrap_or_default())
 }
 
 impl Settings {
@@ -276,6 +286,20 @@ mod tests {
         assert!(s.is_quiet(23) && s.is_quiet(3) && !s.is_quiet(7) && !s.is_quiet(12));
         let s = Settings { focus_hours: true, focus_from: 9, focus_to: 17, ..Default::default() };
         assert!(s.is_quiet(9) && !s.is_quiet(17));
+    }
+
+    #[test]
+    fn icons_this_version_does_not_know_are_the_usual_one() {
+        let read = |text: &str| serde_json::from_str::<Settings>(text).unwrap();
+        assert_eq!(read("{}").icon, AppIcon::Tern, "files from before there was a choice");
+        for odd in [r#""Comet""#, "7", "null", r#"{"Own":"x.png"}"#] {
+            let s = read(&format!(r#"{{"icon":{odd},"undo_send":5}}"#));
+            assert_eq!((s.icon, s.undo_send), (AppIcon::Tern, 5), "{odd}");
+        }
+        for &icon in AppIcon::ALL {
+            let s = Settings { icon, ..Default::default() };
+            assert_eq!(read(&serde_json::to_string(&s).unwrap()), s);
+        }
     }
 
     #[test]

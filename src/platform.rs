@@ -3,18 +3,22 @@
 use std::path::PathBuf;
 
 use gpui::Window;
-use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, WAIT_ABANDONED, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, WAIT_ABANDONED, WAIT_OBJECT_0, WPARAM,
+};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
 };
 use windows::Win32::System::Threading::{CreateEventW, CreateMutexW, INFINITE, SetEvent, WaitForSingleObject};
+use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
 use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconFromResourceEx, DestroyIcon, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx, HICON, HWND_NOTOPMOST,
-    HWND_TOPMOST, IsIconic, IsWindowVisible, LR_DEFAULTCOLOR, SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_RESTORE, SW_SHOW,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow, SetWindowDisplayAffinity,
-    SetWindowPos, ShowWindow, SystemParametersInfoW, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    HWND_TOPMOST, ICON_BIG, ICON_SMALL, IsIconic, IsWindowVisible, LR_DEFAULTCOLOR, SM_CXICON, SM_CXSMICON, SPI_GETCLIENTAREAANIMATION,
+    SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SYSTEM_METRICS_INDEX, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    SendMessageW, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, SystemParametersInfoW,
+    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_SETICON,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -100,8 +104,8 @@ pub fn system_scale(handle: isize) -> f32 {
 /// everything larger or smaller together, text included, and as sharp as ever. Must not be called while
 /// the app is being updated: the toolkit answers at once.
 pub fn announce_scale(handle: isize, zoom: f32) {
-    use windows::Win32::Foundation::{LPARAM, RECT, WPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsZoomed, SWP_NOZORDER, SendMessageW, WM_DPICHANGED};
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsZoomed, SWP_NOZORDER, WM_DPICHANGED};
     let h = HWND(handle as *mut _);
     let dpi = (system_scale(handle) * zoom * 96.).round() as usize;
     let mut rect = RECT::default();
@@ -183,6 +187,59 @@ fn badge_png(unread: u32) -> Vec<u8> {
     // Writing to memory cannot fail.
     let _ = image.write_to(&mut out, image::ImageFormat::Png);
     out.into_inner()
+}
+
+// ---- the icon -----------------------------------------------------------------------------------
+
+/// An icon in the hands of Windows. Whoever shows it does not copy it, so it is kept until it has another.
+pub struct Icon(HICON);
+
+impl Icon {
+    /// From a PNG of `side` by `side` pixels.
+    pub fn new(png: &[u8], side: u32) -> Option<Self> {
+        // SAFETY: the bytes are only read.
+        unsafe { CreateIconFromResourceEx(png, true, 0x0003_0000, side as i32, side as i32, LR_DEFAULTCOLOR) }.ok().map(Self)
+    }
+}
+impl Drop for Icon {
+    fn drop(&mut self) {
+        // SAFETY: this is the only handle to it.
+        let _ = unsafe { DestroyIcon(self.0) };
+    }
+}
+
+fn metric(index: SYSTEM_METRICS_INDEX, dpi: u32) -> u32 {
+    // SAFETY: only asks; a number Windows does not know gives 0.
+    unsafe { GetSystemMetricsForDpi(index, dpi) }.max(16) as u32
+}
+
+/// How wide the small icon of this window is and the large one, which the taskbar and Alt+Tab show.
+pub fn icon_sides(handle: isize) -> [u32; 2] {
+    let dpi = (system_scale(handle) * 96.) as u32;
+    [metric(SM_CXSMICON, dpi), metric(SM_CXICON, dpi)]
+}
+
+/// How wide an icon beside the clock is.
+pub fn tray_side() -> u32 {
+    // SAFETY: only asks.
+    metric(SM_CXSMICON, unsafe { GetDpiForSystem() })
+}
+
+/// Gives a window its icons. Windows calls into the window meanwhile, as with [`show`].
+pub fn wear(handle: isize, small: &Icon, large: &Icon) {
+    for (which, icon) in [(ICON_SMALL, small), (ICON_BIG, large)] {
+        // SAFETY: a window that is gone by now is refused by Windows.
+        unsafe { SendMessageW(HWND(handle as *mut _), WM_SETICON, Some(WPARAM(which as usize)), Some(LPARAM(icon.0.0 as isize))) };
+    }
+}
+
+/// The picture beside the name on our notifications, for all profiles. The toolkit puts the name there.
+pub fn set_notification_icon(file: &std::path::Path) -> windows::core::Result<()> {
+    const APP: PCWSTR = w!("Software\\Classes\\AppUserModelId\\app.tern.desktop");
+    let path = HSTRING::from(file);
+    let bytes = (path.len() as u32 + 1) * 2;
+    // SAFETY: the string is null-terminated and `bytes` counts the terminator.
+    unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, APP, w!("IconUri"), REG_SZ.0, Some(path.as_ptr() as *const _), bytes) }.ok()
 }
 
 // ---- starting with Windows ----------------------------------------------------------------------

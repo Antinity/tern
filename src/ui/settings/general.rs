@@ -2,9 +2,9 @@
 
 use gpui::{
     AnyElement, App, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
-    SystemNotification, Window, div, img, prelude::FluentBuilder, px,
+    SystemNotification, Window, div, prelude::FluentBuilder, px,
 };
-use gpui::{AppContext, ObjectFit, StyledImage};
+use gpui::AppContext;
 
 use gpui_component::input::{Input, InputState};
 
@@ -467,7 +467,7 @@ impl SettingsPane {
             .pt(px(20.))
             .pb(px(8.))
             .gap(px(4.))
-            .child(img("app/tern.png").size(px(88.)).object_fit(ObjectFit::Contain))
+            .child(crate::icon::mark(88.))
             .child(div().mt(px(8.)).child(title("Tern", cx)))
             .child(div().text_color(t.text2).child(format!("Version {}", env!("CARGO_PKG_VERSION"))))
             .child(

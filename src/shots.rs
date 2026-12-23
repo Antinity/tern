@@ -5,6 +5,7 @@
 //! ```text
 //! size 1180 780          resize the window          zoom 1.6     draw everything larger, for a close look
 //! mode light|dark        style <name>      set <json of Settings fields>
+//! icon <picture file>    makes it the icon of the app, as if it had been chosen
 //! open <chat name>       pane chats|status|calls|starred   settings <section>
 //! dialog poll|contact|location|schedule|remind|mute|folders|chat-folders|status|forward|look|export|stats   opens it for the open chat
 //! dialog info|media|starred|message|viewer   opens that for the open chat
@@ -134,6 +135,10 @@ async fn run(main: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncApp)
                         }
                     })
                 });
+            }
+            "icon" => {
+                let path = rest.into();
+                cx.update(|cx| crate::icon::take(path, cx));
             }
             "open" => {
                 let jid = cx.update(|cx| {

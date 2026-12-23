@@ -6,6 +6,7 @@ mod audio;
 mod call;
 mod emoji;
 mod hub;
+mod icon;
 mod model;
 mod motion;
 mod notify;
@@ -123,6 +124,7 @@ fn run() -> anyhow::Result<()> {
         cx.set_app_identity("app.tern.desktop", "Tern");
         assets::load_fonts(cx);
         cx.set_global(SettingsGlobal { value: settings.clone(), path: paths.settings() });
+        icon::install(root.clone(), cx);
         ui::init(cx);
 
         let hub = Hub::install(store, backend, events, root.clone(), args.demo, cx);
@@ -239,10 +241,24 @@ mod tray {
     }
 
     struct Tray {
-        _icon: tray_icon::TrayIcon,
+        icon: tray_icon::TrayIcon,
         _instance: Option<platform::Instance>,
     }
     impl gpui::Global for Tray {}
+
+    fn from_picture(picture: image::RgbaImage) -> Option<tray_icon::Icon> {
+        let (w, h) = picture.dimensions();
+        tray_icon::Icon::from_rgba(picture.into_raw(), w, h).ok()
+    }
+
+    /// Shows another picture beside the clock.
+    pub fn set_icon(picture: image::RgbaImage, cx: &App) {
+        if let (Some(tray), Some(icon)) = (cx.try_global::<Tray>(), from_picture(picture))
+            && let Err(error) = tray.icon.set_icon(Some(icon))
+        {
+            log::warn!("tray icon: {error}");
+        }
+    }
 
     pub fn install(window: &mut Window, instance: Option<platform::Instance>, cx: &mut App) {
         let (tx, rx) = async_channel::unbounded();
@@ -265,25 +281,19 @@ mod tray {
                 let _ = tx.try_send(Ask::Show);
             });
         }
-        let icon = assets::Assets::get("app/tray.png")
-            .and_then(|f| image::load_from_memory(&f.data).ok())
-            .map(|i| i.into_rgba8())
-            .and_then(|i| {
-                let (w, h) = i.dimensions();
-                tray_icon::Icon::from_rgba(i.into_raw(), w, h).ok()
-            });
         let mut builder = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("Tern").with_menu_on_left_click(false);
-        if let Some(icon) = icon {
+        if let Some(icon) = icon::beside_the_clock(cx).and_then(from_picture) {
             builder = builder.with_icon(icon);
         }
         match builder.build() {
-            Ok(icon) => cx.set_global(Tray { _icon: icon, _instance: instance }),
+            Ok(icon) => cx.set_global(Tray { icon, _instance: instance }),
             Err(error) => {
                 log::error!("tray icon: {error}");
                 // Without it a hidden window could not be brought back.
                 ui::shell::bring_back(window, cx);
             }
         }
+        icon::follow(window, cx);
 
         window
             .spawn(cx, async move |cx| {
