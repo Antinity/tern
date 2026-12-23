@@ -4,12 +4,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
-    Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, Bounds, Context, Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, Pixels, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, Window, div,
+    prelude::FluentBuilder, px,
 };
 
 use super::Sidebar;
-use super::row::{chat_menu, first_name, frame, line, lines, when, words};
+use super::row::{chat_menu, clean, first_name, frame, line, lines, when, words};
 use crate::hub::ActiveHub;
 use crate::model::*;
 use crate::settings::ActiveSettings;
@@ -20,6 +21,7 @@ use crate::ui::kit::{self, *};
 use crate::ui::nav;
 use crate::wa::Command;
 
+/// So many messages are shown at first, and so many more every time more are asked for.
 const MESSAGES: usize = 60;
 const CHATS: usize = 30;
 /// A keystroke that is quickly followed by another is not worth a search.
@@ -64,6 +66,20 @@ pub enum Hit {
     Contact(usize),
     Number(String),
     Message(usize),
+    /// There are more messages than are shown.
+    More,
+}
+
+impl Hit {
+    /// The heading it stands under.
+    fn group(&self) -> &'static str {
+        match self {
+            Hit::Chat(_) => "Chats",
+            Hit::Contact(_) => "Contacts",
+            Hit::Number(_) => "New number",
+            Hit::Message(_) | Hit::More => "Messages",
+        }
+    }
 }
 
 #[derive(Default)]
@@ -74,6 +90,9 @@ pub struct Search {
     people: Vec<Contact>,
     everyone: Option<Arc<Vec<Contact>>>,
     messages: Vec<Message>,
+    /// How often more was asked for, and whether there is still more.
+    pages: usize,
+    more: bool,
     pub hits: Vec<Hit>,
     busy: bool,
     failed: bool,
@@ -88,21 +107,23 @@ impl Search {
     pub fn is_on(&self) -> bool {
         !self.query.is_empty() || self.scope.is_some()
     }
-    /// Brings a result into view. Headings count as children of the scroller too.
+    /// The place of a result among the children of the scroller, where headings count too.
+    fn child_of(&self, at: usize) -> usize {
+        let mut last = "";
+        let above = self.hits.iter().take(at + 1);
+        at + above.filter(|h| std::mem::replace(&mut last, h.group()) != h.group()).count()
+    }
+    /// Brings a result into view. The first heading comes along, or it could never be reached again.
     pub fn show(&self, at: usize) {
-        if let Some(hit) = self.hits.get(at) {
-            let kind = std::mem::discriminant(hit);
-            let mut headings = 0;
-            let mut last = None;
-            for h in &self.hits[..=at] {
-                let d = std::mem::discriminant(h);
-                if last != Some(d) {
-                    headings += 1;
-                    last = Some(d);
-                }
-            }
-            debug_assert_eq!(last, Some(kind));
-            self.scroll.scroll_to_item(at + headings);
+        self.scroll.scroll_to_item(if at == 0 { 0 } else { self.child_of(at) });
+    }
+    pub fn place_of(&self, at: usize) -> Option<Bounds<Pixels>> {
+        self.scroll.bounds_for_item(self.child_of(at)).map(|b| b + self.scroll.offset())
+    }
+    pub fn chat_at(&self, at: usize) -> Option<&Arc<Chat>> {
+        match self.hits.get(at)? {
+            Hit::Chat(n) => self.chats.get(*n),
+            _ => None,
         }
     }
 }
@@ -137,7 +158,7 @@ pub fn excerpt(text: &str, query: &str) -> String {
 
 /// Whether every word of the query starts a word of the name, or the name contains the query.
 pub fn name_matches(name: &str, query: &str) -> bool {
-    let (name, query) = (name.to_lowercase(), query.trim().to_lowercase());
+    let (name, query) = (folded(name), folded(query));
     !query.is_empty()
         && (name.contains(&query)
             || query.split_whitespace().all(|q| name.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(q))))
@@ -169,10 +190,13 @@ impl Sidebar {
         self.search.scope = scope;
         self.at = None;
         self.search_again(window, cx);
+        // Typing goes on where it was.
+        self.input.read(cx).focus_handle(cx).focus(window, cx);
     }
 
     fn search_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search.unknown = None;
+        (self.search.pages, self.search.more) = (0, false);
         self.find_chats(cx);
         self.search.scroll.scroll_to_item(0);
         if !self.search.is_on() {
@@ -180,16 +204,23 @@ impl Sidebar {
             cx.notify();
             return;
         }
+        self.fetch(window, cx);
+    }
+
+    /// Reads the messages that match from the archive.
+    fn fetch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search.busy = true;
         self.search.failed = false;
         let store = cx.hub().read(cx).store.clone();
         let (query, scope) = (self.search.query.clone(), self.search.scope);
+        let most = (self.search.pages + 1) * MESSAGES;
         let load = self.search.everyone.is_none();
         self.search.task = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(PAUSE).await;
             let work = cx.background_executor().spawn(async move {
                 let filter = scope.map(Scope::filter).unwrap_or_default();
-                let found = store.search(&query, &filter, MESSAGES);
+                // One more than is shown tells whether there is more.
+                let found = store.search(&query, &filter, most + 1);
                 let people = load.then(|| store.contacts().unwrap_or_default());
                 (found, people)
             });
@@ -198,17 +229,25 @@ impl Sidebar {
                 let s = &mut this.search;
                 s.busy = false;
                 match found {
-                    Ok(list) => s.messages = list,
+                    Ok(mut list) => {
+                        s.more = list.len() > most;
+                        list.truncate(most);
+                        s.messages = list
+                    }
                     Err(error) => {
                         log::error!("searching: {error:#}");
                         s.messages.clear();
-                        s.failed = true;
+                        (s.failed, s.more) = (true, false);
                     }
                 }
                 if let Some(people) = people {
                     s.everyone = Some(Arc::new(people));
                 }
                 this.find_chats(cx);
+                // The first of the ones that were asked for has taken the place of the button.
+                if let Some(at) = this.at.filter(|_| this.search.pages > 0) {
+                    this.search.show(at)
+                }
                 cx.notify();
             })
             .ok();
@@ -221,6 +260,8 @@ impl Sidebar {
         let hub = cx.hub();
         let hub = hub.read(cx);
         let s = &mut self.search;
+        // A chat that is locked while results are on screen takes its messages along.
+        s.messages.retain(|m| !hub.chat(&m.chat).is_some_and(|c| c.locked));
         let q = s.query.as_str();
         let digits = number_in(q);
         let names = s.scope.is_none() && !q.is_empty();
@@ -235,8 +276,8 @@ impl Sidebar {
                 .take(CHATS)
                 .cloned()
                 .collect();
-            let start = q.to_lowercase();
-            list.sort_by_key(|c| !c.name.to_lowercase().starts_with(&start));
+            let start = folded(q);
+            list.sort_by_key(|c| !folded(&c.name).starts_with(&start));
             list
         } else {
             vec![]
@@ -257,6 +298,7 @@ impl Sidebar {
             .chain((0..s.people.len()).map(Hit::Contact))
             .chain(number.map(Hit::Number))
             .chain((0..s.messages.len()).map(Hit::Message))
+            .chain(s.more.then_some(Hit::More))
             .collect();
         self.at = self.at.filter(|i| *i < s.hits.len());
     }
@@ -285,6 +327,10 @@ impl Sidebar {
                 s.asking = Some(d.clone());
                 cx.hub().read(cx).send(Command::FindNumber(d));
                 cx.notify();
+            }
+            Some(Hit::More) if !s.busy => {
+                s.pages += 1;
+                self.fetch(window, cx)
             }
             _ => {}
         }
@@ -315,14 +361,17 @@ impl Sidebar {
         })
     }
 
-    pub(super) fn scopes(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn scopes(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.look().t.clone();
-        row().id("scopes").flex_none().w_full().h(px(BEAT)).gap(px(6.)).px(px(GUTTER)).overflow_x_scroll().children(Scope::ALL.map(
+        self.follow(Scope::ALL.len(), &self.scopes.clone(), window, cx);
+        let mut stops = self.stops.iter();
+        row().id("scopes").flex_none().w_full().h(px(BEAT)).gap(px(6.)).px(px(GUTTER)).overflow_x_scroll().track_scroll(&self.scopes).children(Scope::ALL.map(
             |(scope, label, glyph)| {
                 let on = self.search.scope == Some(scope);
                 let ink = if on { t.accent_ink } else { t.text2 };
                 // The icon stands before the label, so both are added here.
                 chip(label, "", on, cx)
+                    .when_some(stops.next(), |el, stop| el.track_focus(stop))
                     .aria_label(label)
                     .child(icon(glyph, 14., ink))
                     .child(label)
@@ -365,7 +414,7 @@ impl Sidebar {
                     el.child(row().h(px(second)).gap(px(4.)).text_size(px(13.)).line_height(px(second)).text_color(t.text2).child(b))
                 }),
         );
-        frame(&look, selected, self.at == Some(i), "chat", inner)
+        frame(&look, selected, self.marked() == Some(i), "chat", inner)
             .id(("hit", i))
             .cursor_pointer()
             .role(Role::ListItem)
@@ -460,7 +509,7 @@ impl Sidebar {
                 let text = match m.detail.media.as_ref().filter(|_| text.trim().is_empty()) {
                     Some(f) if !f.file_name.is_empty() => f.file_name.clone(),
                     _ if text.trim().is_empty() => m.kind.label().to_owned(),
-                    _ => excerpt(&text, &s.query),
+                    _ => excerpt(&clean(&text), &s.query),
                 };
                 let below = row()
                     .min_w_0()
@@ -474,6 +523,35 @@ impl Sidebar {
                 Some(
                     self.result(i, face, kit::words(title.clone()).into_any_element(), Some(time), Some(below), false, cx)
                         .aria_label(format!("Message in {title}"))
+                        .into_any_element(),
+                )
+            }
+            Hit::More => {
+                let shown = fmt::thousands(s.messages.len());
+                let ring = if self.marked() == Some(i) { t.accent } else { gpui::transparent_black() };
+                Some(
+                    row()
+                        .id(("hit", i))
+                        .flex_none()
+                        .h(px(40.))
+                        .mx(px(8.))
+                        .px(px(7.))
+                        .gap(px(12.))
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(ring)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(t.hover))
+                        .active(move |s| s.bg(t.press))
+                        .role(Role::Button)
+                        .aria_label("Show more messages")
+                        .child(grow().child(hint(format!("These are the newest {shown}"), cx)))
+                        .child(if s.busy {
+                            spinner(15., t.accent_ink, cx)
+                        } else {
+                            div().font_weight(FontWeight::MEDIUM).text_color(t.accent_ink).child("Show more").into_any_element()
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| this.open_hit(i, window, cx)))
                         .into_any_element(),
                 )
             }
@@ -498,16 +576,11 @@ impl Sidebar {
             };
         }
         let mut out: Vec<AnyElement> = vec![];
-        let mut last = None;
+        let mut last = "";
         for (i, hit) in s.hits.iter().enumerate() {
-            let label = match hit {
-                Hit::Chat(_) => "Chats",
-                Hit::Contact(_) => "Contacts",
-                Hit::Number(_) => "New number",
-                Hit::Message(_) => "Messages",
-            };
-            if last != Some(label) {
-                last = Some(label);
+            let label = hit.group();
+            if last != label {
+                last = label;
                 out.push(heading(label, cx).flex_none().px(px(GUTTER)).pt(px(if i == 0 { 4. } else { 12. })).pb(px(4.)).into_any_element());
             }
             out.push(self.hit(i, hit, cx).unwrap_or_else(|| div().into_any_element()));
@@ -558,5 +631,14 @@ mod tests {
         assert!(name_matches("Hendrik Bakker (landlord)", "hen land"));
         assert!(!name_matches("Lena Vos", "vol"));
         assert!(!name_matches("Lena", " "));
+        assert!(name_matches("Tomasz Zieliński", "zielinski"));
+        assert!(name_matches("Jose", "José"));
+        assert!(name_matches("Climbing 🧗", "🧗"));
+    }
+
+    #[test]
+    fn headings_are_counted_where_a_result_is_looked_for() {
+        let s = Search { hits: vec![Hit::Chat(0), Hit::Chat(1), Hit::Message(0), Hit::Message(1), Hit::More], ..Default::default() };
+        assert_eq!((0..5).map(|i| s.child_of(i)).collect::<Vec<_>>(), [1, 2, 4, 5, 6]);
     }
 }

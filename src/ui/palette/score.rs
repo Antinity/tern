@@ -2,34 +2,13 @@
 
 use std::ops::Range;
 
+use crate::ui::kit::fold;
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Match {
     pub score: i32,
     /// The matched characters as byte ranges of the text, for drawing them marked.
     pub ranges: Vec<Range<usize>>,
-}
-
-/// Accents rarely get typed: "zielinski" should find "Zieliński".
-fn fold(c: char) -> char {
-    let c = c.to_lowercase().next().unwrap_or(c);
-    match c {
-        'à'..='å' | 'ā' | 'ă' | 'ą' => 'a',
-        'ç' | 'ć' | 'č' => 'c',
-        'ď' | 'đ' => 'd',
-        'è'..='ë' | 'ē' | 'ė' | 'ę' | 'ě' => 'e',
-        'ğ' => 'g',
-        'ì'..='ï' | 'ī' | 'ı' => 'i',
-        'ł' => 'l',
-        'ñ' | 'ń' | 'ň' => 'n',
-        'ò'..='ö' | 'ø' | 'ō' | 'ő' => 'o',
-        'ř' => 'r',
-        'ś' | 'š' | 'ş' | 'ș' => 's',
-        'ť' | 'ț' | 'ţ' => 't',
-        'ù'..='ü' | 'ū' | 'ů' | 'ű' => 'u',
-        'ý' | 'ÿ' => 'y',
-        'ź' | 'ż' | 'ž' => 'z',
-        c => c,
-    }
 }
 
 /// `None` when `query` does not fit. The start of the text beats the start of a word, which beats the

@@ -9,7 +9,7 @@ use std::time::Duration;
 use gpui::{
     AnyElement, App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle,
     InteractiveElement, IntoElement, MouseMoveEvent, ParentElement, Render, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, StyledText, Task, Window, div, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 
@@ -23,7 +23,7 @@ use crate::theme::ActiveLook;
 use crate::ui::fmt;
 use crate::ui::kit::{self, *};
 use crate::ui::nav;
-use crate::ui::sidebar::row::{first_name, line, words};
+use crate::ui::sidebar::row::{clean, first_name, line, words};
 use crate::ui::sidebar::excerpt;
 
 const MESSAGES: usize = 8;
@@ -173,7 +173,8 @@ impl Palette {
 
     fn find_messages(&mut self, cx: &mut Context<Self>) {
         let (query, only) = self.query(cx);
-        if only || query.chars().count() < 2 {
+        // One letter finds far too much; one emoji, or one sign of Chinese, is a whole word.
+        if only || query.len() < 2 {
             self.searching = None;
             return;
         }
@@ -260,7 +261,7 @@ impl Palette {
                 return SharedString::from(private(text, cx)).into_any_element();
             }
             let style = HighlightStyle { color: Some(t.accent_ink), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
-            StyledText::new(text.to_owned()).with_highlights(item.found.ranges.iter().map(|r| (r.clone(), style))).into_any_element()
+            styled(text.to_owned().into(), item.found.ranges.iter().map(|r| (r.clone(), style)).collect()).into_any_element()
         };
         let mut said = String::new();
         let (face, name, hint, end): (AnyElement, AnyElement, Option<AnyElement>, Option<AnyElement>) = match &item.target {
@@ -283,7 +284,7 @@ impl Palette {
                 let Some(c) = self.commands.get(*n) else { return div().into_any_element() };
                 said.push_str(&c.title);
                 let style = HighlightStyle { color: Some(t.accent_ink), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
-                let name = StyledText::new(c.title.to_string()).with_highlights(item.found.ranges.iter().map(|r| (r.clone(), style)));
+                let name = styled(c.title.clone(), item.found.ranges.iter().map(|r| (r.clone(), style)).collect());
                 let end = match (&c.keys, c.on) {
                     (Some(k), _) => Some(keycap(k.clone(), cx).into_any_element()),
                     (None, Some(true)) => Some(div().text_size(px(12.)).text_color(t.accent_ink).child("On").into_any_element()),
@@ -299,7 +300,7 @@ impl Palette {
                 said = format!("Message in {}", private(&chat, cx));
                 let face = hub.chat(&m.chat).and_then(|c| c.avatar.clone());
                 let text = name_mentions(&m.text, &m.detail.mentions);
-                let text = if text.trim().is_empty() { m.kind.label().to_owned() } else { excerpt(&text, query) };
+                let text = if text.trim().is_empty() { m.kind.label().to_owned() } else { excerpt(&clean(&text), query) };
                 let who = match m.from_me {
                     true => "You: ".to_owned(),
                     false if m.chat.ends_with("@g.us") => format!("{}: ", private(first_name(&m.sender_name), cx)),
@@ -365,8 +366,8 @@ impl Render for Palette {
         // Sits a little above the middle, where the eye already is.
         let lift = ((f32::from(view.height) - height) / 2. - 88.).clamp(0., 90.);
 
-        // Ranked results mix chats and commands, so only the lists without a query have two headings.
-        let mixed = !query.is_empty();
+        // Without a query the chats are the ones written in last.
+        let recent = query.is_empty();
         let mut rows: Vec<AnyElement> = vec![];
         let mut last = "";
         for (i, item) in self.items.iter().enumerate() {
@@ -374,7 +375,7 @@ impl Render for Palette {
             if g != last {
                 last = g;
                 let label = match g {
-                    "Chats" if !mixed => "Recent chats",
+                    "Chats" if recent => "Recent chats",
                     g => g,
                 };
                 rows.push(heading(label, cx).flex_none().px(px(GUTTER)).pt(px(if i == 0 { 2. } else { 12. })).pb(px(4.)).into_any_element());
