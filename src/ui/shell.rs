@@ -830,7 +830,10 @@ fn captions(t: &crate::theme::Tokens, window: &Window) -> gpui::Div {
     };
     row()
         .child(one("minimise", "Minimise", "minus", WindowControlArea::Min))
-        .child(one("maximise", "Maximise", if window.is_maximized() { "copy-simple" } else { "square" }, WindowControlArea::Max))
+        // The installer has only one size.
+        .when(window.is_resizable(), |el| {
+            el.child(one("maximise", "Maximise", if window.is_maximized() { "copy-simple" } else { "square" }, WindowControlArea::Max))
+        })
         .child(one("close", "Close", "x", WindowControlArea::Close))
 }
 

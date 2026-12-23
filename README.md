@@ -116,21 +116,39 @@ A single chat can have a look of its own. Looks can be saved, exported to a file
 
 ## Install
 
-Tern needs 64-bit Windows 10 or 11 and a phone with WhatsApp.
+Tern needs 64-bit Windows 10 or 11 and a phone with WhatsApp. There are two downloads on
+[Releases](https://github.com/Antinity/tern/releases/latest):
 
-1. Download `Tern-<version>-x64.zip` from [Releases](https://github.com/Antinity/tern/releases/latest) and
-   unzip it into a folder that can stay where it is.
-2. Run `tern.exe`. Windows SmartScreen will warn you, because the program is not signed: choose
-   **More info**, then **Run anyway**.
-3. On your phone, open WhatsApp and go to **Settings > Linked devices > Link a device**, then scan the code
+| Download | What it is |
+|---|---|
+| `Tern-Setup-<version>.exe` | Installs Tern for your Windows account. It needs no administrator rights. |
+| `Tern-<version>-portable-x64.zip` | Runs from the folder you unzip it into, and keeps everything in there. |
+
+1. Run the setup, or `tern.exe` in the unzipped folder. Windows SmartScreen will warn you, because the program is
+   not signed: choose **More info**, then **Run anyway**.
+2. On your phone, open WhatsApp and go to **Settings > Linked devices > Link a device**, then scan the code
    that Tern shows. If you cannot scan it, choose **Link with a phone number instead** and type the code
    Tern gives you on the phone.
 
 Your phone then sends your recent chats, which can take a few minutes. Older messages are asked for when you
 scroll up to them.
 
-Tern has no installer and does not look for updates. To update, quit it and replace the files; your messages
-are kept somewhere else, as described under [Privacy](#privacy).
+**Update.** Tern does not look for updates. Run the setup of a newer version: it closes Tern, replaces it and leaves
+your messages and settings as they are. For the portable version, quit Tern and unzip the new files over the old
+ones.
+
+**Uninstall.** Use the list of apps in the settings of Windows. Your messages and settings stay on the computer unless
+you choose to delete them too. A portable Tern is gone when you delete its folder. In both cases, remove the computer on
+your phone under **Settings > Linked devices** as well.
+
+**Portable.** Tern is portable when a file called `portable` lies beside `tern.exe`; the zip has one, and it is
+empty. Everything then goes into a folder `data` beside the program: a folder for each account, and `emoji fonts` for the
+fonts you download. Tern leaves the registry alone, except for the name and icon that Windows shows on its
+notifications, so it cannot start with Windows.
+
+**Scripts.** `Tern-Setup-<version>.exe --quiet` installs without a window, and `--dir <folder>` says where. The exit
+code is 0 when Tern is installed, 2 when a running Tern did not quit, and 1 for everything else.
+`tern.exe --uninstall --quiet` uninstalls it again and keeps your messages.
 
 ### Try it without an account
 

@@ -12,6 +12,9 @@ The first version that is published.
 
 ### Added
 
+- A setup that installs Tern without administrator rights, with shortcuts and an entry in the list of apps, updates
+  an older version in place, and uninstalls it again. Your messages stay unless you choose to delete them too.
+- A portable version that keeps messages, settings and fonts in its own folder.
 - Voice and video calls with one person, and voice calls in groups. A call has a small window of its own that
   stays in front. Somebody who calls you appears there too, and you can answer, decline or reply with a message.
 - Settings for calls: microphone, loudspeaker, camera and ringtone, each with a way to try it.
