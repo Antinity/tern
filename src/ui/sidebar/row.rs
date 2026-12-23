@@ -373,7 +373,7 @@ impl Sidebar {
         let hub = hub.read(cx);
         let now = now();
         let selected = self.current.as_deref() == Some(chat.jid.as_str());
-        let focused = self.at == Some(i);
+        let focused = self.at == Some(i) || (self.at.is_none() && self.ready && i == 0);
         let muted = chat.is_muted(now);
         let unread = chat.unread > 0 || chat.marked_unread;
         let loud = unread && (!muted || chat.mentions > 0);

@@ -126,10 +126,10 @@ pub fn excerpt(text: &str, query: &str) -> String {
         .or_else(|| query.split_whitespace().find_map(|w| find_all(&flat, w).into_iter().next()));
     let Some(found) = first else { return flat };
     let before = flat[..found.start].chars().count();
-    if before <= 18 {
+    if before <= 22 || flat.chars().count() <= 34 {
         return flat;
     }
-    let start = flat.char_indices().nth(before - 12).map_or(0, |(i, _)| i);
+    let start = flat.char_indices().nth(before - 18).map_or(0, |(i, _)| i);
     // Begin at a word, unless the next one is already past the match.
     let start = flat[start..found.start].find(' ').map_or(start, |i| start + i + 1);
     format!("…{}", &flat[start..])
@@ -544,7 +544,7 @@ mod tests {
         assert_eq!(excerpt("the rope", "rope"), "the rope");
         let long = "I looked everywhere in the shed and then finally I found the second rope under the first";
         let cut = excerpt(long, "second rope");
-        assert!(cut.starts_with('…') && cut.contains("second rope") && cut.find("second").unwrap() < 24, "{cut}");
+        assert!(cut.starts_with('…') && cut.contains("second rope") && cut.find("second").unwrap() < 28, "{cut}");
         assert!(excerpt("äöü äöü äöü äöü äöü äöü äöü", "ü").contains('ü'));
         assert_eq!(excerpt("nothing\nhere", "zzz"), "nothing here");
     }

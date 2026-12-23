@@ -160,7 +160,7 @@ impl StatusPane {
         let Some(last) = p.updates.last() else { return div().into_any_element() };
         let name = if p.mine { p.name.clone() } else { private(&p.name, cx) };
         let size = f32::from(look.row_avatar()) + 2.;
-        let when = fmt::moment(last.ts, now(), cx.settings().clock_24h);
+        let when = fmt::row(last.ts, now(), cx.settings().clock_24h);
         let what = private(&words(last.kind, &last.text), cx);
         let inner = row()
             .size_full()
@@ -183,7 +183,7 @@ impl StatusPane {
                             .child(line(what)),
                     ),
             )
-            .child(div().flex_none().text_size(px(11.5)).text_color(t.text3).child(when.replace("Today at ", "")));
+            .child(div().flex_none().text_size(px(11.5)).text_color(t.text3).child(when));
         let jid = p.jid.clone();
         frame(&look, false, false, "status", inner)
             .id(SharedString::from(format!("status-{}", p.jid)))
