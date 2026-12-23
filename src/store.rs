@@ -5,15 +5,20 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use anyhow::{Context, Result};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, MutexGuard};
 use rusqlite::{Connection, OptionalExtension, Row, params, types::Value};
 
 use crate::model::*;
 
 pub struct Store {
     db: Mutex<Connection>,
+    /// For searches and statistics, which take long and run in the background: the short reads of
+    /// the screens, on `db`, must not wait for them.
+    side: OnceLock<Mutex<Connection>>,
+    path: PathBuf,
 }
 
 const SCHEMA: &str = r#"
@@ -183,13 +188,29 @@ pub fn set_aside(path: &Path) -> Result<PathBuf> {
 }
 
 impl Store {
-    pub fn open(path: &Path) -> Result<Self> {
+    fn connect(path: &Path) -> Result<Connection> {
         let db = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
         db.busy_timeout(std::time::Duration::from_secs(10))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
         db.pragma_update(None, "temp_store", "MEMORY")?;
         db.pragma_update(None, "cache_size", -16_000)?;
+        Ok(db)
+    }
+
+    fn side(&self) -> MutexGuard<'_, Connection> {
+        // A database in memory exists only on its one connection.
+        if self.side.get().is_none()
+            && self.path.as_os_str() != ":memory:"
+            && let Ok(db) = Self::connect(&self.path)
+        {
+            let _ = self.side.set(Mutex::new(db));
+        }
+        self.side.get().unwrap_or(&self.db).lock()
+    }
+
+    pub fn open(path: &Path) -> Result<Self> {
+        let db = Self::connect(path)?;
         db.execute_batch(SCHEMA)?;
         for (table, column, definition) in ADDED {
             let known = "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)";
@@ -197,7 +218,7 @@ impl Store {
                 db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"))?;
             }
         }
-        Ok(Self { db: Mutex::new(db) })
+        Ok(Self { db: Mutex::new(db), side: OnceLock::new(), path: path.to_owned() })
     }
 
     /// Runs `work` in one transaction; used for history imports.
@@ -414,7 +435,10 @@ impl Store {
     // ---- messages -------------------------------------------------------------------------
 
     fn messages(&self, tail: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Message>> {
-        let db = self.db.lock();
+        Self::messages_on(&self.db.lock(), tail, args)
+    }
+
+    fn messages_on(db: &Connection, tail: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Message>> {
         let mut q = db.prepare_cached(&format!("SELECT {MESSAGE_COLUMNS} {MESSAGE_FROM} {tail}"))?;
         let mut list: Vec<Message> = q.query_map(args, read_message)?.collect::<rusqlite::Result<_>>()?;
         let mut react = db.prepare_cached(&format!(
@@ -535,6 +559,10 @@ impl Store {
         if !terms.is_empty() {
             args.push(terms.into());
             sql.push_str(&format!("AND m.rowid IN (SELECT rowid FROM search WHERE search MATCH ?{}) ", args.len()));
+        } else if !query.trim().is_empty() {
+            // The index knows only words; an emoji has to be looked for in the text.
+            args.push(query.trim().to_owned().into());
+            sql.push_str(&format!("AND instr(m.text, ?{}) > 0 ", args.len()));
         }
         if let Some(chat) = &filter.chat {
             args.push(chat.clone().into());
@@ -556,7 +584,7 @@ impl Store {
         args.push((limit as i64).into());
         sql.push_str(&format!("ORDER BY m.ts DESC LIMIT ?{}", args.len()));
         let refs: Vec<&dyn rusqlite::ToSql> = args.iter().map(|v| v as _).collect();
-        self.messages(&sql, &refs)
+        Self::messages_on(&self.side(), &sql, &refs)
     }
 
     pub fn thumb(&self, chat: &str, id: &str) -> Result<Option<Vec<u8>>> {
@@ -642,7 +670,7 @@ impl Store {
     pub fn pending(&self) -> Result<Vec<(String, String, i64)>> {
         let db = self.db.lock();
         let mut q = db.prepare_cached(
-            "SELECT chat, id, ts FROM messages WHERE status = 1 AND from_me = 1 AND kind <> 'notice' ORDER BY ts, rowid",
+            "SELECT chat, id, ts FROM messages WHERE status = 1 AND from_me = 1 AND kind NOT IN ('notice', 'call') ORDER BY ts, rowid",
         )?;
         Ok(q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?)
     }
@@ -1052,7 +1080,7 @@ impl Store {
 
     pub fn stats(&self, chat: &str) -> Result<ChatStats> {
         use chrono::{Datelike, Local, TimeZone, Timelike};
-        let db = self.db.lock();
+        let db = self.side();
         let mut s = ChatStats::default();
         let mut senders: HashMap<String, u32> = HashMap::new();
         let mut months: std::collections::BTreeMap<(i32, u32), u32> = Default::default();
@@ -1111,7 +1139,7 @@ impl Store {
 
     /// Bytes and file count of downloaded media, per chat, largest first.
     pub fn storage(&self) -> Result<Vec<(String, u64, u32)>> {
-        let db = self.db.lock();
+        let db = self.side();
         let mut q = db.prepare(
             "SELECT chat, SUM(json_extract(detail, '$.media.size')), COUNT(*) FROM messages \
              WHERE json_extract(detail, '$.media.path') IS NOT NULL GROUP BY chat ORDER BY 2 DESC",
@@ -1512,6 +1540,9 @@ mod tests {
         s.insert(&msg(A, "1", 1, "Café on Friday?"), false, false).unwrap();
         let f = SearchFilter::default();
         assert_eq!(s.search("cafe fri", &f, 10).unwrap().len(), 1);
+        s.insert(&msg(A, "2", 2, "see you 🎉"), false, false).unwrap();
+        assert_eq!(s.search(" 🎉 ", &f, 10).unwrap().iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["2"]);
+        assert!(s.search("🐟", &f, 10).unwrap().is_empty());
         assert!(s.search("\" OR (", &SearchFilter { chat: Some("none".into()), ..Default::default() }, 10).unwrap().is_empty());
         s.edit(A, "1", "Tea on Friday", 2).unwrap();
         assert!(s.search("cafe", &f, 10).unwrap().is_empty());
@@ -1781,6 +1812,24 @@ mod tests {
             let plan = s.scheduled().unwrap().remove(0);
             assert_eq!((plan.text.as_str(), plan.mentions, plan.quote, plan.at), ("soon", vec![], None, 5));
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_long_search_holds_up_nobody() {
+        let dir = std::env::temp_dir().join(format!("tern-side-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = Store::open(&dir.join("archive.db")).unwrap();
+        s.insert(&msg(A, "1", 1, "hello"), false, false).unwrap();
+        {
+            // As if a search were still running.
+            let _busy = s.side();
+            assert_eq!(s.page_before(A, None, 9).unwrap().len(), 1);
+            s.insert(&msg(A, "2", 2, "hello again"), false, false).unwrap();
+        }
+        assert_eq!(s.search("hello", &SearchFilter::default(), 9).unwrap().len(), 2, "it sees what was written since");
+        assert_eq!(s.stats(A).unwrap().total, 2);
+        drop(s);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
