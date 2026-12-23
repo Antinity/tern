@@ -3,7 +3,7 @@
 
 use gpui::{
     AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, prelude::FluentBuilder, px,
+    Styled, Window, prelude::FluentBuilder, px,
 };
 
 use super::view::CallView;

@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnimationExt, AnyElement, App, Context, CursorStyle, Div, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
+    AnimationExt, AnyElement, App, AppContext, Context, CursorStyle, Div, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, Point, Render,
     Role, SharedString, StatefulInteractiveElement, Styled, StyledImage, Task, Window, canvas, div, img, linear_color_stop,
     linear_gradient, prelude::FluentBuilder, px,

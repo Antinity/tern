@@ -42,6 +42,8 @@ pub fn install(window: &mut Window, cx: &mut App) {
         }
     })
     .detach();
+    // Somebody may have called while the main window was opening.
+    cx.defer(follow);
 }
 
 /// The call that is going on in a few words, for the main window: "Call with Maya, 02:13". Nothing while
