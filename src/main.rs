@@ -113,6 +113,8 @@ fn run() -> anyhow::Result<()> {
     let backend_store = Arc::new(Store::open(&paths.archive())?);
     // The interface reads through its own connection, so a history import never makes it wait.
     let store = Arc::new(Store::open(&paths.archive())?);
+    let (backend, events) = wa::start(paths.clone(), backend_store, Policy::of(&settings), args.demo);
+    let ended = events.clone();
 
     let app = gpui_platform::application().with_assets(assets::Assets).with_quit_mode(QuitMode::Explicit);
     app.run(move |cx: &mut App| {
@@ -121,7 +123,6 @@ fn run() -> anyhow::Result<()> {
         cx.set_global(SettingsGlobal { value: settings.clone(), path: paths.settings() });
         ui::init(cx);
 
-        let (backend, events) = wa::start(paths.clone(), backend_store, Policy::of(&settings), args.demo);
         let hub = Hub::install(store, backend, events, root.clone(), args.demo, cx);
         if !scripted {
             notify::install(cx);
@@ -136,8 +137,7 @@ fn run() -> anyhow::Result<()> {
                 std::thread::sleep(std::time::Duration::from_secs(4));
                 std::process::exit(0);
             });
-            let wait = cx.background_executor().timer(std::time::Duration::from_millis(600));
-            async move { wait.await }
+            async {}
         })
         .detach();
 
@@ -177,12 +177,16 @@ fn run() -> anyhow::Result<()> {
                     });
                     tray::install(window, instance, cx);
                     ui::dialogs::install_reminders(window, cx);
-                    ui::dialogs::install_reminders(window, cx);
                 })
                 .ok();
         })
         .detach();
     });
+    // The windows are gone; the backend still stores what arrived last and closes the connection. Its
+    // end of the channel goes away with it.
+    while !matches!(ended.try_recv(), Err(async_channel::TryRecvError::Closed)) {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     Ok(())
 }
 
@@ -296,10 +300,11 @@ mod tray {
             })
             .detach();
         window
-            .subscribe(&hub, cx, |_, event, window, _| {
-                if let crate::hub::HubEvent::Arrived { .. } = event
+            .subscribe(&hub, cx, |_, event, window, cx| {
+                if let crate::hub::HubEvent::Arrived { chat, id, mentions_me } = event
                     && !window.is_window_active()
                     && platform::is_visible(window)
+                    && notify::worth(chat, id, *mentions_me, cx).is_some()
                 {
                     platform::ask_attention(window);
                 }
