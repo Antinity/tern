@@ -33,6 +33,8 @@ use crate::wa::Command;
 enum Filter {
     All,
     Unread,
+    /// Read, and the last word is not mine.
+    Waiting,
     Favourites,
     Groups,
     Folder(i64),
@@ -47,8 +49,8 @@ enum Place {
 }
 
 /// Whether a chat is listed. `kept` is the chat being read: it stays under "Unread" until it is left,
-/// so the list does not jump at the moment it is opened.
-fn listed(c: &Chat, place: Place, filter: Filter, kept: Option<&str>) -> bool {
+/// so the list does not jump at the moment it is opened. `waiting` are the chats where somebody waits for me.
+fn listed(c: &Chat, place: Place, filter: Filter, kept: Option<&str>, waiting: &HashSet<String>) -> bool {
     match place {
         Place::Locked => return c.locked,
         Place::Archived => return c.archived && !c.locked,
@@ -61,6 +63,8 @@ fn listed(c: &Chat, place: Place, filter: Filter, kept: Option<&str>) -> bool {
         _ if c.archived => false,
         Filter::All => true,
         Filter::Unread => c.unread > 0 || c.marked_unread || kept == Some(c.jid.as_str()),
+        // This one goes with the answer, which is what the list is for.
+        Filter::Waiting => waiting.contains(&c.jid),
         Filter::Favourites => c.favorite,
         Filter::Groups => c.is_group(),
     }
@@ -188,7 +192,7 @@ impl Sidebar {
             self.place = Place::Main;
         }
         let kept = self.current.as_deref();
-        self.rows = hub.chats.iter().filter(|c| listed(c, self.place, self.filter, kept)).cloned().collect();
+        self.rows = hub.chats.iter().filter(|c| listed(c, self.place, self.filter, kept, &hub.waiting)).cloned().collect();
         self.at = self.at.filter(|i| *i < self.rows.len());
 
         let new: Vec<String> = hub.chats.iter().filter(|c| !self.known.contains(&c.jid)).map(|c| c.jid.clone()).collect();
@@ -543,26 +547,31 @@ impl Sidebar {
 
     fn chips(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let hub = cx.hub();
-        let (folders, unread) = {
+        let (folders, unread, waiting) = {
             let h = hub.read(cx);
             let n = h.chats.iter().filter(|c| !c.archived && !c.locked && (c.unread > 0 || c.marked_unread)).count();
-            (h.folders.clone(), n)
+            (h.folders.clone(), n, h.waiting.len())
         };
-        self.follow(4 + folders.len(), &self.chips.clone(), window, cx);
+        self.follow(5 + folders.len(), &self.chips.clone(), window, cx);
         let t = cx.look().t.clone();
         let over = t.accent;
         let mut chips: Vec<AnyElement> = vec![];
-        for (label, filter) in
-            [("All", Filter::All), ("Unread", Filter::Unread), ("Favourites", Filter::Favourites), ("Groups", Filter::Groups)]
-        {
+        for (label, filter, n) in [
+            ("All", Filter::All, 0),
+            ("Unread", Filter::Unread, unread),
+            ("To answer", Filter::Waiting, waiting),
+            ("Favourites", Filter::Favourites, 0),
+            ("Groups", Filter::Groups, 0),
+        ] {
             let on = self.filter == filter;
             let el = chip(label, label, on, cx)
                 .track_focus(&self.stops[chips.len()])
-                .when(filter == Filter::Unread && unread > 0, |el| {
+                .when(n > 0, |el| {
                     el.child(
-                        div().relative().top(drop(12.5, 11.)).text_size(px(11.)).text_color(if on { t.accent_ink } else { t.text3 }).child(unread.to_string()),
+                        div().relative().top(drop(12.5, 11.)).text_size(px(11.)).text_color(if on { t.accent_ink } else { t.text3 }).child(n.to_string()),
                     )
                 })
+                .when(filter == Filter::Waiting, |el| el.tooltip(tip("Read, but not answered yet", None)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     // A second click on the chosen filter goes back to everything.
                     let to = if this.filter == filter { Filter::All } else { filter };
@@ -694,6 +703,7 @@ impl Sidebar {
             (Place::Archived, _) => ("archive", "Nothing archived", "Archive a chat from its menu to keep it out of the way."),
             (Place::Locked, _) => ("lock", "No locked chats", "Lock a chat from its menu to hide it here."),
             (_, Filter::Unread) => ("check-circle", "All caught up", "Chats with new messages show up here."),
+            (_, Filter::Waiting) => ("check-circle", "Nobody is waiting for you", "Chats you have read but not answered show up here for two weeks."),
             (_, Filter::Favourites) => ("heart", "No favourites yet", "Add a chat from its menu, or drag it onto Favourites."),
             (_, Filter::Groups) if group.is_empty() => ("users-three", "No groups yet", "Start one from the menu above."),
             (_, Filter::Groups) => return empty("users-three", "No groups yet", format!("Start one with {group}."), cx),
@@ -852,19 +862,22 @@ mod tests {
     #[test]
     fn a_locked_chat_shows_nowhere_else() {
         let c = Chat { locked: true, archived: true, favorite: true, unread: 3, folders: vec![1], ..chat("a@s.whatsapp.net") };
-        for f in [Filter::All, Filter::Unread, Filter::Favourites, Filter::Folder(1)] {
-            assert!(!listed(&c, Place::Main, f, Some("a@s.whatsapp.net")));
+        let waiting = HashSet::from([c.jid.clone()]);
+        for f in [Filter::All, Filter::Unread, Filter::Waiting, Filter::Favourites, Filter::Folder(1)] {
+            assert!(!listed(&c, Place::Main, f, Some("a@s.whatsapp.net"), &waiting));
         }
-        assert!(!listed(&c, Place::Archived, Filter::All, None));
-        assert!(listed(&c, Place::Locked, Filter::All, None));
+        assert!(!listed(&c, Place::Archived, Filter::All, None, &waiting));
+        assert!(listed(&c, Place::Locked, Filter::All, None, &waiting));
     }
 
     #[test]
     fn filters() {
         let g = chat("1@g.us");
+        let listed = |c: &Chat, place, filter, kept| super::listed(c, place, filter, kept, &HashSet::from(["1@g.us".to_owned()]));
         assert!(listed(&g, Place::Main, Filter::Groups, None));
         assert!(!listed(&g, Place::Main, Filter::Unread, None));
         assert!(listed(&g, Place::Main, Filter::Unread, Some("1@g.us")));
+        assert!(listed(&g, Place::Main, Filter::Waiting, None) && !listed(&chat("2@g.us"), Place::Main, Filter::Waiting, Some("2@g.us")));
         let archived = Chat { archived: true, folders: vec![4], ..chat("b@s.whatsapp.net") };
         assert!(!listed(&archived, Place::Main, Filter::All, None));
         assert!(listed(&archived, Place::Main, Filter::Folder(4), None));
