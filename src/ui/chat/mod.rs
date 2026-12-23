@@ -1093,7 +1093,11 @@ impl Conversation {
                 .text_size(px(12.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(t.accent_text)
-                .role(Role::Status)
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.92))
+                .role(Role::Button)
+                .aria_label(format!("{line}. Show the call"))
+                .on_click(|_, _, cx| crate::ui::call::raise(cx))
                 .child(icon("phone-fill", 14., t.accent_text))
                 .child(line)
                 .into_any_element(),

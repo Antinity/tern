@@ -1,10 +1,11 @@
 //! The call log, by day.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use gpui::{
     AnyElement, App, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ListAlignment, ListState,
-    MouseButton, MouseDownEvent, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, list,
+    MouseButton, MouseDownEvent, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, list,
     prelude::FluentBuilder, px,
 };
 
@@ -15,11 +16,8 @@ use crate::settings::ActiveSettings;
 use crate::theme::ActiveLook;
 use crate::ui::kit::*;
 use crate::ui::sidebar::row::{chat_menu, frame, line};
-use crate::ui::{dialogs, fmt, nav};
+use crate::ui::{call, dialogs, fmt, nav};
 use crate::wa::Command;
-
-/// Between the filters and the list, which starts on the line of the next row of the grid.
-const GAP: f32 = BEAT - (STRIP + BEAT) / 2.;
 
 enum Row {
     Day(String),
@@ -39,6 +37,8 @@ pub struct CallsPane {
     at: Option<usize>,
     /// The row under the pointer, which offers to call back.
     over: Option<usize>,
+    /// Counts the seconds of the call that is going on.
+    second: Option<Task<()>>,
 }
 
 /// Puts a heading over every day and folds repeated calls into one row.
@@ -79,6 +79,7 @@ impl CallsPane {
             focus: cx.focus_handle().tab_stop(true).tab_index(0),
             at: None,
             over: None,
+            second: None,
         };
         this.read(cx);
         this
@@ -117,6 +118,46 @@ impl CallsPane {
             (self.at, self.over) = (None, None);
         }
         cx.notify();
+    }
+
+    /// The call that is going on, one step of the grid high; a click brings its window to the front.
+    fn current(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Some(status) = call::status(cx) else {
+            self.second = None;
+            return None;
+        };
+        self.second = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(500)).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        }));
+        let t = cx.look().t.clone();
+        let ring = t.text;
+        Some(
+            row()
+                .id("current-call")
+                .flex_none()
+                .h(px(STRIP))
+                .mx(px(GUTTER))
+                .my(px(GAP))
+                .px(px(9.))
+                .gap(px(8.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .bg(t.accent)
+                .text_color(t.accent_text)
+                .font_weight(FontWeight::MEDIUM)
+                .cursor_pointer()
+                .tab_index(0)
+                .focus_visible(move |s| s.border_color(ring))
+                .hover(|s| s.opacity(0.92))
+                .role(Role::Button)
+                .aria_label(format!("{status}. Show the call"))
+                .on_click(|_, _, cx| call::raise(cx))
+                .child(icon("phone-fill", 16., t.accent_text))
+                .child(line(words(status)))
+                .into_any_element(),
+        )
     }
 
     fn call_at(&self, i: Option<usize>) -> Option<&CallEntry> {
@@ -315,6 +356,7 @@ impl Render for CallsPane {
                     .child(chip("all", "All", !missed, cx).on_click(all))
                     .child(chip("missed", "Missed", missed, cx).on_click(only)),
             )
+            .children(self.current(cx))
             .child(body)
     }
 }

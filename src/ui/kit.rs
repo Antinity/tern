@@ -404,6 +404,9 @@ impl RenderOnce for IconButton {
         let t = &cx.look().t;
         let color = self.color.unwrap_or(if self.active { t.accent_ink } else { t.text2 });
         let (hover, press, ring) = (t.hover, t.press, t.accent);
+        // On a coloured disc a line of the accent may not be seen: the ring goes around it, with a gap.
+        let halo = |color, spread| gpui::BoxShadow { color, offset: Default::default(), blur_radius: px(0.), spread_radius: px(spread), inset: false };
+        let around = vec![halo(ring, 3.), halo(t.popover, 1.5)];
         let fill = self.fill;
         let (at, track) = anchor();
         let (click, open, live) = (self.click, self.open, !self.disabled);
@@ -429,7 +432,7 @@ impl RenderOnce for IconButton {
             .when(live, |el| {
                 el.tab_index(0)
                     .cursor_pointer()
-                    .focus_visible(move |s| s.border_color(ring))
+                    .focus_visible(move |s| if fill.is_some() { s.shadow(around) } else { s.border_color(ring) })
                     .hover(move |s| if let Some(f) = fill { s.bg(f.opacity(0.88)) } else { s.bg(hover) })
                     .active(move |s| if let Some(f) = fill { s.bg(f.opacity(0.75)) } else { s.bg(press) })
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
