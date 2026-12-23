@@ -1132,8 +1132,9 @@ impl Conversation {
         let quick: Vec<SharedString> = s.quick_reactions.iter().cloned().map(Into::into).collect();
         let mine = m.reactions.iter().find(|r| r.from_me).map(|r| SharedString::from(r.emoji.clone()));
         let live = !m.deleted;
+        let stays = live && m.kind.can_be_kept();
         let (chat, id) = (m.chat.clone(), m.id.clone());
-        let file = m.detail.media.as_ref().and_then(|x| x.path.clone());
+        let file = m.detail.media.as_ref().and_then(|x| x.path.clone()).filter(|_| m.kind.can_be_kept());
         let send = |c: Command| move |_: &mut Window, cx: &mut App| cx.hub().read(cx).send(c.clone());
         let link = text::parse(&m.text, &[]).into_iter().flat_map(|b| b.spans).find_map(|s| match s.link {
             Some(text::Target::Url(u)) => Some(u),
@@ -1175,13 +1176,15 @@ impl Conversation {
                     })
                 }))
             })
-            .when(live, |menu| {
+            .when(stays, |menu| {
                 menu.item("share-fat", "Forward", {
                     let (c, i) = (chat.clone(), id.clone());
                     move |window, cx| dialogs::forward(c.clone(), vec![i.clone()], window, cx)
                 })
                 .item("star", if m.starred { "Remove star" } else { "Star" }, send(Command::Star { chat: chat.clone(), id: id.clone(), on: !m.starred }))
-                .item("push-pin", if m.pinned { "Unpin" } else { "Pin" }, send(Command::PinMessage { chat: chat.clone(), id: id.clone(), on: !m.pinned }))
+            })
+            .when(live, |menu| {
+                menu.item("push-pin", if m.pinned { "Unpin" } else { "Pin" }, send(Command::PinMessage { chat: chat.clone(), id: id.clone(), on: !m.pinned }))
             })
             .item("check-square", "Select", on_view(|v, m, window, cx| v.choose_from(&m.id, window, cx)))
             .when(live, |menu| {

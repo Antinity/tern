@@ -10,6 +10,7 @@ use gpui_component::input::{Input, InputState};
 
 use super::studio::pick_picture;
 use super::{SettingsPane, entry, flush, policy_toggle, room, slider_with_value, steady, stepper, tell_backend, toggle};
+use crate::gifs;
 use crate::hub::ActiveHub;
 use crate::model::*;
 use crate::settings::{ActiveSettings, DoubleClick, change};
@@ -266,6 +267,14 @@ impl SettingsPane {
                 s.link_previews,
                 |s, on| s.link_previews = on,
                 cx,
+            ))
+            .row(toggle(
+                "hd",
+                "Photos in HD",
+                "Large photos keep up to 4096 pixels instead of 1600, and take longer to send. You can also choose when you attach one.",
+                s.hd_photos,
+                |s, on| s.hd_photos = on,
+                cx,
             ));
 
         // All six in one row, beside the button that brings the usual ones back.
@@ -365,7 +374,38 @@ impl SettingsPane {
                 .child(div().flex_1().min_w(px(180.)).child(entry(&self.fields.snippet, None, cx)))
                 .child(button("add-snippet", if replaces { "Replace" } else { "Add" }).disabled(!ready).on_click(cx.listener(|this, _, window, cx| this.add_snippet(window, cx)))),
         );
-        vec![writing.into_any_element(), quick.into_any_element(), download.into_any_element(), snippets.into_any_element()]
+        let gifs = section("GIFs", cx)
+            .note("What you search for in the GIFs tab goes to GIPHY, which also sees this computer's address. Without a key nothing does.")
+            .row(setting("GIPHY key", "Free for everybody at developers.giphy.com", self.giphy_key(cx), cx));
+        vec![writing.into_any_element(), quick.into_any_element(), download.into_any_element(), snippets.into_any_element(), gifs.into_any_element()]
+    }
+
+    /// The field for the key, and the one thing to do with what is in it.
+    fn giphy_key(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let typed = Self::text(&self.fields.giphy, cx);
+        let kept = cx.settings().giphy_key.clone().unwrap_or_default();
+        let act = match () {
+            _ if typed.is_empty() && kept.is_empty() => button("get-giphy", "Get a key").on_click(|_, _, _| open_url(gifs::KEYS)),
+            _ if typed == kept => button("drop-giphy", "Remove").on_click(cx.listener(|this, _, window, cx| {
+                this.fields.giphy.update(cx, |s, cx| s.set_value("", window, cx));
+                this.save_giphy(window, cx)
+            })),
+            _ => {
+                let ready = typed.is_empty() || gifs::key(&typed).is_some();
+                button("save-giphy", "Save").primary().disabled(!ready).on_click(cx.listener(|this, _, window, cx| this.save_giphy(window, cx)))
+            }
+        };
+        row().flex_wrap().gap(px(8.)).child(div().w(px(220.)).child(entry(&self.fields.giphy, None, cx))).child(act)
+    }
+    pub(super) fn save_giphy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = Self::text(&self.fields.giphy, cx);
+        let key = gifs::key(&typed);
+        if key.is_none() && !typed.is_empty() {
+            return nav::toast(Toast::error("That is no key. GIPHY makes them of 32 letters and digits."), window, cx);
+        }
+        let said = if key.is_some() { "Saved. The GIFs tab is beside the stickers." } else { "The key is gone. Nothing is sent to GIPHY any more." };
+        crate::ui::picker::set_key(key, cx);
+        nav::toast(Toast::new(said).icon("gif").slot("giphy"), window, cx);
     }
 
     pub(super) fn load_snippets(&mut self, cx: &mut Context<Self>) {

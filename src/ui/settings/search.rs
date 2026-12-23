@@ -81,6 +81,7 @@ pub const INDEX: &[Entry] = &[
     e(Chats, 0, "Undo send", "take back delay seconds"),
     e(Chats, 0, "24-hour clock", "time am pm"),
     e(Chats, 0, "Link previews", "url website card"),
+    e(Chats, 0, "Photos in HD", "quality size large pixels pictures send usual"),
     e(Chats, 1, "Quick reactions", "emoji heart thumbs"),
     e(Chats, 2, "Automatic download", "media save"),
     e(Chats, 2, "Photos and stickers", "automatic download pictures"),
@@ -89,6 +90,7 @@ pub const INDEX: &[Entry] = &[
     e(Chats, 2, "Documents", "automatic download files pdf"),
     e(Chats, 2, "Size limit", "automatic download large files megabytes"),
     e(Chats, 3, "Snippets", "shortcut text template quick reply"),
+    e(Chats, 4, "GIPHY key", "gif gifs api search privacy"),
     e(Notifications, 0, "Notifications", "alerts banner sound"),
     e(Notifications, 0, "Groups", "alerts"),
     e(Notifications, 0, "Reactions", "alerts emoji"),
@@ -240,7 +242,7 @@ mod tests {
         for (typed, wanted) in [
             ("ghost", "Ghost mode"), ("quiet", "Focus hours"), ("ringtone", "Ringtone"), ("webcam", "Camera"), ("twemoji", "Emoji"),
             ("bezier", "Your curve"), ("mp3", "Your own ringtone"), ("zoom", "Interface size"), ("dark", "Light or dark"), ("logo", "App icon"),
-            ("colours", "Palette"), ("licence", "Open source"),
+            ("colours", "Palette"), ("licence", "Open source"), ("gifs", "GIPHY key"), ("photo quality", "Photos in HD"),
         ] {
             assert!(find(typed).iter().any(|e| e.label == wanted), "{typed} does not find {wanted}");
         }

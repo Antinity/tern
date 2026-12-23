@@ -15,6 +15,7 @@ pub mod lock;
 pub mod nav;
 pub mod onboarding;
 pub mod palette;
+pub mod paste;
 pub mod picker;
 pub mod profile;
 pub mod settings;

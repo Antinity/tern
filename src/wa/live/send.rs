@@ -158,6 +158,7 @@ impl Live {
     pub async fn send_media(self: &Arc<Self>, chat: String, upload: Upload, quote: Option<String>) -> Result<()> {
         let chat = self.store.canonical(&chat);
         let id = self.new_id();
+        let source = upload.source().map(|p| p.to_string_lossy().into_owned());
         let prepared = {
             let _turn = self.prepare.lock().await;
             let (dir, name) = (self.paths.media(), id.clone());
@@ -165,14 +166,22 @@ impl Live {
                 .await
                 .say("The file could not be read.")??
         };
+        if chat == STATUS_CHAT && !matches!(prepared.kind, Kind::Image | Kind::Video) {
+            self.discard(Ok(prepared.media.path.into_iter().collect()));
+            return Err(anyhow!("Only photos and MP4 videos can be a status."));
+        }
         let ephemeral = self.ephemeral(&chat);
         let (quote, context) = self.context(&chat, quote.as_deref(), &[], ephemeral);
         let message = file_message(&prepared, context);
         if prepared.kind == Kind::Sticker && let Some(path) = &prepared.media.path {
             self.keep(self.store.use_sticker(path));
         }
+        // What can be opened once is not told here either, only what kind of thing it was.
+        let (kind, text) = if prepared.once { (Kind::ViewOnce, String::new()) } else { (prepared.kind, prepared.caption) };
         let detail = Detail { media: Some(prepared.media), quote, ephemeral, ..Default::default() };
-        self.file(&chat, &id, prepared.kind, prepared.caption, detail, prepared.thumb, Some(&message));
+        self.file(&chat, &id, kind, text, detail, prepared.thumb, Some(&message));
+        // A picture from the clipboard or a GIF was written to a file to get here, and that one is done with.
+        self.discard(Ok(source.into_iter().collect()));
         self.deliver(chat, id, None).await;
         Ok(())
     }
@@ -252,14 +261,14 @@ impl Live {
 
     /// Takes one pending message to the server. Does nothing while offline: the row stays
     /// pending and [`Self::deliver_waiting`] picks it up.
-    pub async fn deliver(&self, chat: String, id: String, link: Option<String>) {
+    pub async fn deliver(self: &Arc<Self>, chat: String, id: String, link: Option<String>) {
         let turn = self.turn(&chat);
         let _turn = turn.lock().await;
         self.deliver_next(&chat, &id, link).await;
     }
 
     /// The same for who has the turn of this chat.
-    async fn deliver_next(&self, chat: &str, id: &str, link: Option<String>) {
+    async fn deliver_next(self: &Arc<Self>, chat: &str, id: &str, link: Option<String>) {
         let Ok(client) = self.client() else { return };
         // It may have been sent, or deleted, while this waited for its turn.
         let Some(row) = self.keep(self.store.message(chat, id)).flatten().filter(|m| m.from_me && m.status == Delivery::Pending) else {
@@ -271,6 +280,9 @@ impl Live {
         let failure = match self.transmit(&client, &row).await {
             Ok(()) => {
                 self.keep(self.store.mark_sent(chat, id));
+                if row.kind == Kind::ViewOnce {
+                    self.let_go(&row);
+                }
                 None
             }
             // A dropped connection is not the message's fault; it goes out after reconnecting.
@@ -278,10 +290,28 @@ impl Live {
             Err(error) => Some(error.to_string()),
         };
         if let Some(error) = failure {
+            // A status has no place on the screen where this could be read later.
+            if chat == STATUS_CHAT {
+                self.emit(Out::Error(format!("Your status was not posted. {error}")));
+            }
             self.keep(self.store.set_status(chat, id, Delivery::Failed));
             self.keep(self.store.update_detail(chat, id, |d| d.error = Some(error)));
         }
         self.changed(chat);
+    }
+
+    /// What can be opened once is not kept by the one who sent it: neither the file, nor its caption, nor the
+    /// key it could be fetched with again.
+    pub(super) fn let_go(self: &Arc<Self>, row: &Message) {
+        if let Some(raw) = self.keep(self.store.raw(&row.chat, &row.id)).flatten().and_then(|r| convert::decode(&r)) {
+            self.keep(self.store.set_raw(&row.chat, &row.id, &convert::encode(&hollow(&raw))));
+        }
+        self.keep(self.store.update_detail(&row.chat, &row.id, |d| {
+            if let Some(media) = &mut d.media {
+                media.path = None;
+            }
+        }));
+        self.discard(Ok(row.detail.media.as_ref().and_then(|m| m.path.clone()).into_iter().collect()));
     }
 
     async fn transmit(&self, client: &Client, row: &Message) -> Result<()> {
@@ -348,17 +378,7 @@ impl Live {
 
     /// Uploads the row's file unless the message already points at one. True when it did.
     async fn upload(&self, client: &Client, row: &Message, message: &mut wa::Message) -> Result<bool> {
-        let kind = match row.kind {
-            Kind::Image => MediaType::Image,
-            Kind::Video | Kind::Gif => MediaType::Video,
-            Kind::Audio | Kind::Voice => MediaType::Audio,
-            Kind::Document => MediaType::Document,
-            Kind::Sticker => MediaType::Sticker,
-            _ => return Ok(false),
-        };
-        if !needs_upload(message) {
-            return Ok(false);
-        }
+        let Some(kind) = media_type(message).filter(|_| needs_upload(message)) else { return Ok(false) };
         const MISSING: &str = "The file is no longer on this computer. Attach it again.";
         let path = row.detail.media.as_ref().and_then(|m| m.path.clone()).ok_or_else(|| anyhow!("{MISSING}"))?;
         let bytes = tokio::fs::read(path).await.say(MISSING)?;
@@ -445,6 +465,37 @@ fn needs_upload(message: &mut wa::Message) -> bool {
     missing
 }
 
+/// How the file of a message is locked and where it goes.
+fn media_type(m: &wa::Message) -> Option<MediaType> {
+    let kinds = [
+        (m.image_message.is_set(), MediaType::Image),
+        (m.video_message.is_set(), MediaType::Video),
+        (m.audio_message.is_set(), MediaType::Audio),
+        (m.document_message.is_set(), MediaType::Document),
+        (m.sticker_message.is_set(), MediaType::Sticker),
+    ];
+    kinds.into_iter().find(|(is, _)| *is).map(|(_, kind)| kind)
+}
+
+/// A message that can be opened once with nothing left in it but that. A reply still quotes it so.
+fn hollow(m: &wa::Message) -> wa::Message {
+    let mut out = wa::Message::default();
+    if m.video_message.is_set() {
+        let mut video = wa::message::VideoMessage::default();
+        video.view_once = Some(true);
+        out.video_message = MessageField::some(video);
+    } else if let Some(sound) = m.audio_message.as_option() {
+        let mut audio = wa::message::AudioMessage::default();
+        (audio.view_once, audio.ptt) = (Some(true), sound.ptt);
+        out.audio_message = MessageField::some(audio);
+    } else {
+        let mut image = wa::message::ImageMessage::default();
+        image.view_once = Some(true);
+        out.image_message = MessageField::some(image);
+    }
+    out
+}
+
 fn fill_upload(message: &mut wa::Message, up: &whatsapp_rust::upload::UploadResponse) {
     each_file!(message, m => {
         m.url = Some(up.url.clone());
@@ -455,6 +506,10 @@ fn fill_upload(message: &mut wa::Message, up: &whatsapp_rust::upload::UploadResp
         m.file_length = Some(up.file_length);
         m.media_key_timestamp = Some(up.media_key_timestamp);
     });
+    // With this a phone can begin a video before all of it is there.
+    if let Some(video) = message.video_message.as_option_mut() {
+        video.streaming_sidecar = up.streaming_sidecar.clone();
+    }
 }
 
 /// The message for a prepared file, still without the place it will be uploaded to.
@@ -463,6 +518,7 @@ fn file_message(p: &media::Prepared, context: Option<wa::ContextInfo>) -> wa::Me
     let caption = (!p.caption.is_empty()).then(|| p.caption.clone());
     let context = context.map(MessageField::some).unwrap_or_default();
     let known = |v: u32| (v > 0).then_some(v);
+    let once = p.once.then_some(true);
     let mut out = wa::Message::default();
     match p.kind {
         Kind::Image => {
@@ -471,6 +527,7 @@ fn file_message(p: &media::Prepared, context: Option<wa::ContextInfo>) -> wa::Me
             (m.width, m.height) = (known(media.width), known(media.height));
             m.caption = caption;
             m.jpeg_thumbnail = p.wire_thumb.clone();
+            m.view_once = once;
             m.context_info = context;
             out.image_message = MessageField::some(m);
         }
@@ -478,9 +535,13 @@ fn file_message(p: &media::Prepared, context: Option<wa::ContextInfo>) -> wa::Me
             let mut m = wa::message::VideoMessage::default();
             m.mimetype = Some(media.mime.clone());
             (m.width, m.height, m.seconds) = (known(media.width), known(media.height), known(media.seconds));
-            m.gif_playback = (p.kind == Kind::Gif).then_some(true);
+            if p.kind == Kind::Gif {
+                m.gif_playback = Some(true);
+                m.gif_attribution = Some(wa::message::video_message::Attribution::GIPHY);
+            }
             m.caption = caption;
             m.jpeg_thumbnail = p.wire_thumb.clone();
+            m.view_once = once;
             m.context_info = context;
             out.video_message = MessageField::some(m);
         }
@@ -490,6 +551,7 @@ fn file_message(p: &media::Prepared, context: Option<wa::ContextInfo>) -> wa::Me
             m.seconds = Some(media.seconds);
             m.ptt = Some(p.kind == Kind::Voice);
             m.waveform = (!media.waveform.is_empty()).then(|| media.waveform.clone());
+            m.view_once = once;
             m.context_info = context;
             out.audio_message = MessageField::some(m);
         }
@@ -519,21 +581,45 @@ fn file_message(p: &media::Prepared, context: Option<wa::ContextInfo>) -> wa::Me
 mod tests {
     use super::*;
 
+    fn prepared(kind: Kind, once: bool) -> media::Prepared {
+        let media = Media { mime: "x/y".into(), size: 3, file_name: "a.pdf".into(), ..Default::default() };
+        media::Prepared { kind, media, caption: "c".into(), thumb: None, wire_thumb: None, once }
+    }
+
     #[test]
     fn file_messages_wait_for_their_upload() {
-        for kind in [Kind::Image, Kind::Video, Kind::Audio, Kind::Voice, Kind::Document, Kind::Sticker] {
-            let p = media::Prepared {
-                kind,
-                media: Media { mime: "x/y".into(), size: 3, file_name: "a.pdf".into(), ..Default::default() },
-                caption: "c".into(),
-                thumb: None,
-                wire_thumb: None,
-            };
-            let mut m = file_message(&p, None);
-            assert!(needs_upload(&mut m), "{kind:?}");
+        for kind in [Kind::Image, Kind::Video, Kind::Gif, Kind::Audio, Kind::Voice, Kind::Document, Kind::Sticker] {
+            let mut m = file_message(&prepared(kind, false), None);
+            assert!(needs_upload(&mut m) && media_type(&m).is_some() && !m.is_view_once(), "{kind:?}");
             let convert::Parsed::Message(body) = convert::parse(&m) else { panic!("{kind:?}") };
             assert_eq!(body.kind, kind);
         }
-        assert!(!needs_upload(&mut wa::Message::text("hi")));
+        let mut text = wa::Message::text("hi");
+        assert!(!needs_upload(&mut text) && media_type(&text).is_none());
+    }
+
+    #[test]
+    fn view_once_is_a_mark_on_the_file_and_is_all_that_stays() {
+        for kind in [Kind::Image, Kind::Video, Kind::Voice] {
+            let mut m = file_message(&prepared(kind, true), None);
+            assert!(m.is_view_once() && needs_upload(&mut m), "{kind:?}");
+            // This is what makes the library say so on the outside of the message, where the server looks.
+            let mark = whatsapp_rust::wacore::send::message_meta_from_message(&m).expect("a mark");
+            assert_eq!(mark.attrs().optional_string("view_once").as_deref(), Some("true"));
+            each_file!(m, f => (f.media_key, f.direct_path, f.url) = (Some(vec![1; 32]), Some("/v/t1".into()), Some("https://x/y".into())));
+            let left = hollow(&m);
+            assert!(left.is_view_once() && media_type(&left) == media_type(&m), "{kind:?}");
+            assert!(convert::encode(&left).len() < 12, "{kind:?} keeps more than its mark");
+        }
+    }
+
+    #[test]
+    fn gifs_are_videos_that_play_over_and_over() {
+        let m = file_message(&prepared(Kind::Gif, false), None);
+        let video = m.video_message.as_option().unwrap();
+        assert_eq!((video.gif_playback, video.view_once), (Some(true), None));
+        assert_eq!(video.gif_attribution, Some(wa::message::video_message::Attribution::GIPHY));
+        let film = file_message(&prepared(Kind::Video, false), None);
+        assert_eq!(film.video_message.as_option().unwrap().gif_playback, None);
     }
 }

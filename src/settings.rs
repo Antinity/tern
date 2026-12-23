@@ -40,6 +40,11 @@ pub struct Settings {
     pub skin_tone: u8,
     pub link_previews: bool,
     pub clock_24h: bool,
+    /// Large photos keep up to 4096 pixels instead of the 1600 that are usual: the last choice made in a tray.
+    pub hd_photos: bool,
+    /// The key a person made for themselves at GIPHY. Without one nothing is asked there.
+    #[serde(deserialize_with = "known")]
+    pub giphy_key: Option<String>,
 
     pub send_read: bool,
     pub send_typing: bool,
@@ -107,6 +112,8 @@ impl Default for Settings {
             skin_tone: 0,
             link_previews: true,
             clock_24h: true,
+            hd_photos: true,
+            giphy_key: None,
             send_read: true,
             send_typing: true,
             appear_online: true,
@@ -343,6 +350,18 @@ mod tests {
             let s = Settings { ringtone_sound: *sound, ringtone_file: Some("Morning.mp3".into()), ringtone_volume: 0.35, ..Default::default() };
             assert_eq!(parse(&serde_json::to_vec(&s).unwrap()).unwrap(), s);
         }
+    }
+
+    #[test]
+    fn an_odd_key_costs_no_other_setting() {
+        let read = |json: &str| parse(json.as_bytes()).unwrap();
+        assert_eq!((read("{}").giphy_key, read("{}").hd_photos), (None, true));
+        for odd in ["7", "null", "[1]"] {
+            let s = read(&format!(r#"{{"giphy_key":{odd},"undo_send":5}}"#));
+            assert_eq!((s.giphy_key, s.undo_send), (None, 5), "{odd}");
+        }
+        let s = Settings { giphy_key: Some("abc".into()), hd_photos: false, ..Default::default() };
+        assert_eq!(parse(&serde_json::to_vec(&s).unwrap()).unwrap(), s);
     }
 
     #[test]

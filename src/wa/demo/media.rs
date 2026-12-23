@@ -7,8 +7,6 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use crate::model::{Kind, Media};
-
 #[derive(rust_embed::RustEmbed)]
 #[folder = "assets/demo"]
 struct Files;
@@ -18,6 +16,18 @@ pub const MISSING: &str = "missing";
 
 pub fn bytes(name: &str) -> Option<Vec<u8>> {
     Files::get(name).map(|f| f.data.into_owned())
+}
+
+/// What is found when somebody looks for GIFs: the name of the film, what is to be seen in it, and its size.
+pub const CLIPS: [(&str, &str, (u32, u32)); 5] = [
+    ("goat", "Mountain goat looks up", (480, 360)),
+    ("note", "Rocket climbs into the sky", (360, 360)),
+    ("launch", "Rocket leaves the ground", (640, 360)),
+    ("raccoon", "Raccoon thinks about it", (480, 360)),
+    ("fireworks", "Fireworks over the sea", (480, 360)),
+];
+pub fn clip(name: &str) -> Option<Vec<u8>> {
+    bytes(&format!("clip/{name}.mp4"))
 }
 
 /// Writes an embedded file to `dir/folder/as_name` unless it is already there.
@@ -53,37 +63,6 @@ pub fn thumb(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let mut out = std::io::Cursor::new(Vec::new());
     picture.thumbnail(320, 320).to_rgb8().write_to(&mut out, image::ImageFormat::Jpeg).ok()?;
     Some((picture.width(), picture.height(), out.into_inner()))
-}
-
-/// What the store should know about a file that is about to be sent.
-pub fn describe(path: &Path, as_document: bool) -> Result<(Kind, Media, Option<Vec<u8>>)> {
-    let data = std::fs::read(path)?;
-    let mime = mime(&path.to_string_lossy());
-    let mut media = Media {
-        size: data.len() as u64,
-        file_name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-        ..Default::default()
-    };
-    let mut preview = None;
-    let kind = match mime.split('/').next() {
-        _ if as_document => Kind::Document,
-        Some("image") => match thumb(&data) {
-            Some((w, h, small)) => {
-                (media.width, media.height, preview) = (w, h, Some(small));
-                Kind::Image
-            }
-            // Formats we cannot decode still arrive, as a file.
-            None => Kind::Document,
-        },
-        Some("video") => Kind::Video,
-        Some("audio") => Kind::Audio,
-        _ => Kind::Document,
-    };
-    if kind == Kind::Audio {
-        media.seconds = crate::audio::decode(path).map_or(0, |s| (s.len() / 48_000) as u32);
-    }
-    media.mime = mime;
-    Ok((kind, media, preview))
 }
 
 #[cfg(test)]

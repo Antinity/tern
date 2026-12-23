@@ -4,6 +4,7 @@ mod choose;
 mod compose;
 mod later;
 mod manage;
+mod status;
 
 use gpui::{
     AnyElement, App, Context, DismissEvent, Entity, EventEmitter, IntoElement, ParentElement, Styled, Window, div, px,
@@ -66,7 +67,7 @@ pub fn location(chat: String, window: &mut Window, cx: &mut App) {
     nav::dialog(compose::location(chat, window, cx), window, cx)
 }
 pub fn new_status(window: &mut Window, cx: &mut App) {
-    nav::dialog(compose::status(window, cx), window, cx)
+    nav::dialog(status::status(window, cx), window, cx)
 }
 /// Sends what was written later; asks for the time. `then` runs once it has been scheduled.
 pub fn schedule(written: crate::model::Written, then: impl FnOnce(&mut Window, &mut App) + 'static, window: &mut Window, cx: &mut App) {
