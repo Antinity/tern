@@ -27,12 +27,13 @@ pub fn row(ts: i64, now: i64, h24: bool) -> String {
     }
 }
 
-/// The heading above a day's messages.
+/// The heading above a day's messages, and the day of something that is still to come.
 pub fn day(ts: i64, now: i64) -> String {
     match days_apart(ts, now) {
-        ..=0 => "Today".into(),
+        -1 => "Tomorrow".into(),
+        0 => "Today".into(),
         1 => "Yesterday".into(),
-        2..=6 => local(ts).format("%A").to_string(),
+        -6..=6 => local(ts).format("%A").to_string(),
         _ if local(ts).year() == local(now).year() => local(ts).format("%A, %-d %B").to_string(),
         _ => local(ts).format("%-d %B %Y").to_string(),
     }
@@ -53,9 +54,11 @@ pub fn last_seen(ts: i64, now: i64, h24: bool) -> String {
 
 /// "in 25 min", "tomorrow at 09:00": when something will happen.
 pub fn ahead(ts: i64, now: i64, h24: bool) -> String {
-    match ts - now {
-        ..60 => "in a moment".into(),
-        s @ 60..3600 => format!("in {} min", s / 60),
+    // To the nearest minute: an hour from now is still an hour when a few seconds of it are gone.
+    match (ts - now + 30).div_euclid(60) {
+        ..=0 => "in a moment".into(),
+        60 => "in 1 hour".into(),
+        minutes @ 1..60 => format!("in {minutes} min"),
         _ => match -days_apart(ts, now) {
             0 => format!("today at {}", time(ts, h24)),
             1 => format!("tomorrow at {}", time(ts, h24)),
@@ -129,9 +132,24 @@ mod tests {
     }
 
     #[test]
+    fn days_have_names_on_both_sides_of_today() {
+        let now = at(2026, 12, 23, 14, 0);
+        assert_eq!(day(at(2026, 12, 23, 23, 0), now), "Today");
+        assert_eq!(moment(at(2026, 12, 24, 0, 5), now, true), "Tomorrow at 00:05");
+        assert_eq!(moment(at(2026, 12, 26, 18, 30), now, true), "Saturday at 18:30");
+        assert_eq!(day(at(2026, 12, 30, 9, 0), now), "Wednesday, 30 December");
+        assert_eq!(day(at(2027, 1, 2, 9, 0), now), "2 January 2027");
+        assert_eq!(day(at(2026, 12, 17, 9, 0), now), "Thursday");
+    }
+
+    #[test]
     fn moments_ahead() {
         let now = at(2026, 12, 23, 14, 0);
         assert_eq!(ahead(now + 1500, now, true), "in 25 min");
+        assert_eq!(ahead(now + 3600 - 25, now, true), "in 1 hour");
+        assert_eq!(ahead(now + 3500, now, true), "in 58 min");
+        assert_eq!(ahead(now + 7200, now, true), "today at 16:00");
+        assert_eq!((ahead(now + 40, now, true), ahead(now - 90, now, true)), ("in 1 min".into(), "in a moment".into()));
         assert_eq!(ahead(at(2026, 12, 24, 9, 0), now, true), "tomorrow at 09:00");
         assert_eq!(next_at(9, 0, now), at(2026, 12, 24, 9, 0));
         assert_eq!(next_at(18, 0, now), at(2026, 12, 23, 18, 0));
