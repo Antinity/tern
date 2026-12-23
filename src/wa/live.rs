@@ -11,6 +11,8 @@ mod media;
 mod notice;
 mod preview;
 mod send;
+#[cfg(test)]
+mod tests;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -158,7 +160,8 @@ pub async fn run(
                     bot = app.start(generation, &lib_tx).await;
                 }
                 Some(Command::Logout) => {
-                    if let Some(client) = app.client.read().clone() {
+                    let client = app.client.read().clone();
+                    if let Some(client) = client {
                         let _ = tokio::time::timeout(Duration::from_secs(8), client.logout()).await;
                     }
                     app.stop(bot.take()).await;
@@ -216,7 +219,11 @@ impl Live {
         if self.store.get(DEAD_SESSION).is_some_and(|v| v == "1") {
             self.clear_session().await;
         }
-        *self.state.lock() = State { reads: std::mem::take(&mut self.state.lock().reads), ..Default::default() };
+        {
+            let mut state = self.state.lock();
+            let reads = std::mem::take(&mut state.reads);
+            *state = State { reads, ..Default::default() };
+        }
         self.emit(Out::Connection(if self.has_session() {
             Connection::Connecting
         } else {
@@ -490,17 +497,4 @@ impl Live {
 /// Reads a JID; the interface only hands back what the store gave it, so failure is unusual.
 fn parse_jid(jid: &str) -> Result<Jid> {
     jid.parse::<Jid>().ok().filter(|j| !j.user.is_empty()).ok_or_else(|| anyhow!("This chat has an address WhatsApp does not know."))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn jids_lose_devices_and_reject_nonsense() {
-        assert_eq!(bare(&parse_jid("123:4@s.whatsapp.net").unwrap().to_string()), "123@s.whatsapp.net");
-        assert!(parse_jid("12-34@g.us").unwrap().is_group());
-        assert!(parse_jid("").is_err());
-        assert!(parse_jid("@lid").is_err());
-    }
 }

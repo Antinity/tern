@@ -38,6 +38,8 @@ impl Live {
                 self.show_pairing(|s| s.code = None);
                 self.emit(Out::Error("The pairing code was not accepted. Ask for a new one, or scan the QR code.".into()));
             }
+            // The codes for a phone number live on when the QR codes run out.
+            Event::PairingQrCodesExhausted(spent) if !spent.disconnected => self.show_pairing(|s| s.qr = None),
             Event::PairingQrCodesExhausted(_) => {
                 self.show_pairing(|s| (s.qr, s.code) = (None, None));
                 return After::Stop;
@@ -56,8 +58,9 @@ impl Live {
                 tokio::spawn(self.clone().on_connected(client));
             }
             Event::Disconnected(_) => {
-                self.online.store(false, Ordering::Relaxed);
-                if self.has_session() && !self.state.lock().fatal {
+                // Linking and the first attempts also end in a disconnect; those say nothing new.
+                let was_online = self.online.swap(false, Ordering::Relaxed);
+                if was_online && !self.state.lock().fatal {
                     offline("Reconnecting…");
                 }
             }
@@ -325,6 +328,7 @@ impl Live {
             thumb: body.thumb,
             raw: Some(convert::encode(&inbound.message)),
         };
+        let new_chat = !status && self.keep(self.store.chat(&self.me(), &from.chat)).flatten().is_none();
         // A placeholder was already counted as unread when it came in.
         let placeholder = self.is_waiting(&from.chat, &id);
         if placeholder {
@@ -334,6 +338,10 @@ impl Live {
             return;
         }
         self.changed(&from.chat);
+        if new_chat {
+            let (app, chat) = (self.clone(), from.chat.clone());
+            tokio::spawn(async move { app.introduce(&chat).await });
+        }
         if from.live && !from.mine && !status {
             self.emit(Out::Arrived { chat: from.chat.clone(), id: id.clone(), mentions_me });
         }
@@ -342,6 +350,15 @@ impl Live {
             let app = self.clone();
             tokio::spawn(async move { app.download(from.chat, id, false).await });
         }
+    }
+
+    /// Finds the picture of a chat that just appeared, and a group's name.
+    async fn introduce(&self, chat: &str) {
+        let Ok(client) = self.client() else { return };
+        if ChatKind::of(chat) == ChatKind::Group && let Err(error) = self.group(chat).await {
+            log::debug!("{error}");
+        }
+        self.fetch_avatar(&client, chat, false).await;
     }
 
     fn is_waiting(&self, chat: &str, id: &str) -> bool {

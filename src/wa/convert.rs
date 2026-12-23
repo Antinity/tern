@@ -375,7 +375,10 @@ mod tests {
     fn key_traffic_is_silent_and_new_kinds_are_not() {
         assert_eq!(parse(&wa::Message::default()), Parsed::Ignore);
         let mut m = wa::Message::default();
-        m.order_message = MessageField::some(Default::default());
+        // An empty sub-message compares equal to a missing one, so it needs some content.
+        let mut order = wa::message::OrderMessage::default();
+        order.order_id = Some("1".into());
+        m.order_message = MessageField::some(order);
         assert_eq!(some(parse(&m)).kind, Kind::Unsupported);
     }
 

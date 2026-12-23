@@ -1,0 +1,253 @@
+//! Drives the worker without a connection: what it files, and what it tells the interface.
+
+use whatsapp_rust::types::message::MessageSource;
+
+use super::*;
+use crate::wa::{Upload, convert};
+
+const ME: &str = "15550000001@s.whatsapp.net";
+const MAYA: &str = "15550000002@s.whatsapp.net";
+const MAYA_LID: &str = "900000000002@lid";
+const GROUP: &str = "120363000000000001@g.us";
+
+struct Fixture {
+    app: Arc<Live>,
+    client: Arc<Client>,
+    events: async_channel::Receiver<Out>,
+    root: std::path::PathBuf,
+    _commands: Commands,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// A worker with an account, and a client that is built but never connected.
+async fn fixture(name: &str) -> Fixture {
+    let root = std::env::temp_dir().join(format!("tern-live-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let paths = Arc::new(Paths { root: root.clone() });
+    for dir in [paths.media(), paths.avatars()] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let store = Arc::new(Store::open(&paths.archive()).unwrap());
+    store.set("me", ME).unwrap();
+    let session = paths.session().to_string_lossy().into_owned();
+    let client = Bot::builder().with_backend(SqliteStore::open(&session).await.unwrap()).build().await.unwrap().client();
+    let (etx, events) = async_channel::unbounded();
+    let (commands, rx) = unbounded_channel();
+    let (history, _) = unbounded_channel();
+    let policy = Policy::of(&crate::settings::Settings::default());
+    let app = Arc::new(Live {
+        paths,
+        store,
+        events: Events(etx),
+        commands,
+        policy: RwLock::new(policy),
+        client: RwLock::new(None),
+        online: AtomicBool::new(false),
+        me: RwLock::new(Me { jid: ME.into(), ..Default::default() }),
+        state: Mutex::default(),
+        prepare: Default::default(),
+        outbox: Mutex::default(),
+        avatars: AtomicBool::new(false),
+        history,
+    });
+    Fixture { app, client, events, root, _commands: rx }
+}
+
+impl Fixture {
+    fn receive(&self, chat: &str, sender: &str, alt: Option<&str>, id: &str, ts: i64, message: wa::Message) {
+        let source = MessageSource {
+            chat: chat.parse().unwrap(),
+            sender: sender.parse().unwrap(),
+            sender_alt: alt.map(|a| a.parse().unwrap()),
+            is_from_me: sender == ME,
+            is_group: chat.ends_with("@g.us"),
+            ..Default::default()
+        };
+        let info = MessageInfo {
+            id: id.into(),
+            source,
+            push_name: "Maya".into(),
+            timestamp: whatsapp_rust::wacore::time::from_secs(ts).unwrap(),
+            ..Default::default()
+        };
+        let inbound = InboundMessage::builder().message(Arc::new(message)).info(Arc::new(info)).build();
+        let batch = MessageBatch::builder().messages(vec![inbound].into()).origin(BatchOrigin::Live).hook_committed(false).build();
+        self.app.on_event(Arc::new(Event::Messages(batch)), self.client.clone());
+    }
+
+    fn drain(&self) -> Vec<Out> {
+        std::iter::from_fn(|| self.events.try_recv().ok()).collect()
+    }
+
+    fn message(&self, chat: &str, id: &str) -> Message {
+        self.app.store.message(chat, id).unwrap().unwrap()
+    }
+}
+
+fn protocol(kind: wa::message::protocol_message::Type, id: &str, edited: Option<&str>) -> wa::Message {
+    let mut key = wa::MessageKey::default();
+    key.id = Some(id.into());
+    let mut p = wa::message::ProtocolMessage::default();
+    p.r#type = Some(kind);
+    p.key = MessageField::some(key);
+    if let Some(text) = edited {
+        p.edited_message = MessageField::some(wa::Message::text(text));
+    }
+    let mut m = wa::Message::default();
+    m.protocol_message = MessageField::some(p);
+    m
+}
+
+fn reaction(id: &str, emoji: &str) -> wa::Message {
+    let mut key = wa::MessageKey::default();
+    key.id = Some(id.into());
+    let mut r = wa::message::ReactionMessage::default();
+    r.key = MessageField::some(key);
+    r.text = Some(emoji.into());
+    let mut m = wa::Message::default();
+    m.reaction_message = MessageField::some(r);
+    m
+}
+
+#[test]
+fn jids_lose_devices_and_reject_nonsense() {
+    assert_eq!(bare(&parse_jid("123:4@s.whatsapp.net").unwrap().to_string()), "123@s.whatsapp.net");
+    assert!(parse_jid("12-34@g.us").unwrap().is_group());
+    assert!(parse_jid("").is_err());
+    assert!(parse_jid("@lid").is_err());
+}
+
+#[tokio::test]
+async fn hidden_ids_are_filed_under_the_phone_number() {
+    let f = fixture("lid").await;
+    f.receive(MAYA_LID, "900000000002:3@lid", None, "A", 100, wa::Message::text("first"));
+    assert!(f.app.store.chat(ME, MAYA_LID).unwrap().is_some());
+    f.receive(MAYA_LID, MAYA_LID, Some("15550000002:3@s.whatsapp.net"), "B", 101, wa::Message::text("second"));
+    let chat = f.app.store.chat(ME, MAYA).unwrap().unwrap();
+    assert_eq!((chat.name.as_str(), chat.unread), ("Maya", 2));
+    assert!(f.app.store.chat(ME, MAYA_LID).unwrap().is_none());
+    assert_eq!(f.message(MAYA, "A").sender, MAYA);
+    let arrived = f.drain().into_iter().filter(|e| matches!(e, Out::Arrived { .. })).count();
+    assert_eq!(arrived, 2);
+}
+
+#[tokio::test]
+async fn only_the_author_edits_and_deletes() {
+    use wa::message::protocol_message::Type;
+    let f = fixture("edit").await;
+    f.receive(MAYA, MAYA, None, "A", 100, wa::Message::text("hello"));
+    f.receive(MAYA, ME, None, "MINE", 101, wa::Message::text("mine"));
+    f.receive(MAYA, MAYA, None, "E1", 102, protocol(Type::MESSAGE_EDIT, "A", Some("hello!")));
+    f.receive(MAYA, MAYA, None, "E2", 103, protocol(Type::MESSAGE_EDIT, "MINE", Some("forged")));
+    f.receive(MAYA, MAYA, None, "R2", 104, protocol(Type::REVOKE, "MINE", None));
+    assert_eq!((f.message(MAYA, "A").text.as_str(), f.message(MAYA, "A").edited), ("hello!", true));
+    let mine = f.message(MAYA, "MINE");
+    assert_eq!((mine.text.as_str(), mine.deleted, mine.status), ("mine", false, Delivery::Sent));
+    f.receive(MAYA, MAYA, None, "R1", 105, protocol(Type::REVOKE, "A", None));
+    assert!(f.message(MAYA, "A").deleted && f.message(MAYA, "A").text.is_empty());
+    assert_eq!(f.app.store.chat(ME, MAYA).unwrap().unwrap().unread, 1);
+}
+
+#[tokio::test]
+async fn reactions_to_me_are_announced() {
+    let f = fixture("react").await;
+    f.receive(MAYA, MAYA, None, "A", 100, wa::Message::text("theirs"));
+    f.receive(MAYA, ME, None, "B", 101, wa::Message::text("mine"));
+    f.drain();
+    f.receive(MAYA, MAYA, None, "R1", 102, reaction("A", "👍"));
+    assert!(!f.drain().iter().any(|e| matches!(e, Out::Reacted { .. })));
+    f.receive(MAYA, MAYA, None, "R2", 103, reaction("B", "❤️"));
+    let expected = Out::Reacted { chat: MAYA.into(), id: "B".into(), who: MAYA.into(), emoji: "❤️".into() };
+    assert!(f.drain().contains(&expected));
+    assert_eq!(f.message(MAYA, "B").reactions.len(), 1);
+}
+
+#[tokio::test]
+async fn mentions_and_replies_in_groups_are_for_me() {
+    let f = fixture("mention").await;
+    let mut context = wa::ContextInfo::default();
+    context.mentioned_jid = vec![ME.into()];
+    f.receive(GROUP, MAYA, None, "A", 100, wa::Message::text_with_context("@15550000001 look", context));
+    f.receive(GROUP, MAYA, None, "B", 101, wa::Message::text("no"));
+    let flags: Vec<bool> =
+        f.drain().into_iter().filter_map(|e| if let Out::Arrived { mentions_me, .. } = e { Some(mentions_me) } else { None }).collect();
+    assert_eq!(flags, [true, false]);
+    assert_eq!(f.app.store.chat(ME, GROUP).unwrap().unwrap().mentions, 1);
+}
+
+#[tokio::test]
+async fn a_late_key_replaces_the_placeholder() {
+    let f = fixture("late").await;
+    let row = crate::store::NewMessage {
+        id: "A".into(),
+        chat: MAYA.into(),
+        sender: MAYA.into(),
+        ts: 100,
+        kind: Kind::Unsupported,
+        text: WAITING.into(),
+        ..Default::default()
+    };
+    f.app.store.insert(&row, true, false).unwrap();
+    f.receive(MAYA, MAYA, None, "A", 100, wa::Message::text("here at last"));
+    let m = f.message(MAYA, "A");
+    assert_eq!((m.kind, m.text.as_str()), (Kind::Text, "here at last"));
+    assert_eq!(f.app.store.chat(ME, MAYA).unwrap().unwrap().unread, 1);
+}
+
+#[tokio::test]
+async fn messages_written_offline_wait_in_order() {
+    let f = fixture("offline").await;
+    f.receive(MAYA, MAYA, None, "Q", 100, wa::Message::text("question"));
+    f.app
+        .launch(Command::Send { chat: MAYA.into(), text: "one".into(), quote: Some("Q".into()), mentions: vec![], preview: true })
+        .await;
+    f.app.launch(Command::Send { chat: MAYA.into(), text: "two".into(), quote: None, mentions: vec![], preview: false }).await;
+    let page = f.app.store.page_before(MAYA, None, 10).unwrap();
+    assert_eq!(page.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["question", "one", "two"]);
+    assert!(page[1..].iter().all(|m| m.status == Delivery::Pending && m.from_me && m.sender == ME));
+    let quote = page[1].detail.quote.as_ref().unwrap();
+    assert_eq!((quote.sender_name.as_str(), quote.text.as_str()), ("Maya", "question"));
+    let raw = convert::decode(&f.app.store.raw(MAYA, &page[1].id).unwrap().unwrap()).unwrap();
+    assert_eq!(raw.context_info().unwrap().stanza_id.as_deref(), Some("Q"));
+    assert!(!f.drain().iter().any(|e| matches!(e, Out::Error(_))));
+}
+
+#[tokio::test]
+async fn offline_changes_stay_and_offline_requests_explain_themselves() {
+    let f = fixture("changes").await;
+    f.receive(MAYA, MAYA, None, "A", 100, wa::Message::text("hi"));
+    f.drain();
+    f.app.launch(Command::PinChat { chat: MAYA.into(), on: true }).await;
+    f.app.launch(Command::Mute { chat: MAYA.into(), until: i64::MAX }).await;
+    f.app.launch(Command::Star { chat: MAYA.into(), id: "A".into(), on: true }).await;
+    f.app.launch(Command::MarkRead(MAYA.into())).await;
+    let chat = f.app.store.chat(ME, MAYA).unwrap().unwrap();
+    assert!(chat.pinned > 0 && chat.muted_until == i64::MAX && chat.unread == 0 && f.message(MAYA, "A").starred);
+    assert!(!f.drain().iter().any(|e| matches!(e, Out::Error(_))));
+    assert_eq!(f.app.state.lock().reads.len(), 1, "the receipt is kept for later");
+    f.app.launch(Command::React { chat: MAYA.into(), id: "A".into(), emoji: "👍".into() }).await;
+    assert!(f.message(MAYA, "A").reactions.is_empty(), "an unsent reaction is taken back");
+    assert!(f.drain().iter().any(|e| matches!(e, Out::Error(text) if text.contains("offline"))));
+}
+
+#[tokio::test]
+async fn attachments_and_forwards_are_filed_with_their_files() {
+    let f = fixture("attach").await;
+    let file = f.root.join("notes.pdf");
+    std::fs::write(&file, b"%PDF").unwrap();
+    let upload = Upload::File { path: file, caption: "read this".into(), as_document: false };
+    f.app.act(Command::SendMedia { chat: MAYA.into(), upload, quote: None }).await.unwrap();
+    let sent = f.app.store.page_before(MAYA, None, 1).unwrap().pop().unwrap();
+    let media = sent.detail.media.clone().unwrap();
+    assert_eq!((sent.kind, sent.text.as_str(), media.file_name.as_str()), (Kind::Document, "read this", "notes.pdf"));
+    assert!(media.path.as_ref().unwrap().starts_with(&*f.app.paths.media().to_string_lossy()));
+    f.app.act(Command::Forward { from: MAYA.into(), ids: vec![sent.id], to: vec![GROUP.into()] }).await.unwrap();
+    let copy = f.app.store.page_before(GROUP, None, 1).unwrap().pop().unwrap();
+    assert!(copy.detail.forwarded && copy.status == Delivery::Pending);
+    assert_eq!(copy.detail.media, Some(media));
+}

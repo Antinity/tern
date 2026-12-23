@@ -3,7 +3,7 @@
 
 use whatsapp_rust::privacy_settings::{PrivacyCategory, PrivacyValue};
 use whatsapp_rust::{
-    GroupCreateOptions, GroupDescription, GroupMetadata, GroupParticipantOptions, GroupSubject, JoinGroupResult, PinDuration,
+    ClearChatOptions, GroupCreateOptions, GroupDescription, GroupMetadata, GroupParticipantOptions, GroupSubject, JoinGroupResult, MediaDeletion, PinDuration,
     PollVoteCiphertext, PreviousDescription, ReceiptVisibility,
 };
 
@@ -195,7 +195,7 @@ impl Live {
                 self.keep(self.store.clear_chat(&chat, true));
                 self.changed(&chat);
                 let Some((client, jid)) = self.phone(&chat) else { return Ok(()) };
-                synced(client.chat_actions().clear_chat(&jid, false, true, None).await);
+                synced(client.chat_actions().clear_chat_with_options(&jid, ClearChatOptions::default().with_media(MediaDeletion::Delete), None).await);
             }
             Command::DeleteChat { chat } => {
                 self.keep(self.store.delete_chat(&chat));
