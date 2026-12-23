@@ -1098,7 +1098,7 @@ fn outer(ctx: &Ctx, m: &Arc<Message>, s: &State, inner: Div, cx: &mut App) -> An
     };
     let inner = match s.selected {
         Some(on) => {
-            let mark = icon(if on { "check-circle-fill" } else { "circle-dashed" }, MARK, if on { t.accent } else { t.text3 });
+            let mark = icon(if on { "check-circle-fill" } else { "circle" }, MARK, if on { t.accent } else { t.text3 });
             div().relative().w_full().child(inner).child(row().absolute().left_0().top_0().h_full().opacity(ctx.marks.clamp(0., 1.)).child(mark))
         }
         None => inner,

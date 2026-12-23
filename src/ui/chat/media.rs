@@ -799,7 +799,7 @@ pub fn poll(ctx: &Ctx, m: &Arc<Message>, c: &Colors, hide: bool, mut window: Opt
                 .child(
                     row()
                         .gap(px(8.))
-                        .child(icon(if on { "check-circle-fill" } else if many { "square" } else { "circle-dashed" }, 18., if on { c.accent } else { c.quiet }))
+                        .child(icon(if on { "check-circle-fill" } else if many { "square" } else { "circle" }, 18., if on { c.accent } else { c.quiet }))
                         .child(grow().text_color(c.text).child(text::say(option.clone(), c.veil(hide))))
                         .child(div().text_size(px(12.)).text_color(c.quiet).child(count.to_string())),
                 )
