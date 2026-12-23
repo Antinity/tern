@@ -16,13 +16,29 @@ struct Fixture {
     app: Arc<Live>,
     client: Arc<Client>,
     events: async_channel::Receiver<Out>,
-    root: std::path::PathBuf,
     _commands: Commands,
+    /// Last, because fields are dropped in this order and Windows does not delete open files.
+    root: Root,
 }
 
-impl Drop for Fixture {
+struct Root(std::path::PathBuf);
+
+impl std::ops::Deref for Root {
+    type Target = std::path::Path;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for Root {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
+        // The library closes its database a moment after its client is gone.
+        for _ in 0..40 {
+            if std::fs::remove_dir_all(&self.0).is_ok() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
     }
 }
 
@@ -61,7 +77,7 @@ async fn fixture(name: &str) -> Fixture {
         epoch: AtomicU64::new(0),
         history,
     });
-    Fixture { app, client, events, root, _commands: rx }
+    Fixture { app, client, events, _commands: rx, root: Root(root) }
 }
 
 impl Fixture {
