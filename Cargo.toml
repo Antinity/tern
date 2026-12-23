@@ -111,3 +111,11 @@ opt-level = 3
 lto = "thin"
 strip = true
 panic = "unwind"
+
+# Two thirds of the code are these, and what they do is waited for by people and networks, not by the
+# next frame: they are made small. Drawing, text, pictures and sound stay fast.
+[profile.release.package]
+tern.opt-level = "s"
+waproto.opt-level = "s"
+whatsapp-rust.opt-level = "s"
+whatsapp-rust-sqlite-storage.opt-level = "s"
