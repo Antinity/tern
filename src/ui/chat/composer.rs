@@ -32,7 +32,8 @@ use crate::store::name_mentions;
 use crate::theme::{ActiveLook, ComposerStyle, Effect, Look};
 use crate::ui::kit::*;
 use crate::ui::picker::{Picked, Picker};
-use crate::ui::{Bold, Code, Italic, Strike, dialogs, fmt, glass, keys, nav};
+use crate::ui::glass::{self, Part};
+use crate::ui::{Bold, Code, Italic, Strike, dialogs, fmt, keys, nav};
 use crate::wa::{Command, Upload};
 
 /// Height of the field with one line, and of the round buttons beside it.
@@ -77,8 +78,6 @@ struct Edit {
 }
 
 pub struct Composer {
-    /// What is behind the message field, for the glass it may be made of.
-    pub below: glass::Below,
     chat: String,
     is_group: bool,
     input: Entity<TextareaState>,
@@ -148,15 +147,12 @@ impl Composer {
                 if !this.handed_over {
                     this.save_draft(cx);
                 }
-                let panes = this.below.borrow_mut().drain();
-                panes.into_iter().for_each(|image| cx.drop_image(image, None));
                 if this.typing.is_some() {
                     this.tell(Activity::Idle, cx);
                 }
             }),
         ];
         let mut this = Self {
-            below: Default::default(),
             chat,
             is_group,
             input,
@@ -254,6 +250,11 @@ impl Composer {
     /// Offers files for sending in a tray above the text, each with a preview.
     pub fn attach(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         self.offer(paths, false, false, window, cx);
+    }
+
+    /// The same for a picture Tern has just made, which goes again when it is not sent.
+    pub fn attach_own(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.offer(vec![path], false, true, window, cx);
     }
 
     /// The next message answers this one.
@@ -395,20 +396,7 @@ impl Composer {
     /// Makes a token of every emoji. A text field draws with one font and leaves emoji to whatever
     /// Windows has, which may lack them or be a font the toolkit cannot draw; tokens we draw ourselves.
     fn mark_emoji(&mut self, cx: &mut Context<Self>) {
-        self.input.update(cx, |s, cx| {
-            let text = s.value();
-            let known: Vec<_> = s.tokens().iter().map(|t| (t.range(), t.token().clone())).collect();
-            let new: Vec<_> = each_emoji(&text).into_iter().filter(|r| !known.iter().any(|(k, _)| k.start < r.end && r.start < k.end)).collect();
-            if new.is_empty() {
-                return;
-            }
-            let emoji = new.into_iter().map(|r| (r.clone(), InlineToken::new(EMOJI_TOKEN, text[r].to_owned())));
-            let mut content = InputContent::new(text.clone());
-            for (range, token) in known.into_iter().chain(emoji) {
-                content = content.clone().with_token(range, token).unwrap_or(content);
-            }
-            let _ = s.set_tokens(content, cx);
-        });
+        mark_emoji(&self.input, cx);
     }
 
     fn changed(&mut self, _: &mut Window, cx: &mut Context<Self>) {
@@ -963,6 +951,24 @@ impl Composer {
     }
 }
 
+/// What [`Composer::mark_emoji`] does, for any text field.
+pub(crate) fn mark_emoji(input: &Entity<TextareaState>, cx: &mut App) {
+    input.update(cx, |s, cx| {
+        let text = s.value();
+        let known: Vec<_> = s.tokens().iter().map(|t| (t.range(), t.token().clone())).collect();
+        let new: Vec<_> = each_emoji(&text).into_iter().filter(|r| !known.iter().any(|(k, _)| k.start < r.end && r.start < k.end)).collect();
+        if new.is_empty() {
+            return;
+        }
+        let emoji = new.into_iter().map(|r| (r.clone(), InlineToken::new(EMOJI_TOKEN, text[r].to_owned())));
+        let mut content = InputContent::new(text.clone());
+        for (range, token) in known.into_iter().chain(emoji) {
+            content = content.clone().with_token(range, token).unwrap_or(content);
+        }
+        let _ = s.set_tokens(content, cx);
+    });
+}
+
 /// Text with the people in it as tokens, from what [`text::incoming`] found.
 fn with_people((text, spans): (String, Vec<(std::ops::Range<usize>, String)>)) -> InputContent {
     let mut content = InputContent::new(text.clone());
@@ -975,10 +981,10 @@ fn with_people((text, spans): (String, Vec<(std::ops::Range<usize>, String)>)) -
 
 /// The text field takes the colour of its caret and selection from the app. In a chat with a look of its
 /// own it is told those of the chat, after it has made its choice and before it is drawn.
-struct Tinted {
-    field: AnyElement,
-    input: Entity<TextareaState>,
-    style: InputEditorStyle,
+pub(crate) struct Tinted {
+    pub field: AnyElement,
+    pub input: Entity<TextareaState>,
+    pub style: InputEditorStyle,
 }
 impl Element for Tinted {
     type RequestLayoutState = ();
@@ -1024,8 +1030,8 @@ impl Render for Composer {
             .when(!self.tray.is_empty(), |el| el.child(self.render_tray(&look, cx)));
         let count = self.render_count(&look, cx);
         // These float over the messages; only what is on them is solid, or glass.
-        let ground = |id: &'static str, radius: f32| glass::surface(id, radius, &look, &self.below);
-        let button = |id: &'static str| div().relative().flex_none().rounded_full().child(ground(id, TALL / 2.));
+        let sheet = |radius: f32| glass::sheet(Part::Field, radius, &look);
+        let button = || div().relative().flex_none().rounded_full().child(sheet(TALL / 2.));
 
         let body = match look.a.composer {
             ComposerStyle::Capsule => row()
@@ -1033,14 +1039,14 @@ impl Render for Composer {
                 .gap(px(8.))
                 .px(px(GUTTER))
                 .py(px((FOOT - TALL) / 2.))
-                .when(!recording, |el| el.child(button("plus-glass").child(self.plus(&look, cx))))
+                .when(!recording, |el| el.child(button().child(self.plus(&look, cx))))
                 .child(
                     grow()
                         .relative()
                         .rounded(px(TALL / 2.))
                         // The room of the line around it, which the surface draws.
                         .p(px(1.))
-                        .child(ground("field-glass", TALL / 2.))
+                        .child(sheet(TALL / 2.))
                         .child(above.relative())
                         .child(if recording {
                             self.render_voice(&look, cx)
@@ -1057,14 +1063,14 @@ impl Render for Composer {
                         })
                         .children(count),
                 )
-                .child(button("send-glass").child(self.send_button(TALL, true, &look, window, cx))),
+                .child(button().child(self.send_button(TALL, true, &look, window, cx))),
             ComposerStyle::Boxed => div().px(px(GUTTER)).pt(px(4.)).pb(px((FOOT - TALL) / 2.)).child(
                 col()
                     .relative()
                     .w_full()
                     .rounded(px(10.))
                     .p(px(1.))
-                    .child(ground("box-glass", 10.))
+                    .child(sheet(10.))
                     .when(!recording, |el| {
                         el.child(row().px(px(6.)).py(px(4.)).border_b_1().border_color(t.line).child(self.toolbar(cx)))
                     })
@@ -1092,7 +1098,7 @@ impl Render for Composer {
                         )
                     }),
             ),
-            ComposerStyle::Flush => col().bg(t.panel).border_t_1().border_color(t.line).child(above).children(count).child(
+            ComposerStyle::Flush => col().relative().border_t_1().border_color(t.line).map(|el| if look.on_glass { el.child(glass::sheet(Part::Strip, 0., &look)) } else { el.bg(t.panel) }).child(above.relative()).children(count).child(
                 row()
                     .items_end()
                     // With the line above it as tall as the other strips at the bottom, glyphs on the gutter.

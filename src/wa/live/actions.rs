@@ -51,7 +51,7 @@ impl Live {
                 }
             }
             Command::Open(chat) => self.open(chat).await?,
-            Command::Face(who) => self.want_face(who),
+            Command::Face { who, group } => self.want_face(who, group),
             Command::Front(on) => {
                 if self.front.swap(on, Ordering::Relaxed) != on && let Ok(client) = self.client() {
                     self.show_presence(&client).await;
@@ -323,7 +323,9 @@ impl Live {
                         client.profile().remove_profile_picture().await.say(REFUSED)?;
                     }
                 }
-                self.renew_face(&client, &self.me(), true).await;
+                let me = self.me();
+                self.renew_face(&client, &me).await;
+                self.open_face(&client, &me).await;
                 self.emit(Out::Me(self.me.read().clone()));
             }
             Command::LoadPrivacy => {
@@ -373,9 +375,7 @@ impl Live {
         tokio::spawn(async move { app.open_face(&asks, &who).await });
         match ChatKind::of(&chat) {
             ChatKind::Direct if chat != self.me() => {
-                if let Err(error) = client.presence().subscribe(&jid).await {
-                    log::debug!("presence was not requested: {error}");
-                }
+                follow(&client, &jid).await;
                 let known = self.state.lock().abouts.contains(&chat);
                 if !known && let Ok(found) = client.contacts().get_user_info(std::slice::from_ref(&jid)).await {
                     for about in found.into_values().filter_map(|i| i.status) {
@@ -706,7 +706,8 @@ impl Live {
             GroupChange::Photo(path) => {
                 let jpeg = tokio::task::spawn_blocking(move || media::square(&path)).await.say(REFUSED)??;
                 groups.set_profile_picture(&jid, jpeg).await.say(REFUSED)?;
-                self.renew_face(&client, group, true).await;
+                self.renew_face(&client, group).await;
+                self.open_face(&client, group).await;
             }
         }
         self.group(group).await

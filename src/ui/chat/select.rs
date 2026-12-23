@@ -24,6 +24,7 @@ use crate::settings::ActiveSettings;
 use crate::theme::{Effect, Look};
 use crate::ui::kit::*;
 use crate::ui::settings::steady;
+use crate::ui::glass::{self, Part};
 use crate::ui::{dialogs, fmt, nav};
 use crate::wa::Command;
 
@@ -453,7 +454,7 @@ impl Conversation {
             .w_full()
             .when_some(foot, |el, high| el.min_h(high))
             .justify_end()
-            .bg(t.panel)
+            .map(|el| if look.on_glass { el.child(glass::sheet(Part::Strip, 0., look)) } else { el.bg(t.panel) })
             .child(hairline(cx).absolute().top_0().left_0())
             .child(motion::enter(bar, "selection-bar", Effect::Fade, 0., 140, look))
             .into_any_element()

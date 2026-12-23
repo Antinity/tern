@@ -42,7 +42,7 @@ foreach ($p in $meta['packages'] | Where-Object { $wanted[$_['id']] -and $_['id'
 
 $out = New-Object System.Text.StringBuilder
 $rule = '=' * 100
-[void]$out.AppendLine('Tern is built from the crates below. Their sources are on https://crates.io.')
+[void]$out.AppendLine('Tern is built from the crates below. Their sources are on https://crates.io; gpui_renderer_d3d11 is changed, and its source is in the folder vendor of the source of Tern.')
 foreach ($e in $texts.GetEnumerator() | Sort-Object { $_.Value.Min }) {
     [void]$out.AppendLine().AppendLine($rule).AppendLine($e.Value -join "`n").AppendLine($rule).AppendLine().AppendLine($e.Key)
 }

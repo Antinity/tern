@@ -247,7 +247,6 @@ pub fn visual(ctx: &Ctx, m: &Arc<Message>, radius: f32, hide: bool, cx: &mut App
         .tab_index(0)
         .child(picture(ctx, m, w, h, radius, hide, cx))
         .child(track)
-        .children(ctx.shine(m, radius, cx).filter(|_| !hide))
         .when(!hide, |el| {
             el.children(state_on_picture(m, cx)).when(m.kind == Kind::Video && media.seconds > 0, |el| {
                 el.child(label_on_picture(clock(media.seconds), "video-camera-fill"))
@@ -278,7 +277,6 @@ pub fn album(ctx: &Ctx, list: &[Arc<Message>], radius: f32, hide: bool, cx: &mut
             .tab_index(0)
             .child(picture(ctx, m, w, h, radius.min(8.), hide, cx))
             .child(track)
-            .children(ctx.shine(m, radius.min(8.), cx).filter(|_| !hide))
             .when(i == 3 && more > 0, |el| {
                 el.child(
                     div()

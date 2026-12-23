@@ -7,7 +7,7 @@
 mod actions;
 mod calls;
 mod channels;
-mod faces;
+pub mod faces;
 mod history;
 mod incoming;
 pub mod media;
@@ -737,9 +737,7 @@ impl Live {
         tokio::spawn(async move {
             for who in people {
                 let Ok(jid) = parse_jid(&who) else { continue };
-                if let Err(error) = client.presence().subscribe(&jid).await {
-                    log::debug!("presence was not requested: {error}");
-                }
+                follow(&client, &jid).await;
                 tokio::time::sleep(Duration::from_millis(400)).await;
             }
         });
@@ -788,6 +786,22 @@ impl Live {
                 }
             }
         });
+    }
+}
+
+/// The hidden id of a person who is known by number, as soon as WhatsApp has told it. It uses that itself by now, and
+/// sometimes refuses to say of the number what it says of the hidden id.
+async fn hidden(client: &Client, jid: &Jid) -> Option<Jid> {
+    let known = if jid.is_pn() { client.get_lid_pn_entry(jid).await.ok().flatten() } else { None };
+    known.map(|pair| Jid::lid(&*pair.lid))
+}
+
+/// Asks to be told when somebody is online.
+async fn follow(client: &Client, jid: &Jid) {
+    for jid in hidden(client, jid).await.iter().chain([jid]) {
+        if let Err(error) = client.presence().subscribe(jid).await {
+            log::debug!("presence was not requested: {error}");
+        }
     }
 }
 

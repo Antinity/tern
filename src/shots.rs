@@ -12,6 +12,7 @@
 //! key ctrl-k             type some text           tap enter    lets go of the key too, for a button that has the keyboard
 //! click x y              rclick x y        move x y         drag x1 y1 x2 y2    scroll x y dy
 //! dclick x y             wait 400          shot name         reads name.png at 1x
+//! attach <file>          puts a file into the message field of the open chat
 //! hold x1 y1 x2 y2       like drag, but the button stays down          pull x y     moves on with it down
 //! keys ctrl|shift        holds only these keys from now on, or none     drop x y     lets go of the button
 //! files x y <path>       drops this file there, as from the Explorer; the path may have spaces in it
@@ -169,6 +170,16 @@ async fn run(main: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncApp)
                 });
                 let jid = jid.ok_or_else(|| anyhow::anyhow!("no chat called {rest}"))?;
                 window.update(cx, |_, w, cx| nav::open_chat(jid, w, cx))?;
+            }
+            "attach" => {
+                let path = rest.into();
+                window.update(cx, |_, w, cx| {
+                    nav::shell(w, cx, move |s, w, cx| {
+                        if let Some(chat) = s.chat.clone() {
+                            chat.update(cx, |c, cx| c.attach(vec![path], w, cx))
+                        }
+                    })
+                })?;
             }
             "pane" => {
                 let pane = match rest {

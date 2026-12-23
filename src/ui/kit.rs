@@ -21,6 +21,7 @@ use gpui_component::input::{Input, InputState};
 use crate::hub::ActiveHub;
 use crate::settings::ActiveSettings;
 use crate::theme::{ActiveLook, Look};
+use crate::ui::glass::{self, Card, Part};
 
 pub type Click = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub type OpenAt = Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)>;
@@ -360,26 +361,23 @@ struct Tip {
 impl Render for Tip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.above && is_covered(window) {
-            return div();
+            return div().into_any_element();
         }
-        let t = cx.look().t.clone();
-        row()
+        let look = cx.look().on_glass();
+        let t = &look.t;
+        glass::card(row(), Part::Menu, 7., &look)
             .gap(px(8.))
             .mt(px(6.))
             .max_w(px(280.))
             .px(px(8.))
             .py(px(4.))
-            .rounded(px(7.))
-            .bg(t.popover)
-            .border_1()
-            .border_color(t.line)
-            .shadow_md()
             // Tooltips are drawn outside of the window's root, and do not inherit from it.
             .font(crate::ui::font())
             .text_size(px(12.))
             .text_color(t.text)
             .child(words((self.text)(cx)))
             .when_some(self.keys.clone(), |el, k| el.child(div().text_color(t.text3).child(k)))
+            .into_any_element()
     }
 }
 /// For `.tooltip(tip("Search", Some("Ctrl+F")))`.
@@ -1049,10 +1047,23 @@ pub fn initials(name: &str) -> String {
     first.into_iter().chain(last.filter(|c| c.is_alphabetic())).flat_map(char::to_uppercase).collect()
 }
 
+/// Whether a picture can be shown, as far as that is known by now. One that cannot is as good as none: GPUI does
+/// not try it a second time.
+fn loads(path: &std::path::Path, window: &mut Window, cx: &mut App) -> bool {
+    !matches!(window.use_asset::<gpui::ImgResourceLoader>(&path.to_owned().into(), cx), Some(Err(_)))
+}
+
 impl RenderOnce for Avatar {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = cx.look();
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let discreet = cx.settings().discreet;
+        let mut path = self.path.clone().filter(|p| !discreet && loads(p, window, cx));
+        if path.is_none() && !discreet {
+            path = cx.hub().read(cx).face_of(&self.id).map(PathBuf::from).filter(|p| loads(p, window, cx));
+            if path.is_none() {
+                cx.hub().read(cx).miss_face(&self.id);
+            }
+        }
+        let look = cx.look();
         let (size, inner) = if self.ring.is_some() { (self.size, self.size - 7.) } else { (self.size, self.size) };
         let radius = look.avatar_radius(px(inner));
         let ink = look.person(&self.id, look.t.sidebar);
@@ -1075,14 +1086,11 @@ impl RenderOnce for Avatar {
                     _ => el.child(letters.clone()),
                 })
         };
-        if self.path.is_none() && !discreet {
-            cx.hub().read(cx).miss_face(&self.id);
-        }
-        let face = match self.path.as_ref().filter(|_| !discreet) {
+        let face = match path {
             Some(path) => {
                 let blank = fallback().into_any_element();
                 let blank = Cell::new(Some(blank));
-                img(path.clone())
+                img(path)
                     .size(px(inner))
                     .rounded(radius)
                     .object_fit(ObjectFit::Cover)
@@ -1322,19 +1330,15 @@ impl Dialog {
 }
 impl RenderOnce for Dialog {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let t = &cx.look().t;
+        let look = cx.look();
+        let t = &look.t;
         let view = window.viewport_size();
         let limit = view.height - px(80.);
-        col()
+        glass::card(col(), Part::Dialog, 16., look)
             .id("dialog")
             // The smallest window is narrower than most dialogs; they keep the gutter at both sides.
             .w(px(self.width).min(view.width - px(2. * GUTTER)))
             .max_h(limit)
-            .rounded(px(16.))
-            .bg(t.popover)
-            .border_1()
-            .border_color(t.line)
-            .shadow_xl()
             .overflow_hidden()
             .role(Role::Dialog)
             .aria_label(self.title.clone())
@@ -1377,9 +1381,8 @@ impl RenderOnce for Dialog {
 }
 
 /// The surface of a menu or popover.
-pub fn surface(look: &Look) -> Div {
-    let t = &look.t;
-    col().rounded(px(12.)).bg(t.popover).border_1().border_color(t.line).shadow_lg().text_color(t.text)
+pub fn surface(look: &Look) -> Card {
+    glass::card(col(), Part::Menu, 12., look).text_color(look.t.text)
 }
 
 #[cfg(test)]

@@ -15,7 +15,7 @@ path = "src/main.rs"
 
 [workspace]
 # The program that is downloaded, which unpacks Tern and lets it install itself.
-members = ["setup"]
+members = ["setup", "vendor/gpui_renderer_d3d11"]
 
 [workspace.package]
 version = "1.1.0"
@@ -34,6 +34,8 @@ gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit"] }
 gpui-component = "1.1.0"
 gpui-base = "1.1.0"
+# The names screen readers know things by. GPUI hands them on to elements of our own.
+accesskit = "0.24"
 
 whatsapp-rust = { version = "0.9.0", default-features = false, features = ["sqlite-storage", "sqlite-storage-bundled", "tokio-transport", "tokio-runtime", "ureq-client", "tokio-native", "ring", "voip-mlow", "voip-relay-native"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "fs"] }
@@ -71,6 +73,8 @@ ring = "0.17"
 symphonia = { version = "0.5.5", default-features = false, features = ["aac", "isomp4", "mp3", "wav", "pcm", "vorbis", "ogg", "flac"] }
 
 [target.'cfg(windows)'.dependencies]
+# Also makes the panes of glass; the copy of it in vendor/ is what has them.
+gpui_renderer_d3d11 = "=0.3.0"
 tray-icon = { version = "0.28", default-features = false }
 raw-window-handle = "0.6"
 windows = { version = "0.62", features = [
@@ -111,6 +115,9 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows-future = "0.3"
+
+[patch.crates-io]
+gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
 
 [build-dependencies]
 embed-resource = "3"

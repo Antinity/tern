@@ -115,7 +115,7 @@ struct Batch {
 
 impl Live {
     /// Reads the chunks an earlier run did not get to.
-    pub(super) fn resume(&self) {
+    pub(super) fn resume(self: &Arc<Self>) {
         let epoch = self.epoch.load(Ordering::SeqCst);
         let Ok(files) = std::fs::read_dir(self.paths.root.join(SPOOL)) else { return };
         for path in files.flatten().map(|f| f.path()) {
@@ -128,6 +128,7 @@ impl Live {
                     Ok(bytes) => {
                         let result = self.import(&LazyHistorySync::new(bytes.into(), 0, kind, None, None), epoch);
                         self.emit(Out::Chats);
+                        self.more_faces();
                         result.inspect_err(|error| log::error!("a part of the history could not be read: {error}")).is_ok()
                     }
                     Err(_) => false,

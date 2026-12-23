@@ -16,6 +16,7 @@ pub fn keep_personal(new: Appearance, from: &Appearance) -> Appearance {
         text_size: from.text_size,
         controls: from.controls,
         material: from.material,
+        clarity: from.clarity,
         emoji: from.emoji,
         emoji_file: from.emoji_file,
         motion: Motion {

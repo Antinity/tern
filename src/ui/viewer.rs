@@ -22,7 +22,7 @@ use crate::settings::ActiveSettings;
 use crate::theme::{ActiveLook, Appearance, Effect, Look, Mode, Tokens};
 use crate::ui::kit::*;
 use crate::ui::nav::{self, Place, Toast};
-use crate::ui::{dialogs, fmt, shell};
+use crate::ui::{dialogs, editor, fmt, glass, shell};
 use crate::video::{self, Playback};
 use crate::wa::Command;
 use crate::{audio, platform};
@@ -31,6 +31,8 @@ const STRIP: f32 = 76.;
 /// Pictures on each side of the current one in the strip.
 const AROUND: usize = 14;
 const LARGEST_ZOOM: f32 = 8.;
+/// A narrower window has no room for the buttons that zoom. The wheel, the keys and a double click do the same.
+const NARROW: f32 = 640.;
 /// How long a picture takes from its small place to the large one.
 const FLIGHT: u64 = 240;
 
@@ -109,7 +111,7 @@ fn fitting(size: (f32, f32), room: (f32, f32)) -> f32 {
 }
 
 /// Where the picture must move so that what is under `pointer` (from the middle) stays there.
-fn toward(pointer: Point<f32>, shift: Point<f32>, factor: f32) -> Point<f32> {
+pub(super) fn toward(pointer: Point<f32>, shift: Point<f32>, factor: f32) -> Point<f32> {
     point(pointer.x - (pointer.x - shift.x) * factor, pointer.y - (pointer.y - shift.y) * factor)
 }
 
@@ -490,6 +492,20 @@ impl Viewer {
         .detach();
     }
 
+    /// Opens the photo in the editor. What comes out of it goes into the message field of the open chat.
+    fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(path), Stage::Picture { size, .. }) = (self.path(), &self.stage) else { return };
+        if !editor::can_edit(&path) || !editor::can_attach(window, cx) {
+            return;
+        }
+        let scale = self.scale();
+        let size = gpui::size(px(size.0 * scale), px(size.1 * scale));
+        let middle = self.room.get().center() + point(px(self.shift.x), px(self.shift.y));
+        let place = Bounds::new(middle - point(size.width / 2., size.height / 2.), size);
+        let photo = path.clone();
+        editor::open(path, (self.turns == 0).then_some(place), move |new, window, cx| editor::attach(new, photo.clone(), window, cx), window, cx);
+    }
+
     fn toggle_play(&mut self, cx: &mut Context<Self>) {
         if let Stage::Video(p) = &mut self.stage {
             p.toggle();
@@ -518,6 +534,7 @@ impl Viewer {
             "0" if !ctrl => self.zoom_to(0., middle, cx),
             "1" if !ctrl => self.zoom_to(1., middle, cx),
             "r" if !ctrl => self.rotate(window, cx),
+            "e" if !ctrl => self.edit(window, cx),
             "c" if ctrl => self.copy_image(window, cx),
             "s" if ctrl => self.save(window, cx),
             "s" => self.toggle_star(cx),
@@ -594,8 +611,7 @@ fn tool(id: &'static str, glyph: &'static str, label: &'static str, keys: Option
 }
 
 impl Viewer {
-    /// In a window without `room` for all of them, what the wheel and the keys do as well has no button.
-    fn bar(&self, room: bool, t: &Tokens, cx: &mut Context<Self>) -> AnyElement {
+    fn bar(&self, t: &Tokens, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let m = self.now();
         let loose = self.loose.is_some();
         let hub = cx.hub();
@@ -629,7 +645,7 @@ impl Viewer {
                         el.child(div().text_size(px(12.)).line_height(px(16.)).text_color(t.text2).overflow_hidden().whitespace_nowrap().text_ellipsis().child(words(about)))
                     }),
             )
-            .when(picture && room, |el| {
+            .when(picture && window.viewport_size().width >= px(NARROW), |el| {
                 el.child(tool("out", "minus", "Zoom out", Some("-"), 32., t).on_click(cx.listener(|this, _, _, cx| this.zoom_to(this.scale() / 1.25, point(0., 0.), cx))))
                     .child(div().w(px(42.)).flex_none().text_center().text_size(px(12.)).text_color(t.text2).child(format!("{scale}%")))
                     .child(tool("in", "plus", "Zoom in", Some("+"), 32., t).on_click(cx.listener(|this, _, _, cx| this.zoom_to(this.scale() * 1.25, point(0., 0.), cx))))
@@ -641,6 +657,9 @@ impl Viewer {
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_star(cx))),
                 )
                 .child(tool("forward", "share-fat", "Forward", None, 32., t).on_click(move |_, window, cx| dialogs::forward(chat.clone(), vec![id.clone()], window, cx)))
+            })
+            .when(picture && self.path().is_some_and(|p| editor::can_edit(&p)) && editor::can_attach(window, cx), |el| {
+                el.child(tool("edit", "pencil-simple", "Edit and send", Some("E"), 32., t).on_click(cx.listener(|this, _, window, cx| this.edit(window, cx))))
             })
             .when(picture, |el| {
                 el.child(tool("copy", "copy", "Copy picture", Some("Ctrl+C"), 32., t).on_click(cx.listener(|this, _, window, cx| this.copy_image(window, cx)))).child(if self.reading {
@@ -732,17 +751,13 @@ impl Viewer {
         let entity = cx.entity();
         let time = |s: f64| div().w(px(40.)).flex_none().text_center().text_size(px(12.)).text_color(t.text).child(clock(s as u32));
         Some(
-            row()
+            glass::over(row(), 12., t.popover.opacity(0.92), cx.look())
                 .occlude()
                 .w_full()
                 .max_w(px(620.))
                 .h(px(44.))
                 .px(px(8.))
                 .gap(px(6.))
-                .rounded(px(12.))
-                .bg(t.popover.opacity(0.92))
-                .border_1()
-                .border_color(t.line)
                 .child(
                     tool("play", if p.is_playing() { "pause-fill" } else { "play-fill" }, if p.is_playing() { "Pause" } else { "Play" }, Some("Space"), 32., t)
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_play(cx))),
@@ -859,7 +874,7 @@ impl Render for Viewer {
         let room = self.room.clone();
         let zoomed = self.zoom.is_some();
         let (first, last) = (self.at == 0, self.at + 1 >= self.items.len());
-        let bar = self.bar(window.viewport_size().width >= px(600.), &t, cx);
+        let bar = self.bar(&t, window, cx);
         let middle = self.middle(&t, cx);
         let controls = self.controls(&t, cx);
         let strip = self.strip(&t, cx);
@@ -893,7 +908,8 @@ impl Render for Viewer {
                 })
                 .children(controls)
         });
-        let side = |el: Stateful<gpui::Div>| el.absolute().top(gpui::relative(0.5)).mt(px(-22.)).bg(t.popover.opacity(0.7));
+        let look = cx.look().clone();
+        let side = |el: Stateful<gpui::Div>| glass::over(div(), 22., t.popover.opacity(0.7), &look).absolute().top(gpui::relative(0.5)).mt(px(-22.)).child(el);
         col()
             .id("viewer")
             .track_focus(&self.focus)
@@ -966,16 +982,18 @@ impl Render for Viewer {
                         _ => {}
                     }))
                     .when(!first, |el| {
-                        el.child(side(tool("previous", "caret-left", "Previous", Some("Left"), 44., &t)).left(px(14.)).on_click(cx.listener(|this, _, window, cx| {
+                        let previous = tool("previous", "caret-left", "Previous", Some("Left"), 44., &t).on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
                             this.step(-1, window, cx)
-                        })))
+                        }));
+                        el.child(side(previous).left(px(14.)))
                     })
                     .when(!last, |el| {
-                        el.child(side(tool("next", "caret-right", "Next", Some("Right"), 44., &t)).right(px(14.)).on_click(cx.listener(|this, _, window, cx| {
+                        let next = tool("next", "caret-right", "Next", Some("Right"), 44., &t).on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
                             this.step(1, window, cx)
-                        })))
+                        }));
+                        el.child(side(next).right(px(14.)))
                     }),
             )
             .children(strip.map(|s| div().w_full().flex_none().opacity(around).child(s)))

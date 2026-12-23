@@ -13,6 +13,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::model::*;
 use crate::store::Store;
+pub use live::faces::largest;
 
 /// What the backend may do on its own, from the preferences.
 #[derive(Clone, Debug, PartialEq)]
@@ -118,8 +119,8 @@ pub enum Command {
     Logout,
     /// The conversation on screen; presence and pictures follow it.
     Open(String),
-    /// Somebody is about to be shown without a picture.
-    Face(String),
+    /// Somebody is about to be shown without a picture, perhaps in a group.
+    Face { who: String, group: Option<String> },
     /// Tern's window came to the front, or left it.
     Front(bool),
     MarkRead(String),

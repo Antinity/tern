@@ -232,6 +232,9 @@ impl Info {
             HubEvent::Messages(chat) if chat == jid => self.load(false, window, cx),
             HubEvent::Chats => {
                 self.chat = cx.hub().read(cx).chat(jid).or_else(|| self.chat.take());
+                if matches!(self.page, Page::Chat(_)) {
+                    self.contact = cx.hub().read(cx).store.contact(jid).ok().flatten();
+                }
                 cx.notify()
             }
             HubEvent::Group(group) if group == jid => cx.notify(),

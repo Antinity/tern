@@ -144,11 +144,12 @@ impl Live {
             }
             Event::PictureUpdate(p) => {
                 let (app, jid, removed) = (self.clone(), self.canonical(&p.jid), p.removed);
-                if removed {
+                // Of somebody who is not in the address book WhatsApp says it as if it were me, so that is looked up.
+                if removed && jid != self.me() {
                     self.keep(self.store.set_avatar(&jid, None, None));
                     self.emit(Out::Chats);
                 } else {
-                    tokio::spawn(async move { app.renew_face(&client, &jid, false).await });
+                    tokio::spawn(async move { app.renew_face(&client, &jid).await });
                 }
                 if p.jid.is_group() {
                     let actor = p.author.as_ref().map(|a| self.name(&self.canonical(a))).unwrap_or_default();
@@ -402,7 +403,7 @@ impl Live {
         if ChatKind::of(chat) == ChatKind::Group && let Err(error) = self.group(chat).await {
             log::debug!("{error}");
         }
-        self.want_face(chat.to_owned());
+        self.want_face(chat.to_owned(), None);
     }
 
     fn is_waiting(&self, chat: &str, id: &str) -> bool {

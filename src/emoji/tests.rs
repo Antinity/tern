@@ -223,3 +223,28 @@ fn the_fonts_on_offer_are_the_pinned_ones() {
         assert!(look(name, &pack) > 3000);
     }
 }
+
+#[test]
+fn an_emoji_can_be_part_of_a_drawing() {
+    let renderer = gpui::SvgRenderer::new(Arc::new(crate::assets::Assets));
+    let colours = |inner: &str| {
+        let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60" viewBox="-60 -60 120 120">{inner}</svg>"#);
+        let image = renderer.render_parsed(&renderer.parse_svg(svg.as_bytes()).unwrap(), 0.5).unwrap();
+        let bytes = image.as_bytes(0).unwrap().to_vec();
+        let at = |x: usize, y: usize| <[u8; 4]>::try_from(&bytes[(y * 60 + x) * 4..][..4]).unwrap();
+        (at(30, 12), at(1, 1))
+    };
+    // The yellow of a face, blue first, and nothing beside it.
+    let (face, beside) = colours(&ready(EmojiSet::Twemoji).unwrap().drawing("😀", &renderer).unwrap());
+    assert!(face[0] < 120 && face[1] > 170 && face[2] > 230 && face[3] == 255 && beside[3] == 0, "{face:?} {beside:?}");
+    // The same from a set of pictures.
+    let folder = std::env::temp_dir().join(format!("tern-emoji-drawing-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    for i in 0..12 {
+        image::RgbaImage::from_pixel(72, 72, image::Rgba([10, 200, 30, 255])).save(folder.join(format!("1f60{i:x}.png"))).unwrap();
+    }
+    let (pack, _) = Pack::open(&folder).unwrap();
+    let (green, beside) = colours(&pack.drawing("😀", &renderer).unwrap());
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert!(green[1] > 190 && green[2] < 20 && green[3] == 255 && beside[3] == 0, "{green:?} {beside:?}");
+}

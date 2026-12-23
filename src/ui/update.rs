@@ -399,7 +399,7 @@ impl Render for Question {
                 Ask::Nothing => None,
             })
             .children(self.others.then(|| quiet("Your other accounts close and open again too.")))
-            .children(unsent.then(|| loud("Files, a recording or a change that you have not sent yet will be lost.")))
+            .children(unsent.then(|| loud("Files, a recording or a change you have not sent will be lost.")))
             .children(in_call.then(|| loud("You are in a call. Tern can restart when it is over.")));
         let later = |label| button("later", label).on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)));
         let main = |label, glyph| button("main", label).primary().icon(glyph).disabled(in_call).on_click(cx.listener(|this, _, window, cx| this.go(window, cx)));

@@ -7,6 +7,13 @@
 | Tern Blank, made by `scripts/blank_font.py`; draws nothing, line heights taken from Inter | `assets/fonts/TernBlank.ttf` | MIT, as Tern |
 | Phosphor Icons | `assets/icons` | [MIT](assets/licenses/Phosphor-MIT.txt) |
 | Demo pictures and clips | `assets/demo` | CC0 and public domain, [listed one by one](assets/demo/SOURCES.md) |
+| gpui_renderer_d3d11 0.3.0, the Direct3D renderer of GPUI, with panes of glass added | `vendor/gpui_renderer_d3d11` | [Apache 2.0](vendor/gpui_renderer_d3d11/LICENSE-APACHE) |
+
+The shader of the glass is Tern's own. Its proportions follow what others have measured of Apple's and published:
+[Glass-HQ/liquid-glass](https://github.com/Glass-HQ/liquid-glass) (MIT),
+[robinWongM/liquid-glass](https://github.com/robinWongM/liquid-glass) (Apache-2.0),
+[ktiays/IPR](https://github.com/ktiays/IPR) (MIT) and
+[sdegenaar/liquid_glass_widgets](https://github.com/sdegenaar/liquid_glass_widgets) (MIT). None of their code is in it.
 
 Two sets of emoji are not included. Tern fetches them from their makers when someone asks for them in
 the settings, at one fixed commit and only if the file has the expected SHA-256 (`src/emoji.rs`), and
