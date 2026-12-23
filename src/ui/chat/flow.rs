@@ -77,6 +77,24 @@ impl Glide {
         self.drawn.get(&row).map(|(top, _)| (row, (f32::from(view.top()) - top).max(0.)))
     }
 
+    /// The row at a height or, where there is none, the nearest; and how far below its upper edge that height is.
+    pub fn near(&self, y: Pixels) -> Option<(usize, f32)> {
+        let y = f32::from(y);
+        let away = |(top, bottom): (f32, f32)| (top - y).max(y - bottom).max(0.);
+        // Two rows share an edge; it belongs to the lower one, as in `at`.
+        let nearest = self.drawn.iter().min_by(|(i, a), (k, b)| away(**a).total_cmp(&away(**b)).then(k.cmp(i)));
+        nearest.map(|(i, (top, _))| (*i, y - top))
+    }
+
+    /// Where the upper edge of a row is, if it is on screen: above it for the rows before, below for those after.
+    pub fn top_of(&self, row: usize) -> f32 {
+        match self.drawn.get(&row) {
+            Some((top, _)) => *top,
+            None if self.drawn.keys().all(|i| *i > row) => f32::NEG_INFINITY,
+            None => f32::INFINITY,
+        }
+    }
+
     /// The rows in view.
     pub fn seen(&self, view: Bounds<Pixels>) -> std::ops::Range<usize> {
         let (above, below) = (f32::from(view.top()), f32::from(view.bottom()));
@@ -210,6 +228,8 @@ mod tests {
         let view = Bounds::new(gpui::point(px(0.), px(60.)), size(px(100.), px(190.)));
         assert_eq!((g.seen(view), g.top(view)), (3..6, Some((3, 20.))));
         assert_eq!((g.at(px(100.)), g.at(px(500.))), (Some((4, 10.)), None));
+        assert_eq!((g.near(px(90.)), g.near(px(30.)), g.near(px(500.))), (Some((4, 0.)), Some((3, -10.)), Some((6, 240.))));
+        assert_eq!((g.top_of(5), g.top_of(2), g.top_of(7)), (200., f32::NEG_INFINITY, f32::INFINITY));
         assert_eq!((Glide::default().seen(view), Glide::default().top(view)), (0..0, None));
     }
 

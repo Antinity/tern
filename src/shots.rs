@@ -8,10 +8,14 @@
 //! open <chat name>       pane chats|status|calls|starred   settings <section>
 //! dialog poll|contact|location|schedule|remind|mute|folders|chat-folders|status|forward|look|export|stats   opens it for the open chat
 //! dialog info|media|starred|message|viewer   opens that for the open chat
-//! key ctrl-k             type some text
+//! key ctrl-k             type some text           tap enter    lets go of the key too, for a button that has the keyboard
 //! click x y              rclick x y        move x y         drag x1 y1 x2 y2    scroll x y dy
 //! dclick x y             wait 400          shot name         reads name.png at 1x
+//! hold x1 y1 x2 y2       like drag, but the button stays down          pull x y     moves on with it down
+//! keys ctrl|shift        holds only these keys from now on, or none     drop x y     lets go of the button
 //! ```
+//!
+//! Commands for the pointer can end in `ctrl` or `shift`, which are then held: `click 300 200 shift`.
 //!
 //! `call` in front of a command for the pointer, the keys or a picture means the window of the call:
 //! `callshot name`, `callclick x y`, `callkey escape`.
@@ -23,7 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui::{
-    AnyWindowHandle, AsyncApp, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    AnyWindowHandle, AsyncApp, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     PlatformInput, Point, ScrollDelta, ScrollEvent, TouchPhase, Window, point, px, size,
 };
 
@@ -72,15 +76,24 @@ fn at(words: &[&str]) -> anyhow::Result<Vec<f32>> {
     Ok(words.iter().map(|w| w.parse::<f32>()).collect::<Result<_, _>>()?)
 }
 
-fn press(window: &mut Window, cx: &mut gpui::App, p: Point<Pixels>, button: MouseButton, click_count: usize) {
-    window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: p, pressed_button: None, modifiers: Modifiers::default() }), cx);
-    window.dispatch_event(
-        PlatformInput::MouseDown(MouseDownEvent { button, position: p, modifiers: Modifiers::default(), click_count, first_mouse: false }),
-        cx,
-    );
+/// Takes the keys to hold from the end of a command.
+fn held(words: &mut Vec<&str>) -> Modifiers {
+    let mut keys = Modifiers::default();
+    while let Some(key) = words.pop_if(|w| matches!(*w, "ctrl" | "shift")) {
+        (keys.control, keys.shift) = (keys.control || key == "ctrl", keys.shift || key == "shift");
+    }
+    keys
 }
-fn release(window: &mut Window, cx: &mut gpui::App, p: Point<Pixels>, button: MouseButton) {
-    window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position: p, modifiers: Modifiers::default(), click_count: 1 }), cx);
+
+fn press(window: &mut Window, cx: &mut gpui::App, p: Point<Pixels>, button: MouseButton, click_count: usize, modifiers: Modifiers) {
+    window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: p, pressed_button: None, modifiers }), cx);
+    window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button, position: p, modifiers, click_count, first_mouse: false }), cx);
+}
+fn pull(window: &mut Window, cx: &mut gpui::App, p: Point<Pixels>, modifiers: Modifiers) {
+    window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: p, pressed_button: Some(MouseButton::Left), modifiers }), cx);
+}
+fn release(window: &mut Window, cx: &mut gpui::App, p: Point<Pixels>, button: MouseButton, modifiers: Modifiers) {
+    window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position: p, modifiers, click_count: 1 }), cx);
 }
 
 async fn run(main: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncApp) -> anyhow::Result<()> {
@@ -91,7 +104,8 @@ async fn run(main: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncApp)
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
         let (command, rest) = line.split_once(' ').unwrap_or((line, ""));
         let rest = rest.trim();
-        let words: Vec<&str> = rest.split_whitespace().collect();
+        let mut words: Vec<&str> = rest.split_whitespace().collect();
+        let modifiers = held(&mut words);
         let (window, command) = match command.strip_prefix("call") {
             Some(command) => {
                 let call = cx.update(|cx| cx.windows()).into_iter().find(|w| *w != main);
@@ -200,11 +214,16 @@ async fn run(main: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncApp)
                     other => log::warn!("no dialog called {other}"),
                 }
             })?,
-            "key" => {
+            "key" | "tap" => {
                 for k in words {
                     // The parser wants a static string; the driver exits within the minute.
                     let k = Keystroke::parse(Box::leak(k.to_owned().into_boxed_str())).map_err(|e| anyhow::anyhow!("{e}"))?;
-                    window.update(cx, |_, w, cx| w.dispatch_keystroke(k, cx))?;
+                    window.update(cx, |_, w, cx| {
+                        w.dispatch_keystroke(k.clone(), cx);
+                        if command == "tap" {
+                            w.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: k }), cx);
+                        }
+                    })?;
                     frames(main, 16, cx).await?;
                 }
             }
@@ -222,7 +241,7 @@ async fn run(main: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncApp)
                 let v = at(&words)?;
                 let p = point(px(v[0]), px(v[1]));
                 window.update(cx, |_, w, cx| {
-                    w.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: p, pressed_button: None, modifiers: Modifiers::default() }), cx)
+                    w.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: p, pressed_button: None, modifiers }), cx)
                 })?;
             }
             "click" | "dclick" | "rclick" => {
@@ -230,26 +249,35 @@ async fn run(main: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncApp)
                 let p = point(px(v[0]), px(v[1]));
                 let button = if command == "rclick" { MouseButton::Right } else { MouseButton::Left };
                 let times = if command == "dclick" { 2 } else { 1 };
-                window.update(cx, |_, w, cx| press(w, cx, p, button, times))?;
+                window.update(cx, |_, w, cx| press(w, cx, p, button, times, modifiers))?;
                 frames(main, 32, cx).await?;
-                window.update(cx, |_, w, cx| release(w, cx, p, button))?;
+                window.update(cx, |_, w, cx| release(w, cx, p, button, modifiers))?;
             }
-            "drag" => {
+            "drag" | "hold" => {
                 let v = at(&words)?;
                 let (a, b) = (point(px(v[0]), px(v[1])), point(px(v[2]), px(v[3])));
-                window.update(cx, |_, w, cx| press(w, cx, a, MouseButton::Left, 1))?;
+                window.update(cx, |_, w, cx| press(w, cx, a, MouseButton::Left, 1, modifiers))?;
                 for i in 1..=8 {
                     let f = i as f32 / 8.;
                     let p = point(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f);
-                    window.update(cx, |_, w, cx| {
-                        w.dispatch_event(
-                            PlatformInput::MouseMove(MouseMoveEvent { position: p, pressed_button: Some(MouseButton::Left), modifiers: Modifiers::default() }),
-                            cx,
-                        )
-                    })?;
+                    window.update(cx, |_, w, cx| pull(w, cx, p, modifiers))?;
                     frames(main, 16, cx).await?;
                 }
-                window.update(cx, |_, w, cx| release(w, cx, b, MouseButton::Left))?;
+                if command == "drag" {
+                    window.update(cx, |_, w, cx| release(w, cx, b, MouseButton::Left, modifiers))?;
+                }
+            }
+            "pull" | "drop" => {
+                let v = at(&words)?;
+                let p = point(px(v[0]), px(v[1]));
+                window.update(cx, |_, w, cx| pull(w, cx, p, modifiers))?;
+                if command == "drop" {
+                    window.update(cx, |_, w, cx| release(w, cx, p, MouseButton::Left, modifiers))?;
+                }
+            }
+            "keys" => {
+                let event = ModifiersChangedEvent { modifiers, capslock: Default::default() };
+                window.update(cx, |_, w, cx| w.dispatch_event(PlatformInput::ModifiersChanged(event), cx))?;
             }
             "scroll" => {
                 let v = at(&words)?;
