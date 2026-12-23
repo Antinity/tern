@@ -131,7 +131,7 @@ pub fn all(cx: &App) -> Vec<Cmd> {
             run: Rc::new(move |window, cx| nav::shell(window, cx, move |s, window, cx| s.open_settings(section, window, cx))),
         });
     }
-    for (&mode, icon) in Mode::ALL.iter().zip(["circle-dashed", "sun", "moon"]) {
+    for (&mode, icon) in Mode::ALL.iter().zip(["desktop", "sun", "moon"]) {
         let title = format!("Mode: {}", mode.label());
         out.push(pick(icon, title, "Light or dark", &["theme", "dark mode", "light mode"], look.a.mode == mode, move |s| s.appearance.mode = mode));
     }

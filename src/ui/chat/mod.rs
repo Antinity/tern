@@ -1607,7 +1607,7 @@ fn chat_menu(jid: &str, at: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         .item("chart-bar", "Statistics", with(extras::stats))
         .item("export", "Export chat", with(extras::export))
         .line()
-        .item("circle-dashed", "Clear messages", move |window, cx| {
+        .item("backspace", "Clear messages", move |window, cx| {
             let j = j1.clone();
             nav::confirm(
                 "Clear all messages?",

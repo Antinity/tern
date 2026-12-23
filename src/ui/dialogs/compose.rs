@@ -104,7 +104,7 @@ impl Render for Poll {
         let entity = cx.entity();
         dialog("New poll", 440., cx)
             .child(labelled("Question", field(&self.question, None, cx), cx))
-            .child(labelled("Options", col().gap(px(6.)).children(self.options.iter().map(|o| field(o, Some("circle-dashed"), cx))), cx).mt(px(4.)))
+            .child(labelled("Options", col().gap(px(6.)).children(self.options.iter().map(|o| field(o, Some("circle"), cx))), cx).mt(px(4.)))
             .when_some(answers.err(), |d, e| d.child(problem(e, cx)))
             .child(
                 row().mt(px(4.)).gap(px(12.)).child(grow().text_size(px(13.)).child("Allow several answers")).child(switch(
