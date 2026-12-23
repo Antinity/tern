@@ -485,6 +485,13 @@ impl Store {
         self.messages("WHERE m.chat = ?1 AND m.ts >= ?2 ORDER BY m.ts, m.rowid LIMIT 5000", &[&chat, &ts])
     }
 
+    /// The message after this one.
+    pub fn next_message(&self, chat: &str, id: &str) -> Result<Option<Message>> {
+        let after = "WHERE m.chat = ?1 AND (m.ts, m.rowid) > (SELECT ts, rowid FROM messages WHERE chat = ?1 AND id = ?2) \
+                     ORDER BY m.ts, m.rowid LIMIT 1";
+        Ok(self.messages(after, &[&chat, &id])?.pop())
+    }
+
     pub fn message(&self, chat: &str, id: &str) -> Result<Option<Message>> {
         Ok(self.messages("WHERE m.chat = ?1 AND m.id = ?2", &[&chat, &id])?.pop())
     }
@@ -1449,6 +1456,9 @@ mod tests {
         assert_eq!(last.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["m7", "m8", "m9"]);
         let prev = s.page_before(A, Some((last[0].ts, &last[0].id)), 3).unwrap();
         assert_eq!(prev.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["m4", "m5", "m6"]);
+        assert_eq!(s.next_message(A, "m4").unwrap().unwrap().id, "m5");
+        assert_eq!(s.next_message(A, "m5").unwrap().unwrap().id, "m6");
+        assert!(s.next_message(A, "m9").unwrap().is_none());
     }
 
     #[test]

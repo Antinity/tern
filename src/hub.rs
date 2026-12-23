@@ -91,6 +91,8 @@ pub struct Hub {
 
     player: Player,
     pub playing: Option<NowPlaying>,
+    /// The note asked for last; reading it from the disk takes a moment.
+    wanted: Option<(String, String)>,
     ticker: Option<Task<()>>,
 
     dirty_since: Option<Instant>,
@@ -165,6 +167,7 @@ impl Hub {
                 open: None,
                 player: Player::default(),
                 playing: None,
+                wanted: None,
                 ticker: None,
                 dirty_since: None,
                 reload: None,
@@ -415,14 +418,23 @@ impl Hub {
             return;
         }
         let (chat, id, path) = (chat.to_owned(), id.to_owned(), path.to_owned());
+        self.wanted = Some((chat.clone(), id.clone()));
         let speed = cx.settings().voice_speed;
-        let decode = cx.background_spawn(async move { audio::decode(&path) });
+        let decode = cx.background_spawn(async move {
+            let samples = audio::decode(&path)?;
+            let stretched = audio::stretch(&samples, speed);
+            anyhow::Ok((samples, stretched))
+        });
         cx.spawn(async move |this, cx| {
             let samples = decode.await;
             this.update(cx, |hub, cx| {
-                let started = samples.and_then(|s| {
+                // Another one was chosen meanwhile, or everything was stopped.
+                if hub.wanted.take_if(|(c, i)| *c == chat && *i == id).is_none() {
+                    return;
+                }
+                let started = samples.and_then(|(s, stretched)| {
                     let seconds = (s.len() as u32).div_ceil(audio::RATE);
-                    hub.player.play(format!("{chat}/{id}"), Arc::new(s), speed)?;
+                    hub.player.play_stretched(format!("{chat}/{id}"), Arc::new(s), stretched, speed)?;
                     Ok(seconds)
                 });
                 match started {
@@ -448,6 +460,7 @@ impl Hub {
     pub fn stop_voice(&mut self, cx: &mut Context<Self>) {
         self.player.stop();
         self.playing = None;
+        self.wanted = None;
         self.ticker = None;
         cx.emit(HubEvent::Voice);
         cx.notify();
@@ -503,9 +516,7 @@ impl Hub {
     fn play_next(&mut self, cx: &mut Context<Self>) {
         let Some(done) = self.playing.take() else { return };
         let Ok(Some(last)) = self.store.message(&done.chat, &done.id) else { return };
-        let after = self.store.page_from(&done.chat, last.ts).unwrap_or_default();
-        let next = after.iter().skip_while(|m| m.id != done.id).nth(1);
-        if let Some(m) = next
+        if let Ok(Some(m)) = self.store.next_message(&done.chat, &done.id)
             && m.kind == Kind::Voice
             && m.sender == last.sender
             && let Some(path) = m.detail.media.as_ref().and_then(|m| m.path.clone())
