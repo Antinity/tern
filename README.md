@@ -1,70 +1,261 @@
-<img src="assets/app/tern.png" width="72" alt="">
+<p align="center">
+  <img src="assets/app/tern.png" width="96" alt="">
+</p>
 
-# Tern
+<h1 align="center">Tern</h1>
 
-A fast, native WhatsApp client for Windows with the manners of a Mac app. Written in Rust with
-[GPUI](https://crates.io/crates/gpui) and [whatsapp-rust](https://github.com/oxidezap/whatsapp-rust).
-There is no browser inside and no server in between: Tern links to your phone as a companion device,
-like WhatsApp Web does, and keeps your messages in a database on your computer.
+<p align="center">A native WhatsApp client for Windows, written in Rust.</p>
 
-> Tern is an independent client. It is not made by, affiliated with or endorsed by WhatsApp or Meta.
-> WhatsApp does not support unofficial clients, and using one can put an account at risk.
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-22333b" alt="Licence: MIT"></a>
+  <a href="#install"><img src="https://img.shields.io/badge/Windows-10_and_11-22333b" alt="Runs on Windows 10 and 11"></a>
+  <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/Rust-1.100-22333b" alt="Written in Rust 1.100"></a>
+</p>
 
-![Tern in light mode, showing a group chat](docs/images/light.png)
+<p align="center">
+  <a href="#install">Install</a> · <a href="#make-it-yours">Make it yours</a> · <a href="#keyboard">Keyboard</a> ·
+  <a href="#privacy">Privacy</a> · <a href="#limits">Limits</a> · <a href="#build-from-source">Build from source</a>
+</p>
 
-## Try it
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/dark.png">
+  <img src="docs/images/light.png" alt="Tern with a group chat open: the list of chats on the left, the conversation on the right">
+</picture>
 
-```powershell
-tern.exe --demo
-```
+Tern is for people who want WhatsApp on a PC without a browser engine, and who want to decide for themselves
+what it looks like. It links to your phone as a companion device, as WhatsApp Web does, and is one program
+file that draws its own window with [GPUI](https://crates.io/crates/gpui), the toolkit of the Zed editor.
+The 0.1.0 release has its window up in about 1.5 seconds and uses about 143 MB of private memory.
+<!-- check: measure 0.2.0 the same way and replace both numbers and the version -->
 
-opens a made-up account, so you can look around before linking anything. Without `--demo`, Tern shows
-a code to scan from **WhatsApp > Settings > Linked devices > Link a device**, or gives you an
-eight-character code to type instead.
+> [!IMPORTANT]
+> Tern is unofficial. WhatsApp does not support other clients and may restrict accounts that use one.
+> Read [Limits](#limits) before you link an account you depend on.
 
-| Option | |
-|---|---|
-| `--demo` | A made-up account that never touches the network |
-| `--profile name` | A second account with its own window, archive and settings |
-| `--hidden` | Start in the tray |
+## What it does
 
-Everything lives in `%APPDATA%\Tern\<profile>`.
+### Write and read
+
+Text with formatting and mentions, replies, edits, reactions, polls, contacts, places, stickers, photos,
+videos, files and voice messages all go both ways. Point at the reactions of a message and a card shows
+who chose what.
+
+A message can wait: right-click the send button to schedule it, or turn on Undo send and every text stays
+with you for 3, 5 or 10 seconds before it leaves. Tern can also remind you of a message later. Texts you
+write often become snippets, which you call up with `/` and their shortcut.
+
+| ![The emoji picker above the message field](docs/images/emoji.png) | ![A photo opened large, with the other photos of the chat below it](docs/images/viewer.png) |
+|:---:|:---:|
+| Emoji and stickers, with a search | Photos and videos opened large; Windows can read the text in a picture |
+
+### Find and sort
+
+`Ctrl+K` goes to any chat or command. `Ctrl+Shift+F` searches every message on this computer and can narrow
+the results to photos, videos, documents or what you wrote yourself.
+
+Chats go into folders, favourites or the archive, and locked chats leave the list and ask for a passcode.
+Each chat can have its own notification rule, its own look and a private note. It can show who writes most
+and when, and it can be exported as a web page, as plain text or as JSON.
+
+### Call
+
+<img src="docs/images/call.png" align="right" width="300" alt="The small window of a call, with the picture of the other person and the buttons to mute and hang up">
+
+Tern makes voice and video calls with one person, and voice calls in groups.
+<!-- check: a call on a real account, in both directions -->
+A call has a small window of its own that stays in front of the others while you go on working. Somebody who
+calls you appears in the same place, where you can answer, decline or reply with a message. Microphone,
+loudspeaker and camera are chosen in the settings.
+
+<br clear="right">
+
+### Fit in with Windows
+
+Tern stays in the tray when you close it, can start with Windows, puts the number of unread messages on the
+taskbar and sends Windows notifications. Mentions and keywords of your choice reach you from muted chats too,
+and focus hours keep everything else quiet. `Ctrl` with `+` or `-` zooms the whole interface between 70 and
+200 percent, and a narrow window shows the list and the conversation one at a time.
+
+<p align="center"><img src="docs/images/narrow.png" width="380" alt="A narrow window that shows only the conversation"></p>
+
+A second account runs as a second Tern, with its own window, messages and settings. Add one from your
+profile picture, or start `tern.exe --profile name`.
 
 ## Make it yours
 
-Every visual decision is its own setting. Start from a style (WhatsApp, iMessage, Telegram, Signal,
-Messenger, Discord, Slack or Tern) and take each part from a different one: colours, bubble shape,
-which side your messages sit on, corner radius, width, density, avatars, where the time goes, how
-delivery is shown, reactions, wallpaper, composer, chat list, navigation and window buttons. Each part
-of the app also has its own motion, and all of it stops when Windows asks for less animation. A single
-chat can have a look of its own, and looks can be saved, exported and shared as a file.
+Start from a style and take each part from another one, or set it yourself. These are the same chat:
 
-## Build
+| | |
+|:---:|:---:|
+| ![The chat in the WhatsApp iPhone style](docs/images/style-whatsapp-iphone.png)<br>WhatsApp iPhone | ![The chat in the iMessage style](docs/images/style-imessage.png)<br>iMessage |
+| ![The chat in the Telegram style](docs/images/style-telegram.png)<br>Telegram | ![The chat in the Discord style](docs/images/style-discord.png)<br>Discord |
+| ![The chat in the Slack style](docs/images/style-slack.png)<br>Slack | ![The chat in the Tern style](docs/images/style-tern.png)<br>Tern |
 
-Needs the Visual Studio C++ build tools. The right compiler is chosen by `rust-toolchain.toml`.
+WhatsApp, Signal and Messenger are there as well. The appearance studio (`Ctrl+Shift+A`) then has a setting
+for every part:
+
+- **Colours**: 12 palettes, light or dark, and an accent colour of your own.
+- **Messages**: 7 bubble shapes, corner radius, width, spacing and text size, the side yours are on, and
+  where the time, the ticks and the reactions go.
+- **Background**: doodles drawn for Tern, dots, a grid, a gradient, a plain colour or your own picture.
+- **Window**: the shape of avatars, the chat list, the message field, the navigation as icons, labels or a
+  bottom bar, and window buttons in the manner of Windows or macOS.
+- **Emoji**: Twemoji is built in. Noto and OpenMoji are downloaded when you choose them, those of Windows and
+  Apple are used if their font is on your computer, and any other font or folder of pictures can be added.
+- **Motion**: a separate effect for messages, menus, panels, reactions and more, one speed, and an easing
+  curve that you pick from a list or draw. If Windows is set to show no animations, nothing moves.
+
+A single chat can have a look of its own. Looks can be saved, exported to a file and imported from one.
+
+![The appearance studio: a preview of a chat above the styles and settings](docs/images/studio.png)
+
+## Install
+
+Tern needs 64-bit Windows 10 or 11 and a phone with WhatsApp.
+
+1. Download `Tern-<version>-x64.zip` from [Releases](https://github.com/Antinity/tern/releases/latest) and
+   unzip it into a folder that can stay where it is.
+2. Run `tern.exe`. Windows SmartScreen will warn you, because the program is not signed: choose
+   **More info**, then **Run anyway**.
+3. On your phone, open WhatsApp and go to **Settings > Linked devices > Link a device**, then scan the code
+   that Tern shows. If you cannot scan it, choose **Link with a phone number instead** and type the code
+   Tern gives you on the phone.
+
+Your phone then sends your recent chats, which can take a few minutes. Older messages are asked for when you
+scroll up to them.
+
+Tern has no installer and does not look for updates. To update, quit it and replace the files; your messages
+are kept somewhere else, as described under [Privacy](#privacy).
+
+### Try it without an account
 
 ```powershell
-cargo build --release
+.\tern.exe --demo
 ```
 
-`cargo tst` runs the tests. `cargo dev` builds with the off-screen driver, which plays a script against
-the real interface and saves pictures without opening a window (see `src/shots.rs`):
+opens a made-up account with chats, groups, files and a call history. Nothing in it is sent anywhere, so
+every button can be tried. All pictures on this page show this account; its people are invented.
 
-```powershell
-.\target\debug\tern.exe --demo --shots script.txt out
-```
+## Keyboard
 
-[docs/PLAN.md](docs/PLAN.md) describes the architecture and [docs/DESIGN.md](docs/DESIGN.md) the design
-rules.
+| Keys | |
+|---|---|
+| `Ctrl+K` | Go to a chat or command |
+| `Ctrl+F` | Search in this chat |
+| `Ctrl+Shift+F` | Search all messages |
+| `Ctrl+N` | New chat |
+| `Ctrl+Tab`, `Ctrl+Shift+Tab` | Next chat, previous chat |
+| `Alt+Shift+Down` | Next unread chat |
+| `Up` | Edit your last message, when the message field is empty |
+| `Ctrl+Shift+A` | Appearance studio |
+| `Ctrl+Shift+H` | Discreet mode |
+| `Ctrl+/` | All shortcuts |
+
+<details>
+<summary>The rest</summary>
+
+| Keys | |
+|---|---|
+| `Ctrl+Shift+N` | New group |
+| `Ctrl+Shift+I` | Chat info |
+| `Ctrl+E` | Archive chat <!-- check: in the message field Ctrl+E now makes text monospace --> |
+| `Ctrl+Shift+M`, `P`, `U` | Mute chat, pin chat, mark as unread |
+| `Ctrl+1`, `2`, `3`, `4` | Chats, Status, Calls, Starred messages |
+| `Ctrl+,` | Settings |
+| `Ctrl+\` | Show or hide the chat list |
+| `Ctrl++`, `Ctrl+-`, `Ctrl+0` | Zoom in, zoom out, actual size |
+| `Ctrl+B`, `Ctrl+I`, `Ctrl+Shift+X` | Bold, italic, strikethrough |
+| `Esc` | Leave a reply, an edit or a search |
+| `Ctrl+Shift+L` | Lock Tern |
+| `Ctrl+Q` | Quit |
+
+</details>
+
+## Privacy
+
+What Tern keeps is in `%APPDATA%\Tern\main`, and in a folder beside it for each further account:
+
+| File | What is in it |
+|---|---|
+| `archive.db` | Messages, notes, folders and reminders, in an SQLite database |
+| `session.db` | The keys of this linked device |
+| `settings.json` | Your settings and saved looks |
+| `media`, `avatars` | Files you sent or downloaded, and profile pictures |
+| `%LOCALAPPDATA%\Tern\emoji` | Emoji fonts you downloaded, for all accounts |
+
+None of this is encrypted by Tern: whoever can read the files of your Windows account can read it. The
+passcode keeps people at this computer out of the window, not out of the files.
+
+Tern connects to WhatsApp's servers and to nothing else, with two exceptions. When you send a link, it visits
+that page to make the preview; **Settings > Chats > Link previews** turns this off. When you choose Noto or
+OpenMoji, it downloads that font from its project on GitHub. There is no telemetry, no crash reporting and
+no server of ours.
+
+- **Ghost mode** sends no read receipts, no typing and no online status from this computer. Your phone keeps
+  doing what it is set to do.
+- **Discreet mode** covers names, messages and pictures so that people beside you cannot read them.
+- **Hide from screenshots** leaves Tern out of screenshots, recordings and shared screens.
+- **Keep deleted messages** keeps what others delete readable for you, marked as deleted. It is off at first.
 
 ## Limits
 
-* Calls ring and can be declined, but not answered: there is no voice or video call in Tern.
-* WhatsApp does not send view-once media to linked devices.
-* Linking, sending and receiving on a real account have not been tested yet; see the first run as a trial.
-* Scheduled messages and reminders fire while Tern is running, including in the tray.
+**The risk.** WhatsApp does not support clients other than its own and may restrict or ban accounts that use
+them. Nothing in Tern can rule that out.
 
-## Licence
+**Its age.** This is an early version, tested mainly with the built-in demo account and with tests that run
+offline. Linking, messages and calls on a real account have seen little or no testing, so treat your first
+days with it as a trial. <!-- check: say what was tried on a real account once that has happened -->
 
-MIT. Fonts, icons and demo pictures have their own licences, listed in
-[THIRD_PARTY.md](THIRD_PARTY.md).
+**What WhatsApp does not give linked devices.** View-once messages can only be opened on the phone. The phone
+decides how much history it hands over. If you do not use WhatsApp on the phone for 14 days, WhatsApp unlinks
+the other devices.
+
+**What Tern does not do.** Group calls have no video. There is one call at a time; a second one rings on your
+phone only. Channels are not shown. Your own status updates can only be text. Scheduled messages and reminders
+wait while Tern is not running; in the tray it is. The interface is in English, and there is no ARM build.
+
+## Build from source
+
+You need [rustup](https://rustup.rs) and the C++ build tools of
+[Visual Studio](https://visualstudio.microsoft.com/visual-cpp-build-tools/) (the workload "Desktop
+development with C++"). `rust-toolchain.toml` pins the compiler, and rustup installs it on first use.
+
+```powershell
+git clone https://github.com/Antinity/tern
+cd tern
+cargo build --release
+.\target\release\tern.exe --demo
+```
+
+`scripts\package.ps1` makes the zip of a release. [CONTRIBUTING.md](CONTRIBUTING.md) has the shorter commands
+for development, the tests, and the driver that made the pictures on this page.
+
+## How it is built
+
+The interface and the connection run on threads of their own and share the archive. What arrives is written
+to the archive first; the interface is then told what changed and reads it from there.
+
+| Path | What it does |
+|---|---|
+| `src/wa` | Speaks to WhatsApp (`live`) or plays the made-up account (`demo`); both take the same commands |
+| `src/store.rs` | The archive: SQLite with full-text search |
+| `src/call` | Microphone, loudspeaker, echo cancelling and camera |
+| `src/ui` | The screens. `kit.rs` has the widgets and the grid they stand on |
+| `src/theme.rs`, `src/motion.rs` | Every choice of the studio, and what it leads to |
+| `src/emoji.rs` | The emoji sets, and drawing them |
+| `src/shots.rs` | Plays a script against the interface and takes pictures, for development |
+
+[docs/PLAN.md](docs/PLAN.md) goes into the architecture and [docs/DESIGN.md](docs/DESIGN.md) into the design
+rules. Ideas and bug reports are welcome as [issues](https://github.com/Antinity/tern/issues/new/choose).
+
+## Credits and licence
+
+Tern is under the [MIT licence](LICENSE). [whatsapp-rust](https://github.com/oxidezap/whatsapp-rust) does the
+talking to WhatsApp, [GPUI](https://crates.io/crates/gpui) and
+[gpui-component](https://crates.io/crates/gpui-component) the drawing, and [SQLite](https://sqlite.org) the
+storing. The typeface is [Inter](https://rsms.me/inter/), the icons are
+[Phosphor](https://phosphoricons.com), and the built-in emoji are Twemoji as packed by Mozilla. The photos of
+the demo are CC0 or in the public domain. [THIRD_PARTY.md](THIRD_PARTY.md) lists all of it with licences.
+
+Tern is not affiliated with, endorsed by or connected to WhatsApp or Meta; WhatsApp and Meta are their
+trademarks. The other names among the styles belong to their owners too and only say what a style resembles.

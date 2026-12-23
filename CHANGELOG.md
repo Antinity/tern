@@ -1,0 +1,65 @@
+# Changelog
+
+What changed for people who use Tern. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.2.0] - 2026-12-23
+
+### Added
+
+- Voice and video calls with one person, and voice calls in groups. A call has a small window of its own that
+  stays in front. Somebody who calls you appears there too, and you can answer, decline or reply with a message.
+- Settings for calls: microphone, loudspeaker, camera and ringtone, each with a way to try it.
+- Zoom for the whole interface, from 70 to 200 percent: `Ctrl` with `+`, `-` and `0`.
+- A choice of emoji: Twemoji, Noto, OpenMoji, the ones of Windows, Apple's from your own computer, or any font
+  or folder of pictures you have.
+- The style WhatsApp iPhone.
+- Easing: eight ways for movement to start and settle, one of which is a curve you draw yourself.
+- The conversation glides up when a message arrives. This can be turned off.
+- A card that shows who reacted with what, when the pointer rests on the reactions of a message.
+- A card behind your own picture, with your status, ghost mode, discreet mode and your other accounts.
+- Folders can be renamed and put in another order.
+- The licence texts of every library, in the download.
+
+### Changed
+
+- Headers, lists, buttons and the message field now stand on the same lines across all columns.
+- The doodles behind a conversation were drawn anew for Tern.
+- The bubble tail at the bottom has the shape it has on an iPhone.
+- Short notices appear in the top right corner instead of over the message field.
+- Discreet mode covers names, messages and pictures without changing the size of anything.
+- You are shown as online only while Tern is in front, not all day while it runs in the tray.
+
+### Fixed
+
+- Undo send gives a message back with its mentions and the message it answered. Scheduled messages and drafts
+  keep them too.
+- Polls that allow several answers are sent, and a poll is sent once even if the connection drops.
+- A message that WhatsApp refuses is shown as failed instead of sent.
+- Tern reconnects at once when the computer wakes up or the network returns, not up to 15 minutes later.
+- The first import of your history continues where it stopped if you quit Tern while it runs.
+- Edits and deletions that arrive before the message they belong to are no longer lost.
+- Guessing the passcode of locked chats is slowed down after five wrong tries, as it already was for the lock.
+- Files of messages that were deleted or have disappeared are deleted as well.
+- A damaged archive no longer keeps Tern from starting. The old file is kept beside the new one.
+
+## 0.1.0 - 2026-12-23
+
+The first version.
+
+- Linking with a QR code or a phone number, and a made-up account to look around in without one (`--demo`).
+- Chats and groups with formatted text, replies, edits, reactions, forwards, polls, contacts, places, stickers,
+  voice messages, photos, videos and documents, and status updates.
+- A search across all messages, folders, favourites, locked chats, starred messages, private notes, statistics
+  and export.
+- Scheduled messages, reminders, snippets and Undo send.
+- Eight styles with a setting for every part, a look for a single chat, and looks as files.
+- A passcode, ghost mode, discreet mode and a way to stay out of screenshots.
+- The tray, Windows notifications with keywords and focus hours, and several accounts side by side.
+- Incoming calls were shown and could be declined, but not answered.
+
+[Unreleased]: https://github.com/Antinity/tern/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Antinity/tern/releases/tag/v0.2.0
