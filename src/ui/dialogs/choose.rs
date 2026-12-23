@@ -97,8 +97,12 @@ fn everyone(job: &Job, cx: &App) -> Vec<Person> {
     let mut seen = HashSet::new();
     let mut out = vec![];
     let contacts = h.store.contacts().unwrap_or_default();
-    for c in h.chats.iter().filter(|c| !c.locked && (c.kind == ChatKind::Direct || (chats && c.kind == ChatKind::Group))) {
-        if taken.contains(&c.jid) || !seen.insert(c.jid.clone()) {
+    // The chat with myself is a place to write to, but I am nobody to add or to share.
+    let myself = matches!(job, Job::NewChat | Job::Forward { .. });
+    // Locked chats are not even hinted at, so they must not come back as contacts either.
+    seen.extend(h.chats.iter().filter(|c| c.locked).map(|c| c.jid.clone()));
+    for c in h.chats.iter().filter(|c| (c.kind == ChatKind::Direct || (chats && c.kind == ChatKind::Group))) {
+        if (!myself && h.is_me(&c.jid)) || taken.contains(&c.jid) || !seen.insert(c.jid.clone()) {
             continue;
         }
         let about = if c.is_group() {

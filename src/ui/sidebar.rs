@@ -10,9 +10,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
+    AnyElement, App, AppContext, AsyncApp, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Render, Role, ScrollHandle, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled,
-    Task, UniformListScrollHandle, Window, WindowControlArea, div, prelude::FluentBuilder, px, uniform_list,
+    Task, UniformListScrollHandle, WeakEntity, Window, WindowControlArea, div, prelude::FluentBuilder, px, uniform_list,
 };
 use gpui_component::input::{Enter, Escape, InputEvent, InputState, MoveDown, MoveUp};
 
@@ -25,7 +25,7 @@ use crate::theme::{ActiveLook, Controls, Effect};
 use crate::ui::kit::*;
 use crate::ui::nav::{self, ShellGlobal, Toast};
 use crate::ui::shell::{Shell, lights_width};
-use crate::ui::{Close, dialogs, fmt};
+use crate::ui::{Close, dialogs, fmt, lock};
 use crate::wa::Command;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +70,8 @@ struct Gate {
     input: Entity<InputState>,
     checking: bool,
     wrong: bool,
+    /// When the next code may be tried, after too many wrong ones here or on the lock screen.
+    until: i64,
     task: Option<Task<()>>,
 }
 
@@ -232,8 +234,24 @@ impl Sidebar {
         })
         .detach();
         input.read(cx).focus_handle(cx).focus(window, cx);
-        self.gate = Some(Gate { input, checking: false, wrong: false, task: None });
+        let until = lock::tries(cx).1;
+        let task = (until > now()).then(|| cx.spawn(async move |this, cx| Self::count_down(&this, cx).await));
+        self.gate = Some(Gate { input, checking: false, wrong: false, until, task });
         cx.notify();
+    }
+
+    /// Draws again until the next code may be tried.
+    async fn count_down(this: &WeakEntity<Self>, cx: &mut AsyncApp) {
+        loop {
+            cx.background_executor().timer(Duration::from_millis(500)).await;
+            let more = this.update(cx, |this, cx| {
+                cx.notify();
+                this.gate.as_ref().is_some_and(|g| g.until > now())
+            });
+            if !more.unwrap_or(false) {
+                break;
+            }
+        }
     }
 
     /// Checking takes long enough on purpose that it would be felt on the interface thread.
@@ -241,12 +259,13 @@ impl Sidebar {
         let stored = cx.settings().lock_code.clone();
         let Some(gate) = &mut self.gate else { return };
         let code = gate.input.read(cx).value().to_string();
-        let Some(stored) = stored.filter(|_| !gate.checking && !code.is_empty()) else { return };
+        let Some(stored) = stored.filter(|_| !gate.checking && !code.is_empty() && gate.until <= now()) else { return };
         gate.checking = true;
         let check = cx.background_spawn(async move { check_code(&code, &stored) });
         gate.task = Some(cx.spawn_in(window, async move |this, cx| {
             let right = check.await;
             this.update_in(cx, |this, window, cx| {
+                let (_, until) = lock::tried(right, cx);
                 if right {
                     this.gate = None;
                     this.place = Place::Locked;
@@ -254,18 +273,20 @@ impl Sidebar {
                     this.refresh(cx);
                     this.focus.focus(window, cx);
                 } else if let Some(g) = &mut this.gate {
-                    (g.checking, g.wrong) = (false, true);
+                    (g.checking, g.wrong, g.until) = (false, true, until);
                     g.input.update(cx, |s, cx| s.set_value("", window, cx));
                 }
                 cx.notify();
             })
             .ok();
+            Self::count_down(&this, cx).await;
         }));
         cx.notify();
     }
 
     fn gate(&self, gate: &Gate, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.look().t.clone();
+        let wait = gate.until - now();
         col()
             .size_full()
             .items_center()
@@ -282,12 +303,18 @@ impl Sidebar {
             .child(field(&gate.input, Some("lock"), cx).max_w(px(240.)).mt(px(6.)))
             .child(
                 div()
-                    .h(px(18.))
+                    .min_h(px(18.))
+                    .text_center()
                     .text_size(px(12.))
+                    .line_height(px(18.))
                     .text_color(t.danger)
                     .id("gate-error")
                     .role(Role::Alert)
-                    .when(gate.wrong, |el| el.child("That is not the right passcode.")),
+                    .map(|el| match () {
+                        _ if wait > 0 => el.child(lock::waiting(wait)),
+                        _ if gate.wrong => el.child("That is not the passcode."),
+                        _ => el,
+                    }),
             )
             .child(
                 row()
@@ -297,6 +324,7 @@ impl Sidebar {
                         button("gate-open", "Open")
                             .primary()
                             .busy(gate.checking)
+                            .disabled(wait > 0)
                             .on_click(cx.listener(|this, _, window, cx| this.try_code(window, cx))),
                     ),
             )
