@@ -461,7 +461,7 @@ impl Sidebar {
         }
     }
 
-    fn header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let hub = cx.hub();
         let name = match (self.place, self.filter) {
             (Place::Archived, _) => "Archived".to_owned(),
@@ -717,7 +717,7 @@ impl Render for Sidebar {
             }))
             .size_full()
             .min_h_0()
-            .child(self.header(window, cx))
+            .child(self.header(cx))
             .when(!gated, |el| {
                 el.child(
                     div()

@@ -349,7 +349,6 @@ impl Info {
     }
 
     fn settings_rows(&self, jid: &str, group: Option<&GroupInfo>, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.look().t.clone();
         let Some(chat) = self.chat.clone() else {
             return div().px(px(GUTTER)).py(px(8.)).child(hint("Write a first message to set up this chat.", cx)).into_any_element();
         };
