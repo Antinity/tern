@@ -13,6 +13,7 @@ use crate::settings::ActiveSettings;
 use crate::theme::ActiveLook;
 use crate::ui::dialogs::{area, caret_to_end};
 use crate::ui::kit::*;
+use crate::ui::lists::{followers, mute_channel, seal};
 use crate::ui::nav::{self, Menu};
 use crate::ui::sidebar::row::{ask_clear, ask_delete, ask_leave, has_left};
 use crate::ui::{dialogs, extras, fmt, viewer};
@@ -54,6 +55,9 @@ impl Info {
         let kind = ChatKind::of(&jid);
         let group = hub.read(cx).groups.get(&jid).cloned();
         let name = hub.read(cx).name(&jid);
+        if let Some(channel) = hub.read(cx).channel(&jid).cloned() {
+            return self.channel(&channel, cx);
+        }
         col()
             .id("about")
             .flex_1()
@@ -83,7 +87,7 @@ impl Info {
             .into_any_element()
     }
 
-    fn portrait(&self, jid: &str, name: &str, group: Option<&GroupInfo>, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn portrait(&self, jid: &str, name: &str, group: Option<&GroupInfo>, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.look().t.clone();
         let hub = cx.hub();
         let picture = self.chat.as_ref().and_then(|c| c.avatar.clone()).or_else(|| self.contact.as_ref().and_then(|c| c.avatar.clone()));
@@ -169,7 +173,10 @@ impl Info {
                 };
                 hint(text, cx).into_any_element()
             }
-            ChatKind::Channel => hint("Channel", cx).into_any_element(),
+            ChatKind::Channel => {
+                let known = hub.read(cx).channel(jid).map(|c| format!("Channel, {}", followers(&c.facts)));
+                hint(known.unwrap_or_else(|| "Channel".into()), cx).into_any_element()
+            }
             ChatKind::Broadcast => hint("Broadcast list", cx).into_any_element(),
         };
         let about = self.contact.as_ref().map(|c| c.about.clone()).filter(|a| !a.trim().is_empty() && ChatKind::of(jid) == ChatKind::Direct);
@@ -191,6 +198,7 @@ impl Info {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(shown(name, cx)),
                 )
+                .when(hub.read(cx).channel(jid).is_some_and(|c| c.facts.verified), |el| el.child(seal(18., cx)))
                 .when(may_edit, |el| {
                     let subject = name.to_owned();
                     el.child(icon_button("rename", "pencil-simple", "Rename group").size(26., 14.).on_click(cx.listener(move |this, _, window, cx| {
@@ -264,7 +272,7 @@ impl Info {
             .into_any_element()
     }
 
-    fn quick(&self, jid: &str, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn quick(&self, jid: &str, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.look().t.clone();
         let muted = self.chat.as_ref().is_some_and(|c| c.is_muted(now()));
         let pinned = self.chat.as_ref().is_some_and(|c| c.pinned != 0);
@@ -294,6 +302,7 @@ impl Info {
         let (mute, pin, look) = (jid.to_owned(), jid.to_owned(), jid.to_owned());
         // Nobody is told about what they write to themselves.
         let myself = cx.hub().read(cx).is_me(jid);
+        let channel = ChatKind::of(jid) == ChatKind::Channel;
         row()
             .px(px(GUTTER))
             .pt(px(18.))
@@ -310,7 +319,9 @@ impl Info {
             .when(!myself, |el| {
                 el.child(one("q-mute", if muted { "bell-slash-fill" } else { "bell" }, if muted { "Unmute" } else { "Mute" }, muted).on_click(
                     move |_, window, cx| {
-                        if muted {
+                        if channel {
+                            mute_channel(&mute, !muted, cx)
+                        } else if muted {
                             cx.hub().read(cx).send(Command::Mute { chat: mute.clone(), until: 0 })
                         } else {
                             dialogs::mute(mute.clone(), window, cx)
@@ -318,10 +329,10 @@ impl Info {
                     },
                 ))
             })
-            .child(
+            .children((!channel).then(|| {
                 one("q-pin", if pinned { "push-pin-fill" } else { "push-pin" }, if pinned { "Unpin" } else { "Pin" }, pinned)
-                    .on_click(move |_, _, cx| cx.hub().read(cx).send(Command::PinChat { chat: pin.clone(), on: !pinned })),
-            )
+                    .on_click(move |_, _, cx| cx.hub().read(cx).send(Command::PinChat { chat: pin.clone(), on: !pinned }))
+            }))
             .child(one("q-look", "palette", "Look", false).on_click(move |_, window, cx| extras::chat_look(look.clone(), window, cx)))
             .into_any_element()
     }
@@ -352,7 +363,7 @@ impl Info {
             .into_any_element()
     }
 
-    fn media_strip(&self, jid: &str, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn media_strip(&self, jid: &str, cx: &mut Context<Self>) -> AnyElement {
         let page = Page::Media(jid.to_owned());
         let count = if self.media_count == 0 { String::new() } else { fmt::thousands(self.media_count) };
         col()
@@ -645,7 +656,7 @@ impl Info {
 }
 
 /// Leads further. The drawing ends 3 px before its box does; it is the drawing that is on the gutter.
-fn chevron(cx: &App) -> gpui::Svg {
+pub(super) fn chevron(cx: &App) -> gpui::Svg {
     icon("caret-right", 13., cx.look().t.text3).mr(px(-3.))
 }
 

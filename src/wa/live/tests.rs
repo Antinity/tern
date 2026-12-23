@@ -257,6 +257,44 @@ async fn reactions_to_me_are_announced() {
 }
 
 #[tokio::test]
+async fn posts_are_filed_with_their_channel_and_not_among_the_chats() {
+    use whatsapp_rust::types::events::{NewsletterLiveUpdate, NewsletterLiveUpdateMessage, NewsletterLiveUpdateReaction};
+    const CHANNEL: &str = "120363000000000009@newsletter";
+    let f = fixture("channel").await;
+    let post = |id: &str, ts, text: &str| f.receive(CHANNEL, CHANNEL, None, id, ts, wa::Message::text(text));
+    post("A", 100, "I am followed by others");
+    assert!(f.app.store.message(CHANNEL, "A").unwrap().is_none());
+    f.app.store.follow(&ChannelFacts { jid: CHANNEL.into(), name: "Museum".into(), ..Default::default() }, None).unwrap();
+    f.drain();
+    post("B", 101, "Open until 17:00");
+    assert!(f.drain().contains(&Out::Arrived { chat: CHANNEL.into(), id: "B".into(), mentions_me: false }));
+    // A change comes as the same post in other words, and is no new one.
+    post("B", 101, "Open until 18:00");
+    assert!(!f.drain().iter().any(|e| matches!(e, Out::Arrived { .. })));
+    let m = f.message(CHANNEL, "B");
+    assert_eq!((m.text.as_str(), m.edited, m.sender_name.as_str(), m.is_post()), ("Open until 18:00", true, "Museum", true));
+    assert_eq!(f.app.store.channels(ME).unwrap()[0].chat.unread, 1);
+    assert!(f.app.store.chats(ME).unwrap().is_empty());
+
+    // Its number is known from the next page of the history on, and then its reactions can be told apart.
+    f.app.store.update_detail(CHANNEL, "B", |d| d.post = Some(Post { number: 118, ..Default::default() })).unwrap();
+    let liked = NewsletterLiveUpdateReaction::builder().code("👍".to_owned()).count(12).build();
+    let counts = |number, reactions| NewsletterLiveUpdateMessage::builder().server_id(number).reactions(reactions).build();
+    let update = NewsletterLiveUpdate::builder().newsletter_jid(CHANNEL.parse::<Jid>().unwrap()).messages(vec![counts(118, vec![liked]), counts(7, vec![])]).build();
+    f.app.on_event(Arc::new(Event::NewsletterLiveUpdate(update)), f.client.clone());
+    assert_eq!(f.message(CHANNEL, "B").detail.post.unwrap().reactions, [("👍".to_owned(), 12)]);
+    assert_eq!(f.drain(), [Out::Messages(CHANNEL.into())]);
+
+    // Without a connection nothing pretends to have been sent, and a star needs none.
+    f.app.launch(Command::React { chat: CHANNEL.into(), id: "B".into(), emoji: "🎉".into() }).await;
+    f.app.launch(Command::Mute { chat: CHANNEL.into(), until: 0 }).await;
+    f.app.launch(Command::Star { chat: CHANNEL.into(), id: "B".into(), on: true }).await;
+    assert_eq!(f.drain().iter().filter(|e| matches!(e, Out::Error(_))).count(), 2);
+    let m = f.message(CHANNEL, "B");
+    assert!(m.reactions.is_empty() && m.starred && f.app.store.channels(ME).unwrap()[0].chat.is_muted(now()));
+}
+
+#[tokio::test]
 async fn mentions_and_replies_in_groups_are_for_me() {
     let f = fixture("mention").await;
     let mut context = wa::ContextInfo::default();

@@ -117,7 +117,7 @@ pub(super) fn area(state: &Entity<TextareaState>, height: f32, label: &'static s
 }
 
 /// Why something cannot go ahead, right where it was typed.
-fn problem(text: impl Into<gpui::SharedString>, cx: &App) -> AnyElement {
+pub(super) fn problem(text: impl Into<gpui::SharedString>, cx: &App) -> AnyElement {
     let t = &cx.look().t;
     row()
         .items_start()

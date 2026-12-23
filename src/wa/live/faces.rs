@@ -163,7 +163,7 @@ impl Live {
         std::iter::once(me).chain(real).filter(|jid| !jid.is_empty()).collect()
     }
 
-    fn face(&self, who: &str) -> Face {
+    pub(super) fn face(&self, who: &str) -> Face {
         self.keep(self.store.face(who)).unwrap_or_default()
     }
 

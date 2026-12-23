@@ -6,7 +6,7 @@
 //! size 1180 780          resize the window          zoom 1.6     draw everything larger, for a close look
 //! mode light|dark        style <name>      set <json of Settings fields>
 //! icon <picture file>    makes it the icon of the app, as if it had been chosen
-//! open <chat name>       pane chats|status|calls|starred   settings <section>
+//! open <chat name>       pane chats|status|calls|starred   settings <section>   (a channel is opened like a chat)
 //! dialog poll|contact|location|schedule|remind|mute|folders|chat-folders|status|forward|look|export|stats   opens it for the open chat
 //! dialog info|media|starred|message|viewer   opens that for the open chat
 //! key ctrl-k             type some text           tap enter    lets go of the key too, for a button that has the keyboard
@@ -158,7 +158,8 @@ async fn run(main: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncApp)
                 let jid = cx.update(|cx| {
                     let hub = cx.hub();
                     let h = hub.read(cx);
-                    h.chats.iter().find(|c| c.name.to_lowercase().contains(&rest.to_lowercase())).map(|c| c.jid.clone())
+                    let mut all = h.chats.iter().chain(h.channels.iter().map(|c| &c.chat));
+                    all.find(|c| c.name.to_lowercase().contains(&rest.to_lowercase())).map(|c| c.jid.clone())
                 });
                 let jid = jid.ok_or_else(|| anyhow::anyhow!("no chat called {rest}"))?;
                 window.update(cx, |_, w, cx| nav::open_chat(jid, w, cx))?;

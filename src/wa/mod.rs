@@ -142,6 +142,10 @@ pub enum Command {
     /// Looks a phone number up and answers with [`Event::Number`].
     FindNumber(String),
     PostStatus(String),
+    /// Looks up the channel behind a link and answers with [`Event::ChannelFound`].
+    FindChannel(String),
+    FollowChannel(String),
+    UnfollowChannel(String),
     SetName(String),
     SetAbout(String),
     SetPhoto(Option<PathBuf>),
@@ -174,6 +178,8 @@ pub enum Event {
     Group(GroupInfo),
     InviteLink { group: String, link: String },
     Number { query: String, jid: Option<String> },
+    /// What the link leads to: nothing when there is no such channel, or why it could not be looked up.
+    ChannelFound { query: String, found: Result<Option<FoundChannel>, String> },
     Privacy(Vec<(String, String)>),
     Syncing(Option<u32>),
     /// The phone answered a request for older messages.

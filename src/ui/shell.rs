@@ -436,7 +436,10 @@ impl Shell {
     fn with_chat(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&Chat) -> Command) {
         if let Some(c) = self.current(cx) {
             let command = f(&c);
-            cx.hub().read(cx).send(command);
+            // A channel can be muted. It is in no list that it could be pinned in or put away from.
+            if !c.is_channel() || matches!(command, Command::Mute { .. }) {
+                cx.hub().read(cx).send(command);
+            }
         }
     }
 
@@ -618,8 +621,10 @@ impl Render for Shell {
                 this.with_chat(cx, |c| Command::Mute { chat: c.jid.clone(), until: if c.is_muted(now()) { 0 } else { i64::MAX } })
             }))
             .on_action(cx.listener(|this, _: &MarkUnread, window, cx| {
-                this.with_chat(cx, |c| Command::MarkUnread(c.jid.clone()));
-                this.close_chat(window, cx)
+                if this.current(cx).is_some_and(|c| !c.is_channel()) {
+                    this.with_chat(cx, |c| Command::MarkUnread(c.jid.clone()));
+                    this.close_chat(window, cx)
+                }
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.show(Pane::Settings, window, cx)))
             .on_action(cx.listener(|this, _: &OpenStudio, window, cx| this.open_settings(Section::Appearance, window, cx)))
@@ -852,7 +857,7 @@ fn captions(t: &crate::theme::Tokens, window: &Window) -> gpui::Div {
 fn nav_items(cx: &App) -> [(Pane, &'static str, &'static str, u32); 4] {
     [
         (Pane::Chats, "chat-circle-dots", "Chats", cx.hub().read(cx).unread_total()),
-        (Pane::Status, "circle-dashed", "Status", 0),
+        (Pane::Status, "circle-dashed", "Updates", 0),
         (Pane::Calls, "phone", "Calls", 0),
         (Pane::Starred, "star", "Starred", 0),
     ]

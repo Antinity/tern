@@ -97,6 +97,20 @@ pub fn thousands(n: usize) -> String {
     out
 }
 
+/// A number where there is little room for it: "1.2K". What is too much is cut, so that nothing is promised.
+pub fn short(n: u64) -> String {
+    let (unit, sign) = match n {
+        0..1_000 => return n.to_string(),
+        1_000..1_000_000 => (1_000, "K"),
+        1_000_000..1_000_000_000 => (1_000_000, "M"),
+        _ => (1_000_000_000, "B"),
+    };
+    match (n / unit, n % unit * 10 / unit) {
+        (whole @ 0..10, tenth @ 1..) => format!("{whole}.{tenth}{sign}"),
+        (whole, _) => format!("{whole}{sign}"),
+    }
+}
+
 pub fn badge(n: u32) -> String {
     if n > 999 { "999+".into() } else { n.to_string() }
 }
@@ -161,5 +175,7 @@ mod tests {
         assert_eq!(plural(1, "photo"), "1 photo");
         assert_eq!(span(28_800), "8 hours");
         assert_eq!(badge(1200), "999+");
+        let shorter = [0, 999, 1_000, 1_299, 12_900, 999_999, 1_000_000, 2_560_000, 3_100_000_000].map(short);
+        assert_eq!(shorter, ["0", "999", "1K", "1.2K", "12K", "999K", "1M", "2.5M", "3.1B"]);
     }
 }

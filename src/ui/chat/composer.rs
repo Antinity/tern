@@ -665,7 +665,10 @@ impl Composer {
         let hub = hub.read(cx);
         let closed = |glyph, text: &str| Some(Closed { glyph, text: text.to_owned(), blocked: false });
         match ChatKind::of(&self.chat) {
-            ChatKind::Channel => return closed("megaphone", "Only the admins of this channel can post"),
+            ChatKind::Channel => {
+                let admin = hub.channel(&self.chat).is_some_and(|c| c.facts.admin);
+                return closed("megaphone", if admin { "Post to your channel from your phone" } else { "Only admins can post here" });
+            }
             ChatKind::Group => {
                 let g = hub.groups.get(&self.chat)?;
                 // A list without me says so; an empty one only that it is not known.
@@ -682,7 +685,7 @@ impl Composer {
         blocked.then(|| Closed { glyph: "prohibit", text: format!("You blocked {}", private(&hub.name(&self.chat), cx)), blocked })
     }
 
-    fn render_closed(&self, closed: Closed, look: &Look) -> Div {
+    fn render_closed(&self, closed: Closed, look: &Look, cx: &App) -> Div {
         let chat = self.chat.clone();
         let t = &look.t;
         row()
@@ -703,6 +706,7 @@ impl Composer {
                     cx.hub().read(cx).send(Command::Block { jid: chat.clone(), on: false });
                 }))
             })
+            .children((ChatKind::of(&self.chat) == ChatKind::Channel).then(|| row().flex_none().gap(px(8.)).children(crate::ui::lists::bar_buttons(&self.chat, cx))))
     }
 
     /// The message being answered or changed, over the field.
@@ -981,7 +985,7 @@ impl Render for Composer {
         let look = cx.look().with_chat(&over);
         let t = look.t.clone();
         if let Some(closed) = self.closed(cx) {
-            return self.render_closed(closed, &look).into_any_element();
+            return self.render_closed(closed, &look, cx).into_any_element();
         }
         let recording = self.voice.is_some();
         let above = col()

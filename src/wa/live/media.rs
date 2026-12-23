@@ -411,14 +411,18 @@ impl Live {
     }
 
     async fn fetch(&self, chat: &str, id: &str, limits: DownloadLimits) -> Result<String> {
-        const GONE: &str = "This file is no longer on WhatsApp's servers. Ask for it to be sent again.";
         let stored = self.keep(self.store.message(chat, id)).flatten().context("This message is no longer here.")?;
+        let gone = if stored.is_post() {
+            "This file is no longer on WhatsApp's servers."
+        } else {
+            "This file is no longer on WhatsApp's servers. Ask for it to be sent again."
+        };
         let media = stored.detail.media.context("This message has no file.")?;
         if let Some(path) = media.path.filter(|p| Path::new(p).exists()) {
             return Ok(path);
         }
         let raw = self.keep(self.store.raw(chat, id)).flatten();
-        let mut message = card::with_file(raw.and_then(|r| convert::decode(&r)).context(GONE)?.into_base_message());
+        let mut message = card::with_file(raw.and_then(|r| convert::decode(&r)).context(gone)?.into_base_message());
         let client = self.client()?;
         let name = if stored.kind == Kind::Document { media.file_name.as_str() } else { "" };
         let target = self.paths.media().join(local_name(id, &media.mime, name));
@@ -434,7 +438,7 @@ impl Live {
             Err(Failure::Other(error)) => return Err(error),
         }
         // Files leave the servers after a few weeks; the phone can put them back.
-        let key: [u8; 32] = relocate(&mut message, None).and_then(|k| k.try_into().ok()).context(GONE)?;
+        let key: [u8; 32] = relocate(&mut message, None).and_then(|k| k.try_into().ok()).context(gone)?;
         let (place, _) = self.locate(&client, chat, id).await?;
         let request = MediaReuploadRequest { target: place.reference()?, media_key: &key };
         let answer = client
@@ -442,11 +446,11 @@ impl Live {
             .request(&request)
             .await
             .say("This file has expired and your phone did not answer. Open WhatsApp on your phone and try again.")?;
-        let MediaRetryResult::Success { direct_path, .. } = answer else { bail!("{GONE}") };
+        let MediaRetryResult::Success { direct_path, .. } = answer else { bail!("{gone}") };
         relocate(&mut message, Some(direct_path));
         match self.save(&client, &message, &target, limits).await {
             Ok(()) => foreign(),
-            Err(Failure::Gone) => bail!("{GONE}"),
+            Err(Failure::Gone) => bail!("{gone}"),
             Err(Failure::Other(error)) => Err(error),
         }
     }

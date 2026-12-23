@@ -109,6 +109,9 @@ impl Live {
                 let _ = self.history.send((self.epoch.load(Ordering::SeqCst), event.clone()));
             }
             Event::Receipt(receipt) => self.on_receipt(receipt, client),
+            Event::NewsletterLiveUpdate(update) => self.on_counts(update),
+            // Followed, left, muted or renamed somewhere else.
+            Event::MexNotification(n) if n.op_name.contains("Newsletter") => self.channels_changed(),
             Event::ServerAck(ack) if ack.class.as_deref() == Some("message") => self.on_ack(ack),
 
             // ---- people -------------------------------------------------------------------
@@ -261,6 +264,9 @@ impl Live {
 
     pub(super) fn on_message(self: &Arc<Self>, inbound: &InboundMessage, live: bool, client: &Arc<Client>) {
         let info = &*inbound.info;
+        if info.source.chat.is_newsletter() {
+            return self.on_post(inbound, live);
+        }
         let id = info.id.to_string();
         let Some(from) = self.origin(&info.source, info.timestamp.as_secs(), live) else { return };
         if !from.mine && !info.push_name.is_empty() {

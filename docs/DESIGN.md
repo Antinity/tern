@@ -57,6 +57,8 @@ Check with `zoom 1.6` in the off-screen driver.
   failed, in a plain sentence, with a way to retry.
 * Everything clickable has hover, press, keyboard focus and disabled states, a role and an accessible
   name. The kit widgets already do. Icon-only buttons always name themselves.
+* A channel is no chat. It is in no list, count, badge or folder of chats and stays silent until it is unmuted; what
+  can be done with a message there is decided by `can` in `ui/chat`, and nothing that needs to write is offered.
 * Destructive actions ask first (`nav::confirm`) and the button says the verb: "Delete chat". What only
   others notice asks with `nav::propose`. Enter on a focused button is that button's, also in a dialog.
 * What opens above the window goes through `nav::{menu, popover, dialog, viewer}`: that keeps Tab inside it,

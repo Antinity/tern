@@ -8,6 +8,10 @@
 #   + emoji who who                                     reactions to the line above
 #   ? option = who who                                  poll votes
 #   < earlier text                                      what the line above said before it was edited
+#   == channel key | name                               starts a channel; everything in it is by `post`
+#   post flags: text                                    more flags: views= old next   (comes when scrolling up, or
+#                                                       while the channel is open)
+#   + emoji 1204 me     ? option = 312 me               in a channel only numbers are known, and whether I am in them
 
 person lena | Lena Vos | 31600000114 | crab | Runs on coffee and spite
 person tomek | Tomasz Zieliński | 31600000127 | | At work until 17:30
@@ -838,6 +842,152 @@ desk: Can I come Saturday at 11?
 me: Saturday 11 works. I'll send the address that morning
 @28 12:01
 desk: Very happy with it, thank you!
+
+== channel museum | Museum of Slow Machines
+%about Engines, looms, lifts and one very patient typewriter. Open Tuesday to Sunday from 10:00. We post when something turns again.
+%avatar wheels
+%verified
+%followers 48210
+%link 0029VaDEMOmuseumSLOW2026
+%created 640
+%unread 2
+@60 10:00
+post old views=22840: The ticket desk has a chair again. Thank you for all the letters about the chair
++ 👏 512
+@55 16:20
+post old views=24107: The loom on the second floor is resting. It has made four metres of grey since May and we feel it deserves a holiday
++ ❤️ 903
++ 😂 118
+@49 11:05
+post old views=25990: Question of the week from the visitors' book: "Which one is the exit?" The lift. It takes a while
++ 😂 1630 me
+@12 10:00
+post views=31240: *Good morning.* The museum is open again after the autumn clean. Every gear was brushed by two people with very small brushes
++ ❤️ 812
++ 👏 240
+@9 09:30
+post views=36904: !img engine | The difference engine turns again. It took eleven months, four hundred new teeth and a lot of patience. Come and hear it: it sounds like a polite typewriter
++ 😍 1204 me
++ 👏 611
++ ⚙️ 98
+@9 14:12
+post views=35410: To everybody who asks: yes, it can divide. No, it cannot do your taxes
++ 😂 2190
+@6 11:00
+post views=33875: !poll 1 Which machine should we wake up next? ; The bread slicer of 1931 ; The steam organ ; The very first lift
+? The bread slicer of 1931 = 1890
+? The steam organ = 3120 me
+? The very first lift = 902
++ 🙏 77
+@4 17:45
+post views=29560: !link https://example.com/slow-machines/night ; Night of the Slow Machines ; Saturday 10 January, 19:00 to midnight. Lamps off, engines on. ; venue | Tickets for the night opening are here: https://example.com/slow-machines/night
++ 🎉 1420
++ 🕯️ 66
+@2 10:15
+post views=27003: We are closed on 25 December and 1 January. On all other days the doors open at *10:00*
+< We are closed on 25 December. On all other days the doors open at *10:00*
++ 👍 640
+@-190
+post views=9120: !img spacewalk | New on the first floor: _Repairs with gloves on_. Everything in this room was mended by somebody who could not feel their fingers
++ 🚀 320
++ ❤️ 205
+@-34
+post views=2410: !video note | And the fastest thing we have ever shown. Four seconds, in the film room, with ear protection
++ 😮 142
+post next: The film room is full until 14:00. The typewriter has time for you
++ 😂 12
+
+== channel ferry | Noorderveer Ferries
+%about Timetable changes, storms and the occasional seal. For lost umbrellas, ask at the kiosk on the quay.
+%avatar sea
+%verified
+%followers 12408
+%link 0029VaDEMOferryNOORD2026
+%created 1210
+%notify
+%unread 1
+@52 06:05
+post old: The winter timetable starts on Sunday. The first boat leaves at 06:40 instead of 06:10
++ 👍 804
+@15 06:10
+post: Good morning. All boats sail on time today
++ 👍 212
+@8 12:30
+post: Storm warning for tonight. The last boat leaves at *20:30* instead of 23:15, so take an earlier one if you can
++ 👍 1402
++ 🙏 380 me
+@8 21:05
+post: The 20:30 is safely in. Thank you for being early, and to the lady with the biscuits: thank you as well
++ ❤️ 2251
+@5 08:20
+post: !doc ferries-2025.csv 0 | All crossings of 2025 in one table, for those who asked
++ 🤓 61
+@3 22:10
+post: !img launch | Seen from the deck of the 21:15. That is not one of our boats
++ 😮 1980
++ 😂 733 me
+@1 09:00
+post: !img fireworks | On New Year's Eve we sail until *02:00*. From the upper deck you can see all of it. Dress warmly, the bar only has soup
++ 🎆 1105
++ 🍲 94
+@-52
+post: The 14:20 is ten minutes late because of a seal on the ramp. It has been asked politely
++ 🦭 690
++ 😂 402
+post next: The seal has left. The 14:20 is on its way
++ 🎉 37
+
+== channel hall | Hall Oost Climbing
+%about New routes, opening hours and lost shoes. Kanaal side entrance after 20:00.
+%avatar grip
+%followers 2310
+%link 0029VaDEMOhallOOST20262
+%created 95
+@11 17:00
+post: New set on the slab: twelve problems, one of them rude. Tell us which
++ 💪 141
++ 😅 58
+@10 09:12
+post: !img goat | Our route setter, testing it
++ 😂 402 me
++ 🐐 120
+@7 18:30
+post: !result Which evening should we stay open longer? ; Tuesday ; Thursday ; Friday
+? Tuesday = 96
+? Thursday = 311 me
+? Friday = 140
++ 🎉 88
+@7 18:31
+post: So it is Thursday: from January we close at *23:30* on Thursdays
++ 👏 203
+@4 12:00
+post: !gif raccoon | Whoever keeps taking the chalk from the box at the entrance: we have you on camera
++ 😂 517
+@1 16:05
+post: !sticker goat
+@1 16:06
+post: Open on the 24th until 17:00, closed on the 25th, and back on the 26th at 10:00 for everybody who has had enough of sitting
++ 👍 164
++ ❤️ 41
+
+== channel sky | The Night Sky, Weekly
+%found
+%about One thing to look at every week, without a telescope and before you go to bed.
+%avatar earthrise
+%verified
+%followers 921044
+%link 0029VaDEMOskyWEEKLY20262
+%created 830
+@10 18:00
+post: This week: Jupiter, in the south after 21:00. It is the bright one that does not blink
++ ✨ 18204
+@3 18:00
+post: !img spacewalk | A reminder that somebody is up there right now, fixing something
++ ❤️ 40112
++ 🧑‍🚀 9023
+@-300
+post: Tonight: look east at 22:30. Orion is lying on its side, as you will be soon
++ 😴 7711
 
 == status
 @-1230

@@ -56,7 +56,7 @@ pub const KEYS: &[Shortcut] = &[
     writing::<Strike>("strikethrough", &["ctrl-shift-x"], "Strikethrough"),
     writing::<Code>("code", &["ctrl-shift-c"], "Code"),
     key::<ShowChats>("chats", "View", &["ctrl-1"], "Chats"),
-    key::<ShowStatus>("status", "View", &["ctrl-2"], "Status"),
+    key::<ShowStatus>("status", "View", &["ctrl-2"], "Updates"),
     key::<ShowCalls>("calls", "View", &["ctrl-3"], "Calls"),
     key::<ShowStarred>("starred", "View", &["ctrl-4"], "Starred messages"),
     key::<OpenSettings>("settings", "View", &["ctrl-,"], "Settings"),

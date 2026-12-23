@@ -67,13 +67,18 @@ impl Conversation {
     pub(super) fn who_card(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let who = self.who.as_ref()?;
         let m = self.msgs.iter().find(|m| m.id == who.id)?.clone();
-        let list = people(&m.reactions);
-        if list.is_empty() {
+        let look = self.ctx.look.clone();
+        // A channel says how many, and nobody who.
+        let (n, rows): (usize, Vec<_>) = if m.is_post() {
+            let marks = bubble::marks(&m);
+            (marks.iter().map(|k| k.count).sum::<u64>() as usize, marks.into_iter().enumerate().map(|(i, k)| self.counted(i, k, &m)).collect())
+        } else {
+            let list = people(&m.reactions);
+            (list.len(), list.into_iter().enumerate().map(|(i, r)| self.reactor(i, r, &m, cx)).collect())
+        };
+        if rows.is_empty() {
             return None;
         }
-        let look = self.ctx.look.clone();
-        let n = list.len();
-        let rows: Vec<_> = list.into_iter().enumerate().map(|(i, r)| self.reactor(i, r, &m, cx)).collect();
         let card = surface(&look)
             .id("who")
             .occlude()
@@ -102,9 +107,20 @@ impl Conversation {
     }
 
     fn reactor(&self, i: usize, r: &Reaction, m: &std::sync::Arc<Message>, cx: &App) -> AnyElement {
-        let t = &self.ctx.look.t;
         let name = if r.from_me { "You".to_owned() } else { private(&r.sender_name, cx) };
-        let (msg, emoji) = (m.clone(), r.emoji.clone());
+        let face = avatar(&r.sender, &r.sender_name, self.ctx.face(&r.sender, cx).as_deref(), 28.);
+        self.line(i, Some(face.into_any_element()), name, "Click to remove", r.emoji.clone(), r.from_me, m)
+    }
+
+    fn counted(&self, i: usize, k: bubble::Mark, m: &std::sync::Arc<Message>) -> AnyElement {
+        self.line(i, None, fmt::thousands(k.count as usize), "With yours. Click to remove", k.emoji, k.mine, m)
+    }
+
+    /// A line of the card. With one of mine it can be clicked, which `how` explains.
+    #[allow(clippy::too_many_arguments)]
+    fn line(&self, i: usize, face: Option<AnyElement>, title: String, how: &'static str, emoji: String, mine: bool, m: &std::sync::Arc<Message>) -> AnyElement {
+        let t = &self.ctx.look.t;
+        let msg = m.clone();
         row()
             .id(("reactor", i))
             .flex_none()
@@ -112,14 +128,14 @@ impl Conversation {
             .px(px(8.))
             .gap(px(10.))
             .rounded(px(8.))
-            .child(avatar(&r.sender, &r.sender_name, self.ctx.face(&r.sender, cx).as_deref(), 28.))
+            .children(face)
             .child(
                 grow()
-                    .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).text_color(t.text).child(words(name)))
-                    .when(r.from_me, |el| el.child(div().text_size(px(11.)).line_height(px(14.)).text_color(t.text2).child("Click to remove"))),
+                    .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).text_color(t.text).child(words(title)))
+                    .when(mine, |el| el.child(div().text_size(px(11.)).line_height(px(14.)).text_color(t.text2).child(how))),
             )
-            .child(crate::ui::kit::emoji(r.emoji.clone(), 20.))
-            .when(r.from_me, |el| {
+            .child(crate::ui::kit::emoji(emoji.clone(), 20.))
+            .when(mine, |el| {
                 el.border_1()
                     .border_color(gpui::transparent_black())
                     .px(px(7.))
