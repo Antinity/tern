@@ -1199,7 +1199,7 @@ pub fn field(input: &Entity<InputState>, glyph: Option<&str>, cx: &App) -> Div {
         .h(px(STRIP))
         .w_full()
         .px(px(10.))
-        .gap(px(8.))
+        .gap(px(10.))
         .rounded(px(8.))
         .bg(t.field)
         .text_size(px(13.))

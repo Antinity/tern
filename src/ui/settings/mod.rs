@@ -405,7 +405,7 @@ impl SettingsPane {
             .flex_none()
             // Two rows and the gap between them, so that the sections below stay on the lines.
             .h(px(2. * 40. + BEAT - 40.))
-            .px(px(7.))
+            .px(px(9.))
             .gap(px(12.))
             .rounded(px(10.))
             .border_1()
@@ -440,9 +440,10 @@ impl SettingsPane {
                 .id(s.label())
                 .flex_none()
                 .h(px(40.))
-                .gap(px(12.))
+                // Under the glass and the words of the search field above.
+                .gap(px(9.))
                 .when(narrow, |el| el.justify_center())
-                .when(!narrow, |el| el.px(px(7.)))
+                .when(!narrow, |el| el.px(px(16.)))
                 .rounded(px(10.))
                 .border_1()
                 .border_color(gpui::transparent_black())
@@ -454,8 +455,7 @@ impl SettingsPane {
                 .role(Role::Tab)
                 .aria_selected(on)
                 .aria_label(s.label())
-                // Below my picture the icons are centred on it and the labels start where my name does.
-                .child(if bottom { row().flex_none().w(px(FACE)).justify_center().child(glyph).into_any_element() } else { glyph.into_any_element() })
+                .child(glyph)
                 .when(!narrow, |el| {
                     el.child(div().font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).child(s.label()))
                 })

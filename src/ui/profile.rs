@@ -67,8 +67,8 @@ enum Entry {
     Line,
 }
 
-/// The picture; icons are centred below it, and labels start where the name does.
-const FACE: f32 = 44.;
+/// My picture. The icons below it start where it does, and the rows are those of every other menu.
+const FACE: f32 = 40.;
 
 struct Card {
     focus: FocusHandle,
@@ -169,9 +169,9 @@ impl Card {
         row()
             .id(label.clone())
             .track_focus(focus)
-            .h(px(36.))
-            .px(px(7.))
-            .gap(px(12.))
+            .h(px(34.))
+            .px(px(8.))
+            .gap(px(11.))
             .rounded(px(8.))
             .border_1()
             .border_color(gpui::transparent_black())
@@ -180,7 +180,7 @@ impl Card {
             .hover(move |s| s.bg(if danger { t.danger.opacity(0.12) } else { t.press }))
             .aria_label(label.clone())
             .when(danger, |el| el.text_color(t.danger))
-            .child(row().flex_none().w(px(FACE)).justify_center().child(icon(glyph, 18., ink)))
+            .child(icon(glyph, 17., ink))
             .child(grow().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label))
     }
 }
@@ -210,7 +210,7 @@ impl Render for Card {
             .into_iter()
             .filter_map(|entry| {
                 Some(match entry {
-                    Entry::Line => div().h(px(1.)).mx(px(8.)).my(px(7.)).bg(t.line).into_any_element(),
+                    Entry::Line => div().h(px(1.)).mx(px(9.)).my(px(5.)).bg(t.line).into_any_element(),
                     Entry::Do { glyph, label, danger, run } => self
                         .row(&handles.next()?, glyph, label, danger, None, cx)
                         .role(Role::Button)
@@ -239,15 +239,15 @@ impl Render for Card {
             .on_key_down(cx.listener(Self::key))
             .role(Role::Dialog)
             .aria_label("Your profile")
-            .w(px(304.))
+            .w(px(264.))
             // With the border of the card and of a row, what is in the rows starts 16 from the edge.
-            .p(px(7.))
+            .p(px(6.))
             .child(
                 row()
-                    .px(px(8.))
-                    .pt(px(8.))
-                    .pb(px(12.))
-                    .gap(px(12.))
+                    .px(px(9.))
+                    .pt(px(9.))
+                    .pb(px(11.))
+                    .gap(px(11.))
                     .child(avatar(&me.jid, &me.name, self.face.as_deref(), FACE))
                     .child(
                         grow()

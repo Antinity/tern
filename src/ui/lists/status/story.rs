@@ -12,6 +12,7 @@ use gpui::{
 use gpui_component::input::{Escape, InputEvent, InputState};
 
 use super::{Person, mark_seen};
+use crate::audio;
 use crate::hub::{ActiveHub, HubEvent};
 use crate::model::*;
 use crate::settings::ActiveSettings;
@@ -22,11 +23,14 @@ use crate::ui::kit::*;
 use crate::ui::nav::{self, Toast};
 use crate::ui::Close;
 use crate::ui::sidebar::row::{first_name, line};
+use crate::video::{self, Playback};
 use crate::wa::Command;
 
 /// How long an update stays before the next one comes.
 const STAYS: Duration = Duration::from_secs(5);
 const TICK: Duration = Duration::from_millis(33);
+/// The same while a video plays, so that none of its pictures are left out.
+const FRAME: Duration = Duration::from_millis(12);
 /// A press shorter than this turns the page, a longer one only holds it.
 const TAP: Duration = Duration::from_millis(260);
 
@@ -67,6 +71,10 @@ pub struct Story {
     busy: bool,
     failed: bool,
     preview: Option<Arc<Image>>,
+    /// A video or a voice message plays by itself, and takes the time that it takes.
+    video: Option<Box<Playback>>,
+    voice: Option<(audio::Player, f32)>,
+    opening: Option<Task<()>>,
     /// Who saw this one, when it is mine, and whether they are listed.
     viewers: Vec<Viewer>,
     listing: bool,
@@ -118,12 +126,18 @@ impl Story {
         .detach();
         let clock = cx.spawn_in(window, async move |this, cx| {
             let mut last = Instant::now();
+            let mut pause = TICK;
             loop {
-                cx.background_executor().timer(TICK).await;
+                cx.background_executor().timer(pause).await;
                 let passed = last.elapsed();
                 last = Instant::now();
-                if this.update_in(cx, |this, window, cx| this.tick(passed, window, cx)).is_err() {
-                    break;
+                let going = this.update_in(cx, |this, window, cx| {
+                    this.tick(passed, window, cx);
+                    this.video.is_some()
+                });
+                match going {
+                    Ok(video) => pause = if video { FRAME } else { TICK },
+                    Err(_) => break,
                 }
             }
         });
@@ -137,14 +151,27 @@ impl Story {
             busy: false,
             failed: false,
             preview: None,
+            video: None,
+            voice: None,
+            opening: None,
             viewers: vec![],
             listing: false,
             reply,
             focus: cx.focus_handle(),
             _clock: clock,
         };
+        cx.on_release(|this, cx| this.quiet(cx)).detach();
         this.arrive(cx);
         this
+    }
+
+    /// Lets go of what was playing.
+    fn quiet(&mut self, cx: &mut App) {
+        (self.voice, self.opening) = (None, None);
+        if let Some(image) = self.video.take().and_then(|v| v.shown.clone()) {
+            // It may still be on screen until the next frame.
+            cx.defer(move |cx| cx.drop_image(image, None));
+        }
     }
 
     fn person(&self) -> Option<&Person> {
@@ -159,13 +186,18 @@ impl Story {
 
     /// Remembers that this update was seen and fetches what it needs.
     fn arrive(&mut self, cx: &mut Context<Self>) {
+        self.quiet(cx);
         self.spent = Duration::ZERO;
         self.failed = false;
         self.preview = None;
         self.listing = false;
         self.read_viewers(cx);
         let Some(m) = self.update().cloned() else { return };
-        let missing = m.kind.has_media() && self.file().is_none();
+        let away = |m: &Message| m.kind.has_media() && m.detail.media.as_ref().is_none_or(|f| f.path.is_none());
+        let missing = away(&m);
+        // The next one is fetched while this one is looked at, so that there is nothing to wait for.
+        let sizes: Vec<usize> = self.people.iter().map(|p| p.updates.len()).collect();
+        let next = turn(&sizes, self.who, self.at, 1).and_then(|(who, at)| self.people[who].updates.get(at)).filter(|m| away(m)).map(|m| m.id.clone());
         let hub = cx.hub();
         hub.update(cx, |h, cx| {
             if !m.from_me {
@@ -174,13 +206,74 @@ impl Story {
             if missing {
                 h.download(STATUS_CHAT, &m.id, cx);
             }
+            if let Some(id) = next {
+                h.download(STATUS_CHAT, &id, cx);
+            }
         });
+        self.play(cx);
         if m.has_thumb && (missing || m.kind != Kind::Image) {
             let thumb = hub.read(cx).store.thumb(STATUS_CHAT, &m.id).ok().flatten();
             self.preview = thumb.map(|b| Arc::new(Image::from_bytes(ImageFormat::Jpeg, b)));
         }
         cx.emit(Seen);
         cx.notify();
+    }
+
+    /// Starts a video or a voice message once its file is here.
+    fn play(&mut self, cx: &mut Context<Self>) {
+        let Some((kind, path)) = self.update().map(|m| m.kind).zip(self.file().map(PathBuf::from)) else { return };
+        let (seen, heard) = (matches!(kind, Kind::Video | Kind::Gif), matches!(kind, Kind::Voice | Kind::Audio));
+        if !(seen || heard) || self.opening.is_some() || cx.settings().discreet {
+            return;
+        }
+        // Two sounds at once help nobody.
+        if cx.hub().read(cx).is_voice_playing() {
+            cx.hub().update(cx, |h, cx| h.pause_voice(cx));
+        }
+        let (looping, source) = (kind == Kind::Gif, path.clone());
+        let opened = cx.background_spawn(async move { seen.then(|| video::open(source)) });
+        // A video without sound fails here, and is simply silent.
+        let samples = cx.background_spawn(async move { if looping { vec![] } else { audio::decode(&path).unwrap_or_default() } });
+        self.opening = Some(cx.spawn(async move |this, cx| {
+            match opened.await {
+                Some(Ok(source)) => {
+                    this.update(cx, |this, _| this.video = Some(Box::new(Playback::new(source, looping)))).ok();
+                }
+                Some(Err(error)) => {
+                    log::warn!("opening a video: {error:#}");
+                    this.update(cx, |this, cx| {
+                        this.failed = true;
+                        cx.notify()
+                    })
+                    .ok();
+                    return;
+                }
+                None => {}
+            }
+            let samples = samples.await;
+            this.update(cx, |this, cx| {
+                if let Some(video) = &mut this.video {
+                    return video.add_sound(samples);
+                }
+                let (mut player, seconds) = (audio::Player::default(), samples.len() as f32 / audio::RATE as f32);
+                match player.play("status".into(), Arc::new(samples), 1.) {
+                    Ok(()) if seconds > 0. => this.voice = Some((player, seconds)),
+                    _ => this.failed = true,
+                }
+                cx.notify()
+            })
+            .ok();
+        }));
+    }
+
+    /// How long this update is shown.
+    fn length(&self) -> Duration {
+        let own = match (&self.video, &self.voice) {
+            (Some(v), _) if self.update().is_some_and(|m| m.kind != Kind::Gif) => v.seconds() as f32,
+            (_, Some((_, seconds))) => *seconds,
+            _ => 0.,
+        };
+        if own > 0. { Duration::from_secs_f32(own) } else { STAYS }
     }
 
     fn read_viewers(&mut self, cx: &mut Context<Self>) {
@@ -204,6 +297,7 @@ impl Story {
         {
             *old = new;
             self.read_viewers(cx);
+            self.play(cx);
             cx.notify();
         }
     }
@@ -228,8 +322,40 @@ impl Story {
 
     fn tick(&mut self, passed: Duration, window: &mut Window, cx: &mut Context<Self>) {
         let writing = self.reply.read(cx).focus_handle(cx).is_focused(window) || !self.reply.read(cx).value().is_empty();
-        let waiting = self.update().is_some_and(|m| m.kind == Kind::Image) && self.file().is_none() && !self.failed;
-        if self.paused || self.listing || self.held.is_some() || self.busy || writing || waiting || !window.is_window_active() {
+        let hold = self.paused || self.listing || self.held.is_some() || self.busy || writing || !window.is_window_active();
+        if let Some(video) = &mut self.video {
+            let done = video.seconds() > 0. && video.position() >= video.seconds() - 0.03;
+            if video.is_playing() == hold && !(done && !hold) {
+                video.toggle();
+            }
+            let (changed, old) = video.tick();
+            let at = video.position();
+            old.into_iter().for_each(|image| cx.drop_image(image, Some(window)));
+            if changed {
+                cx.notify();
+            }
+            if self.update().is_some_and(|m| m.kind != Kind::Gif) {
+                self.spent = Duration::from_secs_f64(at.max(0.));
+                if done && !hold {
+                    self.step(1, window, cx);
+                }
+                return;
+            }
+        }
+        if let Some((player, seconds)) = &mut self.voice {
+            self.spent = Duration::from_secs_f32(player.progress() * *seconds);
+            if player.finished() && !hold {
+                return self.step(1, window, cx);
+            }
+            if player.is_playing() == hold {
+                let _ = player.toggle();
+            }
+            return cx.notify();
+        }
+        // The time only runs once there is something to look at.
+        let moving = self.update().is_some_and(|m| m.kind.has_media() && m.kind != Kind::Image && m.kind != Kind::Gif) && !cx.settings().discreet;
+        let waiting = self.update().is_some_and(|m| m.kind.has_media()) && (self.file().is_none() || moving) && !self.failed;
+        if hold || waiting {
             return;
         }
         // A laptop waking up must not skip everything at once.
@@ -295,7 +421,7 @@ impl Story {
 
     fn segments(&self, still: bool) -> impl IntoElement + use<> {
         let total = self.person().map_or(0, |p| p.updates.len());
-        let share = if still { 1. } else { (self.spent.as_secs_f32() / STAYS.as_secs_f32()).clamp(0., 1.) };
+        let share = if still { 1. } else { (self.spent.as_secs_f32() / self.length().as_secs_f32()).clamp(0., 1.) };
         let at = self.at;
         row().w_full().gap(px(4.)).children((0..total).map(move |i| {
             let filled = match i.cmp(&at) {
@@ -389,14 +515,14 @@ impl Story {
 
     fn picture(&self, m: &Message, cx: &mut Context<Self>) -> AnyElement {
         let white = gpui::white();
-        let source: Option<ImageSource> = match self.file().filter(|_| m.kind != Kind::Video && m.kind != Kind::Gif) {
+        let frame = self.video.as_ref().and_then(|v| v.shown.clone());
+        let source: Option<ImageSource> = match self.file().filter(|_| m.kind == Kind::Image) {
             Some(path) => Some(PathBuf::from(path).into()),
-            None => self.preview.clone().map(ImageSource::Image),
+            None => frame.clone().map(ImageSource::Render).or_else(|| self.preview.clone().map(ImageSource::Image)),
         };
         let discreet = cx.settings().discreet;
-        let playable = matches!(m.kind, Kind::Video | Kind::Gif | Kind::Voice | Kind::Audio);
-        let waiting = !playable && self.file().is_none();
-        let id = m.id.clone();
+        let heard = matches!(m.kind, Kind::Voice | Kind::Audio);
+        let waiting = !discreet && if m.kind == Kind::Image { self.file().is_none() } else { frame.is_none() && self.voice.is_none() };
         div()
             .relative()
             .size_full()
@@ -406,7 +532,8 @@ impl Story {
             .when_some(source.filter(|_| !discreet), |el, source| el.child(img(source).size_full().object_fit(ObjectFit::Contain)))
             .when(discreet, |el| el.child(icon("eye-slash", 40., white.opacity(0.6))))
             .when(waiting && !self.failed, |el| el.child(div().absolute().child(spinner(28., white, cx))))
-            .when(self.failed && self.file().is_none(), |el| {
+            .when(heard && !discreet && !waiting, |el| el.child(icon("microphone-fill", 72., white.opacity(0.9))))
+            .when(self.failed, |el| {
                 el.child(
                     col()
                         .absolute()
@@ -415,23 +542,8 @@ impl Story {
                         .p(px(18.))
                         .rounded(px(12.))
                         .bg(gpui::black().opacity(0.6))
-                        .child("This picture could not be loaded.")
+                        .child(if m.kind == Kind::Image { "This picture could not be loaded." } else { "This could not be played." })
                         .child(button("again", "Try again").primary().small().on_click(cx.listener(|this, _, _, cx| this.arrive(cx)))),
-                )
-            })
-            .when(playable && !discreet, |el| {
-                el.child(
-                    div().absolute().child(
-                        icon_button("play", "play-fill", "Play")
-                            .size(64., 28.)
-                            .round()
-                            .fill(gpui::black().opacity(0.55))
-                            .color(white)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.paused = true;
-                                nav::viewer(STATUS_CHAT, id.clone(), window, cx)
-                            })),
-                    ),
                 )
             })
             .into_any_element()
