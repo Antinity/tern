@@ -111,7 +111,7 @@ fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-b", Bold, here),
         KeyBinding::new("ctrl-i", Italic, here),
         KeyBinding::new("ctrl-shift-x", Strike, here),
-        KeyBinding::new("ctrl-e", Code, here),
+        KeyBinding::new("ctrl-shift-c", Code, here),
     ]);
 }
 
@@ -837,7 +837,7 @@ impl Composer {
             ("text-b", "Bold", "Ctrl+B", |this, w, cx| this.mark("*", w, cx)),
             ("text-italic", "Italic", "Ctrl+I", |this, w, cx| this.mark("_", w, cx)),
             ("text-strikethrough", "Strikethrough", "Ctrl+Shift+X", |this, w, cx| this.mark("~", w, cx)),
-            ("code", "Code", "Ctrl+E", |this, w, cx| this.mark("`", w, cx)),
+            ("code", "Code", "Ctrl+Shift+C", |this, w, cx| this.mark("`", w, cx)),
             ("list-bullets", "List", "", |this, w, cx| this.change_text(text::toggle_list, w, cx)),
         ];
         row().gap(px(2.)).children(tools.into_iter().map(|(glyph, label, keys, run)| {

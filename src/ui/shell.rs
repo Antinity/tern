@@ -48,6 +48,8 @@ struct Here {
     pane: Pane,
     /// A panel is open beside the conversation.
     panel: bool,
+    /// The list is all there is beside the navigation, in a narrow window.
+    alone: bool,
 }
 impl gpui::Global for Here {}
 
@@ -65,6 +67,8 @@ pub struct Shell {
     lock: Option<Entity<Lock>>,
     pub layers: Entity<Layers>,
     sidebar_open: bool,
+    /// Which of the two a narrow window shows: the list, or the chat that is open.
+    list_in_front: bool,
     resizing: bool,
     last_input: Instant,
     /// Saving the window's place while it is being dragged would write the file hundreds of times.
@@ -89,7 +93,12 @@ impl Shell {
             cx.subscribe_in(&hub, window, Self::on_hub),
             cx.observe_window_activation(window, |this, window, cx| this.sync_open(window, cx)),
             cx.observe_window_appearance(window, |_, _, cx| cx.defer(apply_look)),
-            cx.observe_window_bounds(window, |this, window, cx| this.remember_place(window, cx)),
+            // What had the keyboard is not on screen any more: without this, no shortcut would work.
+            cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx)),
+            cx.observe_window_bounds(window, |this, window, cx| {
+                this.sync_open(window, cx);
+                this.remember_place(window, cx)
+            }),
         ];
         let lock = cx.settings().lock_code.is_some().then(|| cx.new(|cx| Lock::new(window, cx)));
         // Locks after a while without input, checked often enough to feel exact.
@@ -123,6 +132,7 @@ impl Shell {
             lock,
             layers,
             sidebar_open: true,
+            list_in_front: true,
             resizing: false,
             last_input: Instant::now(),
             settle: None,
@@ -152,7 +162,7 @@ impl Shell {
                         });
                     }
                 };
-                nav::toast(Toast::new("Message sent").icon("paper-plane-right").lasts(wait).action("Undo", undo), window, cx);
+                nav::toast(Toast::new("Sending").icon("paper-plane-right").lasts(wait).action("Undo", undo), window, cx);
             }
             _ => {}
         }
@@ -179,7 +189,8 @@ impl Shell {
 
     /// The hub marks messages read only while this window is in front, unlocked, with the chat open.
     fn sync_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let visible = window.is_window_active() && self.lock.is_none() && self.pane != Pane::Settings;
+        let behind = is_narrow(window) && self.list_in_front;
+        let visible = window.is_window_active() && self.lock.is_none() && self.pane != Pane::Settings && !behind;
         let open = self.chat.as_ref().filter(|_| visible).map(|c| c.read(cx).jid().to_owned());
         cx.hub().update(cx, |h, cx| h.set_open(open, cx));
     }
@@ -212,6 +223,7 @@ impl Shell {
         if self.pane == Pane::Settings {
             self.pane = Pane::Chats;
         }
+        self.list_in_front = false;
         match self.chat.clone().filter(|c| c.read(cx).jid() == jid) {
             Some(chat) => {
                 chat.update(cx, |c, cx| {
@@ -258,6 +270,7 @@ impl Shell {
     pub fn show(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
         self.pane = pane;
         self.sidebar_open = true;
+        self.list_in_front |= pane != Pane::Settings;
         match pane {
             Pane::Status if self.status.is_none() => self.status = Some(cx.new(|cx| StatusPane::new(window, cx))),
             Pane::Calls if self.calls.is_none() => self.calls = Some(cx.new(|cx| CallsPane::new(window, cx))),
@@ -400,7 +413,10 @@ impl Pane {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let here = Here { pane: self.pane, panel: self.info.is_some() };
+        let settings = self.pane == Pane::Settings;
+        let narrow = is_narrow(window);
+        let list_in_front = self.list_in_front || self.chat.is_none();
+        let here = Here { pane: self.pane, panel: self.info.is_some(), alone: narrow && list_in_front };
         if cx.try_global::<Here>() != Some(&here) {
             cx.set_global(here);
         }
@@ -429,12 +445,9 @@ impl Render for Shell {
         }
 
         let nav = look.a.nav;
-        let settings = self.pane == Pane::Settings;
         let width = cx.settings().sidebar_width.clamp(260., 460.);
-        // A narrow window shows either the list or the chat.
-        let narrow = window.viewport_size().width < px(760.);
-        let show_list = self.sidebar_open && !settings && !(narrow && self.chat.is_some());
-        let show_main = !(narrow && self.chat.is_none()) || settings;
+        let show_list = !settings && if narrow { list_in_front } else { self.sidebar_open };
+        let show_main = settings || !narrow || !list_in_front;
 
         let main = if settings {
             self.settings.clone().map_or_else(|| div().into_any_element(), |s| s.into_any_element())
@@ -493,8 +506,13 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &OpenShortcuts, window, cx| this.open_settings(Section::Shortcuts, window, cx)))
             .on_action(cx.listener(|this, _: &LockNow, window, cx| this.lock_now(window, cx)))
             .on_action(cx.listener(|_, _: &ToggleDiscreet, _, cx| cx.defer(|cx| change(cx, |s| s.discreet = !s.discreet))))
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
-                this.sidebar_open = !this.sidebar_open;
+            .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
+                if is_narrow(window) {
+                    this.list_in_front = !this.list_in_front;
+                    this.sync_open(window, cx);
+                } else {
+                    this.sidebar_open = !this.sidebar_open;
+                }
                 cx.notify()
             }))
             .on_action(cx.listener(|_, _: &ZoomIn, window, cx| zoom::by(1, window, cx)))
@@ -585,6 +603,11 @@ impl Render for Shell {
             .child(deferred(window_buttons(window, cx)).with_priority(60))
             .into_any_element()
     }
+}
+
+/// A window too narrow for the list and the conversation side by side.
+fn is_narrow(window: &Window) -> bool {
+    window.viewport_size().width < px(760.)
 }
 
 /// Closing hides to the tray when that is wanted, so messages keep arriving. Every way of closing the
@@ -831,6 +854,11 @@ pub fn captions_width(cx: &App) -> Pixels {
 /// [`captions_width`] for the conversation, which is not the rightmost column while a panel is open.
 pub fn chat_captions_width(cx: &App) -> Pixels {
     if cx.try_global::<Here>().is_some_and(|h| h.panel) { px(0.) } else { captions_width(cx) }
+}
+
+/// Space the header of the list leaves for the window buttons, when it is the only column.
+pub fn list_captions_width(cx: &App) -> Pixels {
+    if cx.try_global::<Here>().is_some_and(|h| h.alone) { captions_width(cx) } else { px(0.) }
 }
 
 /// Space the header of the leftmost column leaves for the lights of macOS. With a rail they are on the

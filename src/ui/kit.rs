@@ -191,12 +191,23 @@ pub fn find_all(text: &str, query: &str) -> Vec<Range<usize>> {
 
 // ---- tooltips ---------------------------------------------------------------------------------
 
+thread_local! {
+    /// A menu, dialog or picker is open above the window.
+    pub static COVERED: Cell<bool> = const { Cell::new(false) };
+    /// What is being laid out belongs to such a layer.
+    pub static ABOVE: Cell<bool> = const { Cell::new(false) };
+}
+
 struct Tip {
     text: SharedString,
     keys: Option<SharedString>,
+    above: bool,
 }
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if COVERED.get() && !self.above {
+            return div();
+        }
         let t = cx.look().t.clone();
         row()
             .gap(px(8.))
@@ -216,9 +227,12 @@ impl Render for Tip {
     }
 }
 /// For `.tooltip(tip("Search", Some("Ctrl+F")))`.
+///
+/// GPUI goes on showing the tooltip of a button that something has just been opened over, so a tooltip
+/// draws nothing while its button is covered.
 pub fn tip(text: impl Into<SharedString>, keys: Option<&str>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    let (text, keys) = (text.into(), keys.map(|k| SharedString::from(k.to_owned())));
-    move |_, cx| cx.new(|_| Tip { text: text.clone(), keys: keys.clone() }).into()
+    let (text, keys, above) = (text.into(), keys.map(|k| SharedString::from(k.to_owned())), ABOVE.get());
+    move |_, cx| cx.new(|_| Tip { text: text.clone(), keys: keys.clone(), above }).into()
 }
 
 // ---- buttons ----------------------------------------------------------------------------------
