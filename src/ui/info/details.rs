@@ -198,7 +198,7 @@ impl Info {
                     .children(receipts)
                     .children(earlier)
                     .child(gap(cx))
-                    .child(line("show", "chat-circle", "Show in chat", "", false, cx).on_click(move |_, window, cx| nav::open_message(chat.clone(), mid.clone(), window, cx)))
+                    .child(line("show", "chat-circle", if m.is_post() { "Show in the channel" } else { "Show in chat" }, "", false, cx).on_click(move |_, window, cx| nav::open_message(chat.clone(), mid.clone(), window, cx)))
                     .when(!body.is_empty(), |el| el.child(line("copy-text", "copy", "Copy text", "", false, cx).on_click(move |_, window, cx| nav::copy(body.clone(), "Text", window, cx))))
                     .child(line("copy-id", "identification-card", "Copy message ID", "", false, cx).on_click(move |_, window, cx| nav::copy(id.clone(), "Message ID", window, cx))),
             )
