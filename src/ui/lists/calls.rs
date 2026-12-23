@@ -312,7 +312,7 @@ fn step(rows: &[Row], from: Option<usize>, by: isize) -> Option<usize> {
 }
 
 impl Render for CallsPane {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let missed = self.missed_only;
         let body = if self.failed {
             nothing("warning-circle", "The call log could not be read", "Close Tern and open it again to try once more.", cx).into_any_element()
