@@ -9,13 +9,18 @@ $version = (Select-String '^version = "(.+)"' Cargo.toml | Select-Object -First 
 
 # The linker cannot write to a program that is running, but Windows lets it be renamed. The two names are
 # those of one file.
-foreach ($folder in @("$target\release", "$target\release\deps") + @(Get-Item "$target\release\build\tern\*\out")) {
-    Remove-Item "$folder\tern.exe.old-*" -ErrorAction SilentlyContinue
-    if (-not (Test-Path "$folder\tern.exe")) { continue }
-    try { [IO.File]::Open((Resolve-Path "$folder\tern.exe"), 'Open', 'ReadWrite', 'None').Close() }
-    catch { Rename-Item "$folder\tern.exe" "tern.exe.old-$PID" }
+function Move-RunningTern {
+    foreach ($folder in @("$target\release", "$target\release\deps") + @(Get-Item "$target\release\build\tern\*\out")) {
+        Remove-Item "$folder\tern.exe.old-*" -ErrorAction SilentlyContinue
+        if (-not (Test-Path "$folder\tern.exe")) { continue }
+        try { [IO.File]::Open((Resolve-Path "$folder\tern.exe"), 'Open', 'ReadWrite', 'None').Close() }
+        catch { Rename-Item "$folder\tern.exe" "tern.exe.old-$(Get-Random)" }
+    }
 }
+Move-RunningTern
 cargo build --release
+# It takes minutes, in which somebody may have started the last one.
+if ($LASTEXITCODE) { Move-RunningTern; cargo build --release }
 if ($LASTEXITCODE) { throw 'the build failed' }
 # Without the runtime library of Visual C++, which a new computer does not have.
 cargo rustc -p tern-setup --bin tern-setup --profile setup -- -C target-feature=+crt-static
