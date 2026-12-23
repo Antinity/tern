@@ -12,7 +12,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, anchored, deferred, div,
     point, prelude::FluentBuilder, px,
 };
-use gpui_base::motion::{Presence, Transition};
+use gpui_base::motion::Presence;
 
 use super::kit::*;
 use super::shell::Shell;
@@ -662,7 +662,7 @@ impl Render for MenuView {
             .children(menu.entries.iter().enumerate().map(|(i, e)| match e {
                 Entry::Line => div().h(px(1.)).mx(px(8.)).my(px(4.)).bg(t.line).into_any_element(),
                 Entry::Label(text) => {
-                    div().px(px(9.)).pt(px(6.)).pb(px(3.)).child(heading(text.clone(), cx)).into_any_element()
+                    div().px(px(8.)).pt(px(6.)).pb(px(3.)).child(heading(text.clone(), cx)).into_any_element()
                 }
                 Entry::Emoji { list, current, pick } => row()
                     .px(px(2.))

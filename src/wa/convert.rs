@@ -1,7 +1,6 @@
 //! Reads WhatsApp's protobuf messages into Tern's own types, and builds outgoing ones.
 
 use whatsapp_rust::prelude::*;
-use whatsapp_rust::protobuf::Message as _;
 
 use crate::model::*;
 

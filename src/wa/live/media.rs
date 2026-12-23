@@ -46,7 +46,6 @@ pub fn choose(mime: &str, as_document: bool) -> Kind {
 /// Copies, converts and measures a file. Blocking: run it off the network threads.
 pub fn prepare(upload: Upload, dir: &Path, id: &str) -> Result<Prepared> {
     match upload {
-        Upload::Image { bytes, caption } => photo(decode(Cursor::new(bytes))?, caption, dir, id),
         Upload::Voice { ogg, seconds, waveform } => {
             let path = dir.join(format!("{id}.ogg"));
             write(&path, &ogg)?;
