@@ -111,7 +111,7 @@ pub fn all(cx: &App) -> Vec<Cmd> {
             s.keep_deleted = !s.keep_deleted
         }),
         toggle("bell", "Notifications", "", &["alerts", "silence"], s.notify, |s| s.notify = !s.notify),
-        toggle("moon", "Quiet hours", "", &["focus", "do not disturb", "night"], s.focus_hours, |s| s.focus_hours = !s.focus_hours),
+        toggle("moon", "Focus hours", "", &["quiet hours", "do not disturb", "night"], s.focus_hours, |s| s.focus_hours = !s.focus_hours),
     ]);
     for (section, icon, name) in [
         (Section::Account, "user", "Account"),
@@ -138,7 +138,10 @@ pub fn all(cx: &App) -> Vec<Cmd> {
     for &style in Style::ALL {
         let title = format!("Style: {}", style.label());
         let words = &["theme", "look", "skin"];
-        out.push(pick("paint-brush", title, "Changes the whole look", words, false, move |s| {
+        // Light or dark is chosen apart from the style.
+        let mut whole = style.appearance();
+        whole.mode = look.a.mode;
+        out.push(pick("paint-brush", title, "Changes the whole look", words, whole == look.a, move |s| {
             let mode = s.appearance.mode;
             s.appearance = style.appearance();
             s.appearance.mode = mode;

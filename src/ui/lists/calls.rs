@@ -15,7 +15,7 @@ use crate::model::*;
 use crate::settings::ActiveSettings;
 use crate::theme::ActiveLook;
 use crate::ui::kit::*;
-use crate::ui::sidebar::row::{chat_menu, frame, line};
+use crate::ui::sidebar::row::{beside, chat_menu, frame, line};
 use crate::ui::{call, dialogs, fmt, nav};
 use crate::wa::Command;
 
@@ -35,6 +35,8 @@ pub struct CallsPane {
     focus: FocusHandle,
     /// The row the arrows are on.
     at: Option<usize>,
+    /// The list was reached with Tab, so its first call says so while none is chosen.
+    ready: bool,
     /// The row under the pointer, which offers to call back.
     over: Option<usize>,
     /// Counts the seconds of the call that is going on.
@@ -78,6 +80,7 @@ impl CallsPane {
             failed: false,
             focus: cx.focus_handle().tab_stop(true).tab_index(0),
             at: None,
+            ready: false,
             over: None,
             second: None,
         };
@@ -98,6 +101,8 @@ impl CallsPane {
             }
         };
         self.failed = false;
+        // A locked chat is not even hinted at outside of its own place, as in the search.
+        let calls: Vec<CallEntry> = calls.into_iter().filter(|c| !hub.chat(&c.chat).is_some_and(|k| k.locked)).collect();
         self.faces = calls
             .iter()
             .map(|c| {
@@ -167,18 +172,34 @@ impl CallsPane {
         }
     }
 
+    /// The row the keyboard acts on.
+    fn marked(&self) -> Option<usize> {
+        self.at.or_else(|| step(&self.rows, None, 1).filter(|_| self.ready))
+    }
+
+    fn open_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.marked() else { return };
+        let Some(place) = self.state.bounds_for_item(row) else { return };
+        if let Some(chat) = self.call_at(Some(row)).and_then(|c| cx.hub().read(cx).chat(&c.chat)) {
+            self.at = Some(row);
+            nav::menu(chat_menu(&chat, cx), beside(place, cx.look()), window, cx)
+        }
+    }
+
     fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // A button in a row that has the keyboard is pressed by Enter itself.
         if !self.focus.is_focused(window) {
             return;
         }
         match e.keystroke.key.as_str() {
-            "down" => self.at = step(&self.rows, self.at, 1),
-            "up" => self.at = step(&self.rows, self.at, -1),
-            "enter" => match self.call_at(self.at) {
+            "down" => self.at = step(&self.rows, self.marked(), 1),
+            "up" => self.at = step(&self.rows, self.marked(), -1),
+            "enter" => match self.call_at(self.marked()) {
                 Some(c) => nav::open_chat(c.chat.clone(), window, cx),
                 None => return,
             },
+            "menu" => self.open_menu(window, cx),
+            "f10" if e.keystroke.modifiers.shift => self.open_menu(window, cx),
             _ => return,
         }
         if let Some(i) = self.at {
@@ -211,7 +232,7 @@ impl CallsPane {
         let bad = call.missed && !call.from_me;
         let ink = if bad { t.danger } else { t.text2 };
         let what = format!("{what} {} call", if call.video { "video" } else { "voice" });
-        let chosen = self.at == Some(i) && self.focus.contains_focused(window, cx);
+        let chosen = self.marked() == Some(i) && self.focus.contains_focused(window, cx);
         let offers = chosen || self.over == Some(i);
         let when = fmt::time(call.ts, cx.settings().clock_24h);
         let inner = row()
@@ -314,6 +335,7 @@ fn step(rows: &[Row], from: Option<usize>, by: isize) -> Option<usize> {
 impl Render for CallsPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let missed = self.missed_only;
+        self.ready = self.focus.is_focused(window) && window.last_input_was_keyboard();
         let body = if self.failed {
             nothing("warning-circle", "The call log could not be read", "Close Tern and open it again to try once more.", cx).into_any_element()
         } else if self.rows.is_empty() && missed {

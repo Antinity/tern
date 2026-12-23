@@ -10,9 +10,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, AppContext, AsyncApp, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, Role, ScrollHandle, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled,
-    Task, UniformListScrollHandle, WeakEntity, Window, div, prelude::FluentBuilder, px, uniform_list,
+    AnyElement, App, AppContext, AsyncApp, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Pixels, Render, Role, ScrollHandle, ScrollStrategy, SharedString,
+    StatefulInteractiveElement, Styled, Task, UniformListScrollHandle, WeakEntity, Window, div, point, prelude::FluentBuilder, px,
+    size, uniform_list,
 };
 use gpui_component::input::{Enter, Escape, InputEvent, InputState, MoveDown, MoveUp};
 
@@ -93,6 +94,10 @@ pub struct Sidebar {
     search: Search,
     scroll: UniformListScrollHandle,
     chips: ScrollHandle,
+    scopes: ScrollHandle,
+    /// The keyboard's stops on the chips above the list, and the one that was last brought into sight.
+    stops: Vec<FocusHandle>,
+    in_sight: Option<usize>,
     known: HashSet<String>,
     fresh: Vec<(String, Instant)>,
 }
@@ -119,7 +124,7 @@ impl Sidebar {
         .detach();
         let mut this = Self {
             input,
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true).tab_index(0),
             filter: Filter::All,
             place: Place::Main,
             gate: None,
@@ -130,6 +135,9 @@ impl Sidebar {
             search: Search::default(),
             scroll: UniformListScrollHandle::new(),
             chips: ScrollHandle::new(),
+            scopes: ScrollHandle::new(),
+            stops: vec![],
+            in_sight: None,
             known: HashSet::new(),
             fresh: vec![],
         };
@@ -349,12 +357,35 @@ impl Sidebar {
 
     // ---- the keyboard ---------------------------------------------------------------------------
 
+    /// The row the keyboard acts on. The list shows the first one as such while nothing is chosen yet.
+    fn marked(&self) -> Option<usize> {
+        self.at.or(self.ready.then_some(0))
+    }
+
+    fn place_of(&self, row: usize, cx: &App) -> Option<Bounds<Pixels>> {
+        if self.search.is_on() {
+            return self.search.place_of(row);
+        }
+        let list = self.scroll.0.borrow().base_handle.clone();
+        let (all, high) = (list.bounds(), cx.look().row_height());
+        Some(Bounds::new(point(all.left(), all.top() + list.offset().y + high * row as f32), size(all.size.width, high)))
+    }
+
+    fn open_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(i) = self.marked() else { return };
+        let chat = if self.search.is_on() { self.search.chat_at(i) } else { self.rows.get(i) };
+        if let Some((chat, place)) = chat.cloned().zip(self.place_of(i, cx)) {
+            self.at = Some(i);
+            nav::menu(chat_menu(&chat, cx), row::beside(place, cx.look()), window, cx)
+        }
+    }
+
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
         let n = if self.search.is_on() { self.search.hits.len() } else { self.rows.len() };
         if n == 0 {
             return;
         }
-        let at = match self.at {
+        let at = match self.marked() {
             None if by > 0 => 0,
             None => n - 1,
             Some(i) => (i as isize + by).clamp(0, n as isize - 1) as usize,
@@ -371,7 +402,7 @@ impl Sidebar {
     fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.search.is_on() {
             self.open_hit(self.at.unwrap_or(0), window, cx);
-        } else if let Some(chat) = self.at.and_then(|i| self.rows.get(i)) {
+        } else if let Some(chat) = self.marked().and_then(|i| self.rows.get(i)) {
             nav::open_chat(chat.jid.clone(), window, cx);
         }
     }
@@ -398,12 +429,8 @@ impl Sidebar {
             "up" => self.step(-1, cx),
             // A focused button in here answers Enter itself.
             "enter" if self.focus.is_focused(window) => self.enter(window, cx),
-            "menu" | "f10" => {
-                if let Some(chat) = self.at.and_then(|i| self.rows.get(i)) {
-                    let at = window.mouse_position();
-                    nav::menu(chat_menu(chat, cx), at, window, cx)
-                }
-            }
+            "menu" => self.open_menu(window, cx),
+            "f10" if e.keystroke.modifiers.shift => self.open_menu(window, cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -499,13 +526,29 @@ impl Sidebar {
             )
     }
 
-    fn chips(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Gives each of `n` chips a stop for the keyboard, and scrolls to the one it is on: often there are more
+    /// than fit.
+    fn follow(&mut self, n: usize, chips: &ScrollHandle, window: &Window, cx: &mut Context<Self>) {
+        while self.stops.len() < n {
+            self.stops.push(cx.focus_handle().tab_stop(true).tab_index(0));
+        }
+        let on = self.stops.iter().position(|s| s.is_focused(window));
+        if on != self.in_sight {
+            self.in_sight = on;
+            if let Some(i) = on {
+                chips.scroll_to_item(i);
+            }
+        }
+    }
+
+    fn chips(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let hub = cx.hub();
         let (folders, unread) = {
             let h = hub.read(cx);
             let n = h.chats.iter().filter(|c| !c.archived && !c.locked && (c.unread > 0 || c.marked_unread)).count();
             (h.folders.clone(), n)
         };
+        self.follow(4 + folders.len(), &self.chips.clone(), window, cx);
         let t = cx.look().t.clone();
         let over = t.accent;
         let mut chips: Vec<AnyElement> = vec![];
@@ -514,6 +557,7 @@ impl Sidebar {
         {
             let on = self.filter == filter;
             let el = chip(label, label, on, cx)
+                .track_focus(&self.stops[chips.len()])
                 .when(filter == Filter::Unread && unread > 0, |el| {
                     el.child(
                         div().relative().top(drop(12.5, 11.)).text_size(px(11.)).text_color(if on { t.accent_ink } else { t.text3 }).child(unread.to_string()),
@@ -540,6 +584,7 @@ impl Sidebar {
             let name = f.name.clone();
             chips.push(
                 chip(SharedString::from(format!("folder-{}", f.id)), f.name.clone(), self.filter == filter, cx)
+                    .track_focus(&self.stops[chips.len()])
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let to = if this.filter == filter { Filter::All } else { filter };
                         this.choose(to, cx)
@@ -552,21 +597,20 @@ impl Sidebar {
                     .into_any_element(),
             );
         }
+        // The plus stands behind the last chip, and stays in sight when there are more than fit.
         row()
-            .id("chips")
             .flex_none()
             .w_full()
             .h(px(BEAT))
-            .gap(px(6.))
             .px(px(GUTTER))
-            .overflow_x_scroll()
-            .track_scroll(&self.chips)
-            .children(chips)
+            .child(row().id("chips").min_w_0().h_full().gap(px(6.)).overflow_x_scroll().track_scroll(&self.chips).children(chips))
             .child(
-                icon_button("folders", "plus", "Folders")
-                    .size(28., 15.)
-                    .round()
-                    .on_click(|_, window, cx| dialogs::folders(None, window, cx)),
+                div().flex_none().ml(px(2.)).mr(px((15. - 28.) / 2.)).child(
+                    icon_button("folders", "plus", "Folders")
+                        .size(28., 15.)
+                        .round()
+                        .on_click(|_, window, cx| dialogs::folders(None, window, cx)),
+                ),
             )
     }
 
@@ -653,21 +697,18 @@ impl Sidebar {
 
     fn list(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.rows.is_empty() {
-            return div().flex_1().min_h_0().child(self.nothing(cx)).into_any_element();
+            return div().size_full().child(self.nothing(cx)).into_any_element();
         }
         div()
             .id("chat-list")
-            .flex_1()
-            .min_h_0()
+            .size_full()
             .role(Role::List)
             .aria_label("Chats")
             .child(
                 uniform_list(
                     "rows",
                     self.rows.len(),
-                    cx.processor(|this, range: std::ops::Range<usize>, window, cx| {
-                        // Reached with Tab, the list shows where the arrows will start.
-                        this.ready = this.focus.is_focused(window) && window.last_input_was_keyboard();
+                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
                         range.filter_map(|i| this.rows.get(i).cloned().map(|c| this.chat_row(i, &c, cx))).collect::<Vec<_>>()
                     }),
                 )
@@ -695,20 +736,19 @@ impl Render for Sidebar {
             }
         }
         let searching = self.search.is_on();
+        // Reached with Tab, the list shows where the arrows will start.
+        self.ready = self.focus.is_focused(window) && window.last_input_was_keyboard();
         let body = match &self.gate {
             Some(gate) => self.gate(gate, cx),
             None if searching => self.results(window, cx),
-            None => col()
-                .size_full()
-                .children(self.doors(cx))
-                .child(self.list(cx))
-                .into_any_element(),
+            None => self.list(cx),
         };
         let gated = self.gate.is_some();
+        let doors = if gated || searching { vec![] } else { self.doors(cx) };
+        // An empty list has nothing to show the keyboard on.
+        let stop = !gated && if searching { !self.search.hits.is_empty() } else { !self.rows.is_empty() };
         col()
             .id("sidebar")
-            .track_focus(&self.focus)
-            .tab_index(0)
             .on_key_down(cx.listener(Self::on_key))
             .on_action(cx.listener(|this, _: &Close, window, cx| {
                 if !this.escape(window, cx) {
@@ -744,9 +784,10 @@ impl Render for Sidebar {
                         }))
                         .child(self.search_field(cx)),
                 )
-                .child(if searching { self.scopes(cx).into_any_element() } else if self.place == Place::Main { self.chips(cx).into_any_element() } else { div().into_any_element() })
+                .child(if searching { self.scopes(window, cx).into_any_element() } else if self.place == Place::Main { self.chips(window, cx).into_any_element() } else { div().into_any_element() })
             })
-            .child(div().flex_1().min_h_0().child(body))
+            .children(doors)
+            .child(div().flex_1().min_h_0().when(stop, |el| el.track_focus(&self.focus)).child(body))
     }
 }
 

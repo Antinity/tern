@@ -182,7 +182,7 @@ async fn run(main: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncApp)
                     "poll" => dialogs::poll(chat, w, cx),
                     "contact" => dialogs::contact(chat, w, cx),
                     "location" => dialogs::location(chat, w, cx),
-                    "schedule" => dialogs::schedule(crate::model::Written { chat, text: "Happy birthday!".into(), ..Default::default() }, w, cx),
+                    "schedule" => dialogs::schedule(crate::model::Written { chat, text: "Happy birthday!".into(), ..Default::default() }, |_, _| {}, w, cx),
                     "remind" => dialogs::remind(chat, last, w, cx),
                     "mute" => dialogs::mute(chat, w, cx),
                     "folders" => dialogs::folders(None, w, cx),

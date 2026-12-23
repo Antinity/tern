@@ -5,8 +5,10 @@ mod compose;
 mod later;
 mod manage;
 
-use gpui::{AnyElement, App, Context, DismissEvent, Entity, EventEmitter, IntoElement, ParentElement, Styled, Window, div, px};
-use gpui_component::input::{Textarea, TextareaState};
+use gpui::{
+    AnyElement, App, AppContext, Context, DismissEvent, Entity, EventEmitter, IntoElement, ParentElement, Styled, Window, div, px,
+};
+use gpui_component::input::{Position, Textarea, TextareaState};
 
 pub use later::install_reminders;
 
@@ -66,9 +68,9 @@ pub fn location(chat: String, window: &mut Window, cx: &mut App) {
 pub fn new_status(window: &mut Window, cx: &mut App) {
     nav::dialog(compose::status(window, cx), window, cx)
 }
-/// Sends what was written later; asks for the time.
-pub fn schedule(written: crate::model::Written, window: &mut Window, cx: &mut App) {
-    nav::dialog(later::schedule(written, window, cx), window, cx)
+/// Sends what was written later; asks for the time. `then` runs once it has been scheduled.
+pub fn schedule(written: crate::model::Written, then: impl FnOnce(&mut Window, &mut App) + 'static, window: &mut Window, cx: &mut App) {
+    nav::dialog(later::schedule(written, then, window, cx), window, cx)
 }
 /// Reminds about a message at a chosen time.
 pub fn remind(chat: String, id: String, window: &mut Window, cx: &mut App) {
@@ -95,6 +97,14 @@ fn labelled(text: impl Into<gpui::SharedString>, what: impl IntoElement, cx: &Ap
     col().gap(px(6.)).child(heading(text, cx).line_height(px(16.))).child(what)
 }
 
+/// Puts the caret behind what a multi-line field holds, where writing goes on.
+pub(super) fn caret_to_end(state: &Entity<TextareaState>, window: &mut Window, cx: &mut App) {
+    state.update(cx, |s, cx| {
+        let line = s.value().matches('\n').count() as u32;
+        s.set_cursor_position(Position::new(line, u32::MAX), window, cx)
+    })
+}
+
 /// A multi-line field in the same frame as [`field`]. The editor's own padding is as wide as the field's.
 pub(super) fn area(state: &Entity<TextareaState>, height: f32, label: &'static str, cx: &App) -> gpui::Div {
     div()
@@ -116,6 +126,6 @@ fn problem(text: impl Into<gpui::SharedString>, cx: &App) -> AnyElement {
         .line_height(px(17.))
         .text_color(t.danger)
         .child(row().h(px(17.)).child(icon("warning-circle", 15., t.danger)))
-        .child(grow().child(text.into()))
+        .child(grow().child(words(text)))
         .into_any_element()
 }

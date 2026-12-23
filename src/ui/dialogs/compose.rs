@@ -204,6 +204,14 @@ impl Render for Place {
         let found = parse_place(&text);
         dialog("Send a location", 440., cx)
             .child(labelled("Place", field(&self.at, Some("map-pin"), cx), cx))
+            .when(found.is_none() && !text.trim().is_empty(), |d| {
+                d.child(problem("This is not a place yet. Use latitude and longitude, or a full link from OpenStreetMap or Google Maps.", cx))
+            })
+            .when(text.trim().is_empty(), |d| {
+                d.child(hint("Copy a link from OpenStreetMap or Google Maps, or type latitude and longitude.", cx))
+            })
+            .child(labelled("Name (optional)", field(&self.name, None, cx), cx).mt(px(4.)))
+            // Below the name, so that Tab goes from one field to the other.
             .when_some(found, |d, (lat, lon)| {
                 d.child(
                     row()
@@ -218,13 +226,6 @@ impl Render for Place {
                         })),
                 )
             })
-            .when(found.is_none() && !text.trim().is_empty(), |d| {
-                d.child(problem("This is not a place yet. Use latitude and longitude, or a full link from OpenStreetMap or Google Maps.", cx))
-            })
-            .when(text.trim().is_empty(), |d| {
-                d.child(hint("Copy a link from OpenStreetMap or Google Maps, or type latitude and longitude.", cx))
-            })
-            .child(labelled("Name (optional)", field(&self.name, None, cx), cx).mt(px(4.)))
             .action(cancel(cx))
             .action(button("send", "Send location").primary().disabled(found.is_none()).on_click(cx.listener(|this, _, _, cx| this.send(cx))))
     }

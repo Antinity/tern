@@ -577,6 +577,11 @@ impl Store {
         )
     }
 
+    /// The starred messages of one chat, also of a locked one: for places inside that chat.
+    pub fn starred_in(&self, chat: &str) -> Result<Vec<Message>> {
+        self.messages("WHERE m.chat = ?1 AND m.starred = 1 ORDER BY m.ts DESC LIMIT 500", &[&chat])
+    }
+
     pub fn pinned_messages(&self, chat: &str) -> Result<Vec<Message>> {
         self.messages("WHERE m.chat = ?1 AND m.pinned = 1 AND m.deleted = 0 ORDER BY m.ts DESC LIMIT 3", &[&chat])
     }

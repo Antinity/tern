@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AppContext, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    AnyElement, App, AppContext, Bounds, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     ParentElement, Pixels, Point, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder, px,
 };
@@ -44,6 +44,11 @@ pub fn plain(text: &str) -> String {
     chars.iter().zip(&drop).filter(|(_, d)| !**d).map(|(c, _)| c).collect()
 }
 
+/// A whole message without its formatting signs, line by line, for places that show it as plain text.
+pub fn clean(text: &str) -> String {
+    text.lines().filter(|l| l.trim() != "```").map(|l| if l.trim().is_empty() { String::new() } else { plain(l) }).collect::<Vec<_>>().join("\n")
+}
+
 /// The words of a message as a list shows them: its text, or what kind of thing it is.
 pub fn words(kind: Kind, text: &str) -> String {
     let text = plain(text);
@@ -61,9 +66,10 @@ pub fn ticks(status: Delivery, look: &Look) -> Option<AnyElement> {
     let read = readable(t.read, t.sidebar, 3.);
     let glyph = |name: &str, color| Some(icon(name, 14., color).into_any_element());
     match (status, look.a.ticks) {
+        // Trouble and waiting are always shown, also by a look without ticks.
         (Delivery::Failed, _) => glyph("warning-circle-fill", t.danger),
-        (_, Ticks::Hidden) => None,
         (Delivery::Pending, _) => glyph("clock", t.text3),
+        (_, Ticks::Hidden) => None,
         (Delivery::Sent, Ticks::Checks) => glyph("check-bold", t.text3),
         (Delivery::Delivered, Ticks::Checks) => glyph("checks-bold", t.text3),
         (_, Ticks::Checks) => glyph("checks-bold", read),
@@ -88,10 +94,12 @@ pub struct Dragged {
     name: SharedString,
 }
 
-struct Ghost {
-    chat: Dragged,
+/// What is seen at the pointer while a row is carried.
+pub struct Ghost {
+    pub icon: &'static str,
+    pub name: SharedString,
     /// Where in the row it was picked up; the ghost sits at the pointer, not at the row's corner.
-    at: Point<Pixels>,
+    pub at: Point<Pixels>,
 }
 impl Render for Ghost {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -107,11 +115,11 @@ impl Render for Ghost {
                 .border_1()
                 .border_color(t.line)
                 .shadow_lg()
-                .font_family("Inter")
+                .font(crate::ui::font())
                 .text_size(px(13.))
                 .text_color(t.text)
-                .child(icon("chat-circle-fill", 15., t.accent_ink))
-                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(crate::ui::kit::words(self.chat.name.clone()))),
+                .child(icon(self.icon, 15., t.accent_ink))
+                .child(line(crate::ui::kit::words(self.name.clone()))),
         )
     }
 }
@@ -126,6 +134,41 @@ fn leave(jid: &str, window: &mut Window, cx: &mut App) {
     });
 }
 
+/// A chat the way a question names it.
+fn the_chat(jid: &str, cx: &App) -> String {
+    let hub = cx.hub();
+    let hub = hub.read(cx);
+    let name = private(&hub.name(jid), cx);
+    match ChatKind::of(jid) {
+        ChatKind::Direct if hub.is_me(jid) => "the chat with yourself".to_owned(),
+        ChatKind::Direct => format!("the chat with {name}"),
+        _ => name,
+    }
+}
+pub fn ask_clear(jid: String, window: &mut Window, cx: &mut App) {
+    let title = format!("Clear {}?", the_chat(&jid, cx));
+    let text = "All its messages are removed from your devices. The chat itself stays in the list.";
+    nav::confirm(title, text, "Clear messages", move |_, cx| cx.hub().read(cx).send(Command::Clear { chat: jid.clone() }), window, cx)
+}
+pub fn ask_delete(jid: String, window: &mut Window, cx: &mut App) {
+    let title = format!("Delete {}?", the_chat(&jid, cx));
+    let verb = if ChatKind::of(&jid) == ChatKind::Group { "Delete group" } else { "Delete chat" };
+    let then = move |window: &mut Window, cx: &mut App| {
+        cx.hub().read(cx).send(Command::DeleteChat { chat: jid.clone() });
+        leave(&jid, window, cx)
+    };
+    nav::confirm(title, "The chat and all its messages are removed from your devices. This cannot be undone.", verb, then, window, cx)
+}
+pub fn ask_leave(jid: String, window: &mut Window, cx: &mut App) {
+    let title = format!("Leave {}?", the_chat(&jid, cx));
+    let text = "You no longer receive messages from this group, and keep the ones you have. Only its admins can see that you left.";
+    nav::confirm(title, text, "Leave group", move |_, cx| cx.hub().read(cx).send(Command::LeaveGroup(jid.clone())), window, cx)
+}
+/// Whether I am no longer in a group whose members are known.
+pub fn has_left(group: &GroupInfo) -> bool {
+    !group.members.is_empty() && !group.members.iter().any(|m| m.me)
+}
+
 /// Everything that can be done to a chat from the list.
 pub fn chat_menu(chat: &Arc<Chat>, cx: &App) -> Menu {
     fn send(command: Command) -> impl Fn(&mut Window, &mut App) + 'static {
@@ -138,8 +181,8 @@ pub fn chat_menu(chat: &Arc<Chat>, cx: &App) -> Menu {
     let unread = chat.unread > 0 || chat.marked_unread;
     let muted = chat.is_muted(now());
     let group = chat.is_group();
-    let left = hub.groups.get(&jid).is_some_and(|g| !g.members.is_empty() && !g.members.iter().any(|m| m.me));
-    let name = private(&chat.name, cx);
+    let left = hub.groups.get(&jid).is_some_and(|g| has_left(g));
+    let myself = hub.is_me(&jid);
 
     let mut folders = Menu::new();
     for f in &hub.folders {
@@ -170,7 +213,10 @@ pub fn chat_menu(chat: &Arc<Chat>, cx: &App) -> Menu {
     } else {
         menu.item("push-pin", "Pin", send(Command::PinChat { chat: id(), on: true }))
     };
-    let menu = if muted {
+    let menu = if myself {
+        // I am not told about what I write to myself.
+        menu
+    } else if muted {
         menu.item("bell", "Unmute", send(Command::Mute { chat: id(), until: 0 }))
     } else {
         menu.item("bell-slash", "Mute", move |w, cx| dialogs::mute(mute.clone(), w, cx))
@@ -205,47 +251,11 @@ pub fn chat_menu(chat: &Arc<Chat>, cx: &App) -> Menu {
             nav::info(Page::Chat(info.clone()), w, cx)
         })
         .line();
-    let title = name.clone();
-    let menu = menu.item("minus", "Clear messages", move |w, cx| {
-        let jid = wipe.clone();
-        nav::confirm(
-            format!("Clear {title}?"),
-            "All its messages are removed. The chat itself stays in the list.",
-            "Clear messages",
-            move |_, cx| cx.hub().read(cx).send(Command::Clear { chat: jid.clone() }),
-            w,
-            cx,
-        )
-    });
+    let menu = menu.item("minus", "Clear messages", move |w, cx| ask_clear(wipe.clone(), w, cx));
     if group && !left {
-        menu.item("sign-out", "Leave group", move |w, cx| {
-            let jid = gone.clone();
-            nav::confirm(
-                format!("Leave {name}?"),
-                "The others are told that you left. You keep the messages you already have.",
-                "Leave group",
-                move |_, cx| cx.hub().read(cx).send(Command::LeaveGroup(jid.clone())),
-                w,
-                cx,
-            )
-        })
-        .danger()
+        menu.item("sign-out", "Leave group", move |w, cx| ask_leave(gone.clone(), w, cx)).danger()
     } else {
-        menu.item("trash", if group { "Delete group" } else { "Delete chat" }, move |w, cx| {
-            let jid = gone.clone();
-            nav::confirm(
-                format!("Delete {name}?"),
-                "The chat and all its messages are removed. This cannot be undone.",
-                if group { "Delete group" } else { "Delete chat" },
-                move |w, cx| {
-                    cx.hub().read(cx).send(Command::DeleteChat { chat: jid.clone() });
-                    leave(&jid, w, cx)
-                },
-                w,
-                cx,
-            )
-        })
-        .danger()
+        menu.item("trash", if group { "Delete group" } else { "Delete chat" }, move |w, cx| ask_delete(gone.clone(), w, cx)).danger()
     }
 }
 
@@ -298,6 +308,14 @@ pub fn when(text: impl Into<SharedString>, color: gpui::Hsla) -> gpui::Div {
     div().relative().top(drop(14., 11.5)).flex_none().text_size(px(11.5)).text_color(color).child(text.into())
 }
 
+/// The words of a row, to open its menu beside it and leave the picture in sight.
+pub fn beside(mut row: Bounds<Pixels>, look: &Look) -> Bounds<Pixels> {
+    let inset = px(GUTTER + 12.) + look.row_avatar();
+    row.origin.x += inset;
+    row.size.width -= inset;
+    row
+}
+
 /// One line that is cut short with an ellipsis.
 pub fn line(child: impl IntoElement) -> gpui::Div {
     div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(child)
@@ -315,7 +333,7 @@ fn preview(chat: &Chat, hub: &Hub, look: &Look, cx: &App) -> AnyElement {
         } else {
             doing.to_owned()
         };
-        return base.text_color(t.accent_ink).child(line(text)).into_any_element();
+        return base.text_color(t.accent_ink).child(line(crate::ui::kit::words(text))).into_any_element();
     }
     let draft = plain(&chat.draft);
     if !draft.is_empty() {
@@ -341,7 +359,7 @@ fn preview(chat: &Chat, hub: &Hub, look: &Look, cx: &App) -> AnyElement {
     let missed = p.kind == Kind::Call && p.text.starts_with("Missed");
     let tint = if missed { t.danger } else { t.text3 };
     base.when_some(p.from_me.then(|| ticks(p.status, look)).flatten().filter(|_| !plainly), |el, tick| el.child(tick))
-        .when_some(who, |el, who| el.child(div().flex_none().max_w(px(110.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(who)))
+        .when_some(who, |el, who| el.child(div().flex_none().max_w(px(110.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(crate::ui::kit::words(who))))
         .when_some(p.kind.icon(), |el, name| el.child(icon(name, 14., tint)))
         .child(line(shown(&words(p.kind, &p.text), cx)))
         .into_any_element()
@@ -495,8 +513,8 @@ impl Sidebar {
                 nav::menu(chat_menu(&menu_chat, cx), e.position, window, cx)
             })
             .on_drag(dragged, |chat, at, _, cx| {
-                let chat = chat.clone();
-                cx.new(|_| Ghost { chat, at })
+                let name = chat.name.clone();
+                cx.new(|_| Ghost { icon: "chat-circle-fill", name, at })
             });
         if self.is_fresh(&chat.jid) {
             let id = SharedString::from(format!("fresh-{}", chat.jid));
@@ -519,6 +537,7 @@ mod tests {
         assert_eq!(plain("> quoted `code`"), "quoted code");
         assert_eq!(plain("*open only"), "*open only");
         assert_eq!(plain(""), "");
+        assert_eq!(clean("*Rent*\n\n- _soon_ \n```\nx = 1\n```"), "Rent\n\n- soon\nx = 1");
     }
 
     #[test]

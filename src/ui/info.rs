@@ -4,8 +4,9 @@ mod about;
 mod details;
 mod shared;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,14 +15,14 @@ use gpui::{
     InteractiveElement, IntoElement, ListAlignment, ListState, ObjectFit, ParentElement, Render, Role, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, Window, div, img, prelude::FluentBuilder, px,
 };
-use gpui_component::input::{InputEvent, InputState, TextareaState};
+use gpui_component::input::{Escape, InputEvent, InputState, TextareaState};
 
 use crate::hub::{ActiveHub, HubEvent};
 use crate::model::*;
 use crate::store::Store;
 use crate::theme::ActiveLook;
 use crate::ui::kit::*;
-use crate::ui::shell;
+use crate::ui::{Close, shell};
 use crate::wa::Command;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -56,6 +57,10 @@ pub struct Info {
     back: Vec<Page>,
     /// The full member list, over the chat page.
     members: bool,
+    /// How wide the panel is; in a narrow window it takes the place of the conversation. `measured` is what
+    /// it was when it was last drawn, and `width` what the pictures are laid out for.
+    width: f32,
+    measured: Rc<Cell<f32>>,
     scroll: ScrollHandle,
     chat: Option<Arc<Chat>>,
     contact: Option<Contact>,
@@ -125,6 +130,8 @@ impl Info {
             page,
             back: vec![],
             members: false,
+            width: WIDTH,
+            measured: Rc::new(Cell::new(WIDTH)),
             scroll: ScrollHandle::new(),
             chat: None,
             contact: None,
@@ -176,6 +183,19 @@ impl Info {
         }
     }
 
+    /// Leaves the innermost thing that is open in the panel; false when that is the panel itself.
+    pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.editing.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        let nested = self.members || !self.back.is_empty();
+        if nested {
+            self.leave(window, cx);
+        }
+        nested
+    }
+
     /// Reads what the page shows. `fresh` is false when only the data behind it changed.
     fn load(&mut self, fresh: bool, window: &mut Window, cx: &mut Context<Self>) {
         let hub = cx.hub();
@@ -188,8 +208,8 @@ impl Info {
                 self.contact = store.contact(&jid).ok().flatten();
                 let visual = store.gallery(&jid, &[Kind::Image, Kind::Video, Kind::Gif], 1000).unwrap_or_default();
                 self.media_count = visual.len();
-                self.strip = visual.into_iter().take(6).collect();
-                self.starred = shared::starred_in(&store, &jid).len();
+                self.strip = visual.into_iter().take(STRIP_MOST).collect();
+                self.starred = store.starred_in(&jid).unwrap_or_default().len();
                 if fresh {
                     if ChatKind::of(&jid) == ChatKind::Group {
                         h.send(Command::Group(jid));
@@ -280,6 +300,8 @@ impl Info {
             .aria_label(format!("{} from {}", m.kind.label(), if m.from_me { "you" } else { &m.sender_name }))
             .map(|el| match source.filter(|_| !discreet) {
                 Some(source) => el.child(img(source).absolute().top_0().left_0().size_full().rounded(px(6.)).object_fit(ObjectFit::Cover)),
+                // In a small tile the glyph and the label would lie on each other, and the label says enough.
+                None if moving => el,
                 None => el.flex().items_center().justify_center().child(icon(glyph, 20., t.text3)),
             })
             .when(moving, |el| {
@@ -360,18 +382,31 @@ fn line(id: impl Into<gpui::ElementId>, glyph: &str, label: impl Into<SharedStri
         .role(Role::Button)
         .aria_label(if value.is_empty() { label.clone() } else { format!("{label}: {value}").into() })
         .child(icon(glyph, 18., if danger { t.danger } else { t.text2 }))
-        .child(grow().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label))
+        .child(grow().overflow_hidden().whitespace_nowrap().text_ellipsis().child(words(label)))
         .when(!value.is_empty(), |el| {
             el.child(
-                div().relative().top(drop(13., 12.)).max_w(px(150.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.)).text_color(t.text2).child(value),
+                div().relative().top(drop(13., 12.)).max_w(px(150.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.)).text_color(t.text2).child(words(value)),
             )
         })
 }
 
-/// How wide the shell draws the panel. The pictures are sized to fill it from gutter to gutter.
+/// How wide the shell draws the panel beside a conversation.
 const WIDTH: f32 = 340.;
 /// Between two pictures of a strip or grid.
 const TILE_GAP: f32 = 4.;
+/// Pictures in the strip of the widest panel.
+const STRIP_MOST: usize = 16;
+
+/// About how large a picture in the strip is. Six of 48 fill the usual panel exactly, and must do so too when it
+/// is drawn a fraction of a pixel narrower.
+const STRIP_TILE: f32 = 46.;
+
+/// How many pictures of about `want` fill a panel from gutter to gutter, and how large each is then.
+fn tiles(width: f32, want: f32) -> (usize, f32) {
+    let room = width - 2. * GUTTER;
+    let n = ((room + TILE_GAP) / (want + TILE_GAP)).floor().max(1.);
+    (n as usize, (room - (n - 1.) * TILE_GAP) / n)
+}
 
 /// The thin gap between groups of rows.
 fn gap(cx: &App) -> Div {
@@ -384,6 +419,10 @@ fn at(e: &ClickEvent) -> gpui::Point<gpui::Pixels> {
 
 impl Render for Info {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.width != self.measured.get() {
+            self.width = self.measured.get();
+            self.arrange();
+        }
         let body: AnyElement = match &self.page {
             Page::Chat(_) if self.members => self.member_list(cx),
             Page::Chat(_) => self.about(cx),
@@ -391,6 +430,58 @@ impl Render for Info {
             Page::Starred(_) => self.starred_list(cx),
             Page::Message { .. } => self.details(cx),
         };
-        col().size_full().min_h_0().child(self.header(window, cx)).child(body)
+        let (this, measured) = (cx.weak_entity(), self.measured.clone());
+        col()
+            .relative()
+            .size_full()
+            .min_h_0()
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                // Escape in a field that only exists for an edit ends the edit.
+                if this.editing.is_some() {
+                    cx.stop_propagation();
+                    this.escape(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Close, window, cx| {
+                if !this.escape(window, cx) {
+                    cx.propagate()
+                }
+            }))
+            // The pictures are laid out from the width, so a new one needs another frame.
+            .child(
+                gpui::canvas(
+                    move |b, window, _| {
+                        let width = f32::from(b.size.width);
+                        if measured.replace(width) != width {
+                            window.on_next_frame(move |_, cx| {
+                                this.update(cx, |_, cx| cx.notify()).ok();
+                            });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+            .child(self.header(window, cx))
+            .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_fill_the_panel_from_gutter_to_gutter() {
+        assert_eq!((tiles(340., STRIP_TILE), tiles(340., 98.)), ((6, 48.), (3, 100.)));
+        assert_eq!((tiles(339.4, STRIP_TILE).0, tiles(339.4, 98.).0), (6, 3));
+        for width in [340., 408., 628., 688.] {
+            let (n, side) = tiles(width, 98.);
+            assert!(side >= 98. && (n as f32 * (side + TILE_GAP) - TILE_GAP - (width - 2. * GUTTER)).abs() < 0.01, "{width}: {n} of {side}");
+        }
+        assert!(tiles(688., STRIP_TILE).0 <= STRIP_MOST);
     }
 }

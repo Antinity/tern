@@ -78,7 +78,7 @@ pub fn icon(name: impl AsRef<str>, size: f32, color: Hsla) -> Svg {
 
 /// The title of a pane.
 pub fn title(text: impl Into<SharedString>, cx: &App) -> Div {
-    div().text_size(px(20.)).line_height(px(26.)).font_weight(FontWeight::BOLD).text_color(cx.look().t.text).child(text.into())
+    div().text_size(px(20.)).line_height(px(26.)).font_weight(FontWeight::BOLD).text_color(cx.look().t.text).child(words(text))
 }
 /// A line of quiet, explanatory text.
 pub fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
@@ -262,15 +262,47 @@ pub fn marked(text: &str, query: &str, cx: &App) -> Words {
     styled(text.to_owned().into(), ranges)
 }
 
-/// Case-insensitive matches as byte ranges of `text`.
+/// A letter the way it is compared: small and without its accent, because accents rarely get typed.
+/// "zielinski" finds "Zieliński".
+pub fn fold(c: char) -> char {
+    let c = c.to_lowercase().next().unwrap_or(c);
+    match c {
+        '\0'..='\x7f' => c,
+        'à'..='å' | 'ā' | 'ă' | 'ą' | 'ǎ' | 'ạ'..='ặ' => 'a',
+        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => 'c',
+        'ď' | 'đ' => 'd',
+        'è'..='ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' | 'ẹ'..='ệ' => 'e',
+        'ĝ' | 'ğ' | 'ġ' | 'ģ' => 'g',
+        'ĥ' | 'ħ' => 'h',
+        'ì'..='ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' | 'ỉ'..='ị' => 'i',
+        'ĵ' => 'j',
+        'ķ' => 'k',
+        'ĺ' | 'ļ' | 'ľ' | 'ł' => 'l',
+        'ñ' | 'ń' | 'ņ' | 'ň' => 'n',
+        'ò'..='ö' | 'ø' | 'ō' | 'ŏ' | 'ő' | 'ơ' | 'ọ'..='ợ' => 'o',
+        'ŕ' | 'ŗ' | 'ř' => 'r',
+        'ś' | 'ŝ' | 'ş' | 'š' | 'ș' => 's',
+        'ţ' | 'ť' | 'ŧ' | 'ț' => 't',
+        'ù'..='ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' | 'ư' | 'ụ'..='ự' => 'u',
+        'ŵ' => 'w',
+        'ý' | 'ÿ' | 'ŷ' | 'ỳ'..='ỹ' => 'y',
+        'ź' | 'ż' | 'ž' => 'z',
+        c => c,
+    }
+}
+/// A name or a query as it is compared.
+pub fn folded(text: &str) -> String {
+    text.trim().chars().map(fold).collect()
+}
+
+/// Matches as byte ranges of `text`, whatever the case and the accents.
 pub fn find_all(text: &str, query: &str) -> Vec<Range<usize>> {
-    let query: Vec<char> = query.trim().to_lowercase().chars().collect();
+    let query: Vec<char> = query.trim().chars().map(fold).collect();
     if query.is_empty() {
         return vec![];
     }
     // Lowercasing can change lengths, so match over characters and keep byte positions.
-    let chars: Vec<(usize, char)> =
-        text.char_indices().map(|(i, c)| (i, c.to_lowercase().next().unwrap_or(c))).collect();
+    let chars: Vec<(usize, char)> = text.char_indices().map(|(i, c)| (i, fold(c))).collect();
     let mut out = vec![];
     let mut i = 0;
     while i + query.len() <= chars.len() {
@@ -941,7 +973,7 @@ pub fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool, 
         .aria_label(label.clone())
         .when(!on, |el| el.hover(move |s| s.bg(hover)))
         // Even an empty text would push what a caller puts in its place by the gap.
-        .when(!label.is_empty(), |el| el.child(label))
+        .when(!label.is_empty(), |el| el.child(words(label)))
 }
 
 // ---- people -----------------------------------------------------------------------------------
@@ -1256,10 +1288,12 @@ impl Dialog {
 impl RenderOnce for Dialog {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = &cx.look().t;
-        let limit = window.viewport_size().height - px(80.);
+        let view = window.viewport_size();
+        let limit = view.height - px(80.);
         col()
             .id("dialog")
-            .w(px(self.width))
+            // The smallest window is narrower than most dialogs; they keep the gutter at both sides.
+            .w(px(self.width).min(view.width - px(2. * GUTTER)))
             .max_h(limit)
             .rounded(px(16.))
             .bg(t.popover)
@@ -1278,7 +1312,7 @@ impl RenderOnce for Dialog {
                     .text_size(px(16.))
                     .line_height(px(22.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.title),
+                    .child(words(self.title)),
             )
             .child(
                 col()
@@ -1331,6 +1365,14 @@ mod tests {
             assert_eq!(is_rtl(text), !text.contains("ab"), "{text}");
         }
         assert!(!is_rtl("ok مرحبا") && !is_rtl("🌙 12") && !is_rtl(""));
+    }
+
+    #[test]
+    fn accents_do_not_matter_and_positions_stay_right() {
+        let name = "Tomasz Zieliński";
+        assert_eq!(&name[find_all(name, "zielinski")[0].clone()], "Zieliński");
+        assert_eq!(folded(" Nguyễn Văn Đức "), "nguyen van duc");
+        assert_eq!(folded("ØÅŁß 👍 Привет"), "oalß 👍 привет");
     }
 
     #[test]

@@ -17,7 +17,7 @@ use crate::theme::ActiveLook;
 use crate::ui::fmt;
 use crate::ui::kit::*;
 use crate::ui::nav;
-use crate::ui::sidebar::row::line;
+use crate::ui::sidebar::row::{clean, line};
 use crate::wa::Command;
 
 pub struct StarredPane {
@@ -33,10 +33,10 @@ pub struct StarredPane {
 
 /// What a card says: the words, or what the message is.
 fn said(m: &Message) -> String {
-    let text = name_mentions(&m.text, &m.detail.mentions);
+    let text = clean(&name_mentions(&m.text, &m.detail.mentions));
     let text = text.trim();
     if !text.is_empty() {
-        return text.replace("```", "");
+        return text.to_owned();
     }
     match &m.detail.media {
         Some(f) if !f.file_name.is_empty() => f.file_name.clone(),

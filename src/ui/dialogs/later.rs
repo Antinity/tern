@@ -5,11 +5,12 @@ use std::time::Duration;
 use chrono::{Datelike, Days, Local, TimeZone, Timelike, Weekday};
 use gpui::{
     AnyElement, App, AppContext, Context, DismissEvent, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, Styled, StatefulInteractiveElement, Subscription, SystemNotification, Window, div, prelude::FluentBuilder, px,
+    ParentElement, Render, Role, Styled, StatefulInteractiveElement, Subscription, SystemNotification, Window, div,
+    prelude::FluentBuilder, px,
 };
 use gpui_component::input::{InputEvent, TextareaState};
 
-use super::{area, cancel, labelled, problem};
+use super::{area, cancel, caret_to_end, labelled, problem};
 use crate::hub::ActiveHub;
 use crate::model::*;
 use crate::settings::ActiveSettings;
@@ -17,6 +18,7 @@ use crate::store::name_mentions;
 use crate::ui::chat::composer::text::{outgoing, relink};
 use crate::theme::ActiveLook;
 use crate::ui::kit::*;
+use crate::ui::sidebar::row::clean;
 use crate::ui::{fmt, nav};
 
 // ---- a moment -----------------------------------------------------------------------------------
@@ -45,11 +47,29 @@ impl Moment {
     fn at(self, now: i64) -> i64 {
         stamp(self.day, self.hour, self.minute, now)
     }
+
+    /// Later or earlier by some hours or steps of five minutes. The whole moment moves, so that ten to
+    /// twelve and a quarter of an hour is tomorrow. It never goes back to before today.
+    fn moved(self, hours: i64, fives: i64, now: i64) -> Self {
+        let at = self.at(now) + hours * 3600;
+        // Steps land on round minutes: 14:52 goes to 14:55, not 14:57.
+        let at = match fives {
+            0 => at,
+            1.. => (at.div_euclid(300) + fives) * 300,
+            _ => ((at + 299).div_euclid(300) + fives) * 300,
+        };
+        if at < stamp(0, 0, 0, now) { self } else { Self::of(at, now) }
+    }
+}
+
+/// An hour from now, to the nearest minute.
+fn in_an_hour(now: i64) -> i64 {
+    (now + 3630).div_euclid(60) * 60
 }
 
 /// The moments people mean most often.
 fn quick(now: i64) -> Vec<(&'static str, i64)> {
-    let mut out = vec![("In 1 hour", now + 3600)];
+    let mut out = vec![("In 1 hour", in_an_hour(now))];
     let evening = stamp(0, 19, 0, now);
     if evening > now + 1800 {
         out.push(("This evening", evening));
@@ -74,9 +94,13 @@ enum What {
 pub struct Later {
     what: What,
     when: Moment,
+    /// When the dialog was opened: the quick choices stay what they were then.
+    opened: i64,
     /// Something to focus when there is no text to edit.
     focus: FocusHandle,
     error: Option<String>,
+    /// Told when the message has been scheduled, so that it leaves the field it was written in.
+    then: Option<Box<dyn FnOnce(&mut Window, &mut App)>>,
     _sub: Option<Subscription>,
 }
 impl gpui::EventEmitter<DismissEvent> for Later {}
@@ -90,25 +114,46 @@ impl Focusable for Later {
 }
 
 fn first_offer(now: i64) -> Moment {
-    Moment::of(now + 3600, now)
+    Moment::of(in_an_hour(now), now)
 }
 
-pub fn schedule(written: Written, window: &mut Window, cx: &mut App) -> Entity<Later> {
+pub fn schedule(written: Written, then: impl FnOnce(&mut Window, &mut App) + 'static, window: &mut Window, cx: &mut App) -> Entity<Later> {
     cx.new(|cx| {
         let text = cx.new(|cx| TextareaState::new(window, cx).placeholder("Message").default_value(written.text.clone()));
+        caret_to_end(&text, window, cx);
         let sub = cx.subscribe_in(&text, window, |this: &mut Later, _, e: &InputEvent, window, cx| match e {
             InputEvent::Change => cx.notify(),
             InputEvent::PressEnter { secondary: true, .. } => this.go(window, cx),
             _ => {}
         });
-        Later { what: What::Send { written, text }, when: first_offer(now()), focus: cx.focus_handle(), error: None, _sub: Some(sub) }
+        let now = now();
+        Later {
+            what: What::Send { written, text },
+            when: first_offer(now),
+            opened: now,
+            focus: cx.focus_handle(),
+            error: None,
+            then: Some(Box::new(then)),
+            _sub: Some(sub),
+        }
     })
 }
 
 pub fn remind(chat: String, id: String, _: &mut Window, cx: &mut App) -> Entity<Later> {
     let message = cx.hub().read(cx).store.message(&chat, &id).ok().flatten();
-    let text = message.map_or_else(String::new, |m| if m.text.is_empty() { m.kind.label().to_owned() } else { m.text });
-    cx.new(|cx| Later { what: What::Remind { chat, id, text }, when: first_offer(now()), focus: cx.focus_handle(), error: None, _sub: None })
+    // The reminder shows this text later, when nobody can look up the numbers in it any more.
+    let said = |m: Message| Some(clean(&name_mentions(&m.text, &m.detail.mentions))).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| m.kind.label().to_owned());
+    let text = message.map_or_else(String::new, said);
+    let now = now();
+    cx.new(|cx| Later {
+        what: What::Remind { chat, id, text },
+        when: first_offer(now),
+        opened: now,
+        focus: cx.focus_handle(),
+        error: None,
+        then: None,
+        _sub: None,
+    })
 }
 
 struct Waiting {
@@ -144,13 +189,40 @@ impl Later {
         }
     }
 
-    fn remove(&mut self, id: i64, cx: &mut Context<Self>) {
+    /// Takes one from the list at once; the indicator can put it back.
+    fn remove(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        type Back = Box<dyn Fn() -> anyhow::Result<()>>;
         let store = cx.hub().read(cx).store.clone();
-        let done = match self.what {
-            What::Send { .. } => store.take_scheduled(id).map(|_| ()),
-            What::Remind { .. } => store.remove_reminder(id),
+        let (gone, said): (anyhow::Result<Option<Back>>, _) = match self.what {
+            What::Send { .. } => {
+                let row = store.scheduled().unwrap_or_default().into_iter().find(|s| s.id == id);
+                // It may have been sent a moment ago, and then there is nothing to put back.
+                let gone = store.take_scheduled(id).map(|there| {
+                    let store = store.clone();
+                    row.filter(|_| there).map(|s| Box::new(move || store.schedule(&s.chat, &s.text, &s.mentions, s.quote.as_deref(), s.at)) as Back)
+                });
+                (gone, "Scheduled message deleted")
+            }
+            What::Remind { .. } => {
+                let row = store.reminders().unwrap_or_default().into_iter().find(|r| r.id == id);
+                let gone = store.remove_reminder(id).map(|()| {
+                    let store = store.clone();
+                    row.map(|r| Box::new(move || store.remind(&r.chat, &r.message, &r.text, r.at)) as Back)
+                });
+                (gone, "Reminder deleted")
+            }
         };
-        self.error = done.err().map(|e| format!("This could not be deleted: {e}"));
+        self.error = gone.as_ref().err().map(|e| format!("This could not be deleted: {e}"));
+        if let Ok(Some(back)) = gone {
+            let dialog = cx.weak_entity();
+            let undo = move |window: &mut Window, cx: &mut App| {
+                if let Err(e) = back() {
+                    nav::toast(nav::Toast::error(format!("This could not be put back: {e}")), window, cx)
+                }
+                dialog.update(cx, |_, cx| cx.notify()).ok();
+            };
+            nav::toast(nav::Toast::new(said).icon("trash").lasts(Duration::from_secs(8)).action("Undo", undo), window, cx);
+        }
         cx.notify();
     }
 
@@ -181,6 +253,9 @@ impl Later {
             Ok(()) => {
                 let when = fmt::ahead(at, now, cx.settings().clock_24h);
                 nav::toast(nav::Toast::new(format!("{said} {when}")).icon("clock"), window, cx);
+                if let Some(then) = self.then.take() {
+                    window.defer(cx, then);
+                }
                 cx.emit(DismissEvent)
             }
             Err(e) => {
@@ -190,18 +265,49 @@ impl Later {
         }
     }
 
-    fn shift(&mut self, hours: i32, minutes: i32, cx: &mut Context<Self>) {
-        self.when.hour = (self.when.hour as i32 + hours).rem_euclid(24) as u32;
-        // Steps land on round minutes: 14:52 goes to 14:55, not 14:57.
-        if minutes != 0 {
-            let m = self.when.minute as i32;
-            let next = if minutes > 0 { (m / 5 + 1) * 5 } else { (m + 4) / 5 * 5 - 5 };
-            self.when.minute = next.rem_euclid(60) as u32;
-        }
+    fn shift(&mut self, hours: i64, fives: i64, cx: &mut Context<Self>) {
+        self.when = self.when.moved(hours, fives, now());
         cx.notify();
     }
 
-    fn stepper(&self, id: &'static str, label: &'static str, text: String, step: (i32, i32), cx: &mut Context<Self>) -> AnyElement {
+    /// The next seven days in one row: what they are called, and which day of the month.
+    fn days(&self, now: i64, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.look().t.clone();
+        row()
+            .gap(px(4.))
+            .children((0..7u64).map(|d| {
+                let date = fmt::local(stamp(d, 12, 0, now));
+                let (on, hover, ring) = (self.when.day == d, t.press, t.accent);
+                let name = if d == 0 { "Today".to_owned() } else { date.format("%a").to_string() };
+                col()
+                    .id(("day", d))
+                    .flex_1()
+                    .h(px(48.))
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .bg(if on { t.accent.opacity(0.16) } else { t.field })
+                    .text_color(if on { t.accent_ink } else { t.text })
+                    .cursor_pointer()
+                    .tab_index(0)
+                    .focus_visible(move |s| s.border_color(ring))
+                    .when(!on, |el| el.hover(move |s| s.bg(hover)))
+                    .role(Role::RadioButton)
+                    .aria_selected(on)
+                    .aria_label(date.format("%A, %-d %B").to_string())
+                    .child(div().text_size(px(11.)).line_height(px(15.)).text_color(if on { t.accent_ink } else { t.text2 }).child(name))
+                    .child(div().text_size(px(15.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).child(date.format("%-d").to_string()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.when.day = d;
+                        cx.notify()
+                    }))
+            }))
+            .into_any_element()
+    }
+
+    fn stepper(&self, id: &'static str, label: &'static str, text: String, step: (i64, i64), cx: &mut Context<Self>) -> AnyElement {
         let t = cx.look().t.clone();
         let (h, m) = step;
         row()
@@ -235,20 +341,7 @@ impl Render for Later {
                 .child(grow().max_h(px(54.)).overflow_hidden().text_size(px(13.)).line_height(px(18.)).child(shown(text, cx)))
                 .into_any_element(),
         };
-        let chosen_day = self.when.day;
-        let days = (0..7u64).map(|d| {
-            let label = match d {
-                0 => "Today".to_owned(),
-                1 => "Tomorrow".to_owned(),
-                _ => fmt::local(stamp(d, 12, 0, now)).format("%a %-d").to_string(),
-            };
-            chip(("day", d), label, chosen_day == d, cx).px(px(10.)).on_click(cx.listener(move |this, _, _, cx| {
-                this.when.day = d;
-                cx.notify()
-            }))
-        });
-        let days: Vec<_> = days.collect();
-        let quick: Vec<_> = quick(now)
+        let quick: Vec<_> = quick(self.opened)
             .into_iter()
             .enumerate()
             .map(|(i, (label, ts))| {
@@ -270,8 +363,9 @@ impl Render for Later {
             } else {
                 hint("This time has passed", cx).text_color(t.danger)
             }));
+        let days = self.days(now, cx);
         let waiting = self.waiting(cx);
-        let title = if sending { "Schedule message" } else { "Remind me" };
+        let title = if sending { "Schedule" } else { "Remind me" };
         let ready = self.ready(now, cx);
         let listed = (!waiting.is_empty()).then(|| {
             let hub = cx.hub();
@@ -284,7 +378,11 @@ impl Render for Later {
                     let name = hub.read(cx).name(&w.chat);
                     let when = fmt::ahead(w.at, now, h24);
                     let about = if sending { when } else { format!("{}, {when}", private(&name, cx)) };
+                    let text = private(&w.text, cx);
                     row()
+                        .id(("waiting", id as u64))
+                        // One line is shown here, and all of it to whoever rests on it.
+                        .tooltip(tip(text.clone(), None))
                         .gap(px(8.))
                         .pl(px(9.))
                         .pr(px(3.))
@@ -294,10 +392,10 @@ impl Render for Later {
                         .border_color(t.line)
                         .child(
                             grow()
-                                .child(div().text_size(px(13.)).line_height(px(18.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(shown(&w.text.replace('\n', " "), cx)))
+                                .child(div().text_size(px(13.)).line_height(px(18.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(words(text.replace('\n', " "))))
                                 .child(hint(about, cx)),
                         )
-                        .child(icon_button(("drop", id as u64), "trash", "Delete").size(28., 16.).on_click(cx.listener(move |this, _, _, cx| this.remove(id, cx))))
+                        .child(icon_button(("drop", id as u64), "trash", "Delete").size(28., 16.).on_click(cx.listener(move |this, _, window, cx| this.remove(id, window, cx))))
                 }))
         });
         div()
@@ -312,7 +410,7 @@ impl Render for Later {
                 dialog(title, 460., cx)
                     .child(top)
                     .child(row().flex_wrap().gap(px(6.)).children(quick))
-                    .child(labelled("Day and time", row().flex_wrap().gap(px(6.)).children(days), cx).mt(px(4.)))
+                    .child(labelled("Day and time", days, cx).mt(px(4.)))
                     .child(clock)
                     .when_some(self.error.clone(), |d, e| d.child(problem(e, cx)))
                     .when_some(listed, |d, l| d.child(l))
@@ -402,6 +500,29 @@ mod tests {
         assert_eq!(quick(at(23, 12, 0))[3].1, at(28, 9, 0));
         assert_eq!(quick(at(21, 12, 0))[3].1, at(28, 9, 0), "a Monday offers the next one");
         assert!(quick(at(23, 23, 50)).iter().all(|q| q.1 > at(23, 23, 50)));
+    }
+
+    #[test]
+    fn steps_carry_over_the_hour_and_the_day() {
+        let now = at(23, 14, 20);
+        let from = |d, h, m| Moment { day: d, hour: h, minute: m };
+        assert_eq!(from(0, 14, 52).moved(0, 1, now), from(0, 14, 55));
+        assert_eq!(from(0, 14, 52).moved(0, -1, now), from(0, 14, 50));
+        assert_eq!(from(0, 14, 55).moved(0, 1, now), from(0, 15, 0));
+        assert_eq!(from(0, 15, 0).moved(0, -1, now), from(0, 14, 55));
+        assert_eq!(from(0, 23, 55).moved(0, 1, now), from(1, 0, 0));
+        assert_eq!(from(0, 23, 30).moved(1, 0, now), from(1, 0, 30));
+        assert_eq!(from(1, 0, 10).moved(-1, 0, now), from(0, 23, 10));
+        // Not to yesterday, which could only be a mistake.
+        assert_eq!(from(0, 0, 0).moved(0, -1, now), from(0, 0, 0));
+    }
+
+    #[test]
+    fn an_hour_from_now_is_to_the_nearest_minute() {
+        for seconds in 0..60 {
+            let left = in_an_hour(at(23, 14, 20) + seconds) - (at(23, 14, 20) + seconds);
+            assert!((3570..=3630).contains(&left), "{seconds}: {left}");
+        }
     }
 
     #[test]

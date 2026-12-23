@@ -669,7 +669,9 @@ impl Viewer {
                             })
                             .when_some(path, |el, p| {
                                 let label = if self.now().is_some_and(|m| m.kind == Kind::Image) { "Open in your photo app" } else { "Open in your video player" };
-                                el.child(button("outside", label).primary().icon("arrow-square-out").on_click(move |_, _, cx| cx.open_with_system(&p)))
+                                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                                let open = move |_: &ClickEvent, window: &mut Window, cx: &mut App| super::chat::media::open_file(&p.to_string_lossy(), &name, window, cx);
+                                el.child(button("outside", label).primary().icon("arrow-square-out").on_click(open))
                             }),
                     )
                     .into_any_element()

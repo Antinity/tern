@@ -20,6 +20,7 @@ use crate::theme::ActiveLook;
 use crate::ui::fmt;
 use crate::ui::kit::*;
 use crate::ui::nav::{self, Toast};
+use crate::ui::Close;
 use crate::ui::sidebar::row::{first_name, line};
 use crate::wa::Command;
 
@@ -31,6 +32,28 @@ const TAP: Duration = Duration::from_millis(260);
 
 /// An update was looked at, so rings elsewhere are out of date.
 pub struct Seen;
+
+/// Somebody who looked at an update of mine.
+struct Viewer {
+    jid: String,
+    name: String,
+    avatar: Option<String>,
+    ts: i64,
+}
+
+/// Who opened an update, the latest first and everybody once. Receipts come with the latest first.
+fn viewers(receipts: Vec<(String, Delivery, i64)>) -> Vec<(String, i64)> {
+    let mut out: Vec<(String, i64)> = vec![];
+    for (who, _, ts) in receipts.into_iter().filter(|r| r.1 >= Delivery::Read) {
+        // A video that was played has a second receipt; the first moment is when they saw it.
+        match out.iter_mut().find(|v| v.0 == who) {
+            Some(v) => v.1 = v.1.min(ts),
+            None => out.push((who, ts)),
+        }
+    }
+    out.sort_by_key(|v| std::cmp::Reverse(v.1));
+    out
+}
 
 pub struct Story {
     people: Vec<Person>,
@@ -44,6 +67,9 @@ pub struct Story {
     busy: bool,
     failed: bool,
     preview: Option<Arc<Image>>,
+    /// Who saw this one, when it is mine, and whether they are listed.
+    viewers: Vec<Viewer>,
+    listing: bool,
     reply: Entity<InputState>,
     focus: FocusHandle,
     _clock: Task<()>,
@@ -111,6 +137,8 @@ impl Story {
             busy: false,
             failed: false,
             preview: None,
+            viewers: vec![],
+            listing: false,
             reply,
             focus: cx.focus_handle(),
             _clock: clock,
@@ -134,6 +162,8 @@ impl Story {
         self.spent = Duration::ZERO;
         self.failed = false;
         self.preview = None;
+        self.listing = false;
+        self.read_viewers(cx);
         let Some(m) = self.update().cloned() else { return };
         let missing = m.kind.has_media() && self.file().is_none();
         let hub = cx.hub();
@@ -153,12 +183,27 @@ impl Story {
         cx.notify();
     }
 
+    fn read_viewers(&mut self, cx: &mut Context<Self>) {
+        let hub = cx.hub();
+        let store = &hub.read(cx).store;
+        let Some(m) = self.update().filter(|m| m.from_me) else { return self.viewers.clear() };
+        let seen = viewers(store.receipts(STATUS_CHAT, &m.id).unwrap_or_default());
+        // Receipts carry names; the picture is with the contact of that name.
+        let people = if seen.is_empty() { vec![] } else { store.contacts().unwrap_or_default() };
+        let person = |(name, ts): (String, i64)| {
+            let known = people.iter().find(|p| p.name == name);
+            Viewer { jid: known.map_or_else(|| name.clone(), |p| p.jid.clone()), avatar: known.and_then(|p| p.avatar.clone()), name, ts }
+        };
+        self.viewers = seen.into_iter().map(person).collect();
+    }
+
     fn reread(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.update().map(|m| m.id.clone()) else { return };
         if let Ok(Some(new)) = cx.hub().read(cx).store.message(STATUS_CHAT, &id)
             && let Some(old) = self.people.get_mut(self.who).and_then(|p| p.updates.get_mut(self.at))
         {
             *old = new;
+            self.read_viewers(cx);
             cx.notify();
         }
     }
@@ -184,7 +229,7 @@ impl Story {
     fn tick(&mut self, passed: Duration, window: &mut Window, cx: &mut Context<Self>) {
         let writing = self.reply.read(cx).focus_handle(cx).is_focused(window) || !self.reply.read(cx).value().is_empty();
         let waiting = self.update().is_some_and(|m| m.kind == Kind::Image) && self.file().is_none() && !self.failed;
-        if self.paused || self.held.is_some() || self.busy || writing || waiting || !window.is_window_active() {
+        if self.paused || self.listing || self.held.is_some() || self.busy || writing || waiting || !window.is_window_active() {
             return;
         }
         // A laptop waking up must not skip everything at once.
@@ -201,8 +246,12 @@ impl Story {
         cx.notify();
     }
     fn release(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        // Only a press that began here counts; one on the field above belongs to the field.
+        let Some(pressed) = self.held.take() else { return };
         self.focus.focus(window, cx);
-        if self.held.take().is_some_and(|at| at.elapsed() < TAP) {
+        if std::mem::take(&mut self.listing) {
+            // The first tap beside the list only closes it.
+        } else if pressed.elapsed() < TAP {
             self.step(by, window, cx);
         }
         cx.notify();
@@ -288,7 +337,7 @@ impl Story {
                     .child(avatar(&person.jid, &person.name, person.avatar.as_deref(), 36.))
                     .child(
                         grow()
-                            .child(line(name).text_size(px(14.)).font_weight(FontWeight::SEMIBOLD))
+                            .child(line(words(name)).text_size(px(14.)).font_weight(FontWeight::SEMIBOLD))
                             .child(line(when).text_size(px(12.)).text_color(white.opacity(0.8))),
                     )
                     .child(light(if self.paused {
@@ -333,7 +382,7 @@ impl Story {
                     .text_size(px(size))
                     .line_height(px(size * 1.35))
                     .font_weight(FontWeight::MEDIUM)
-                    .child(text),
+                    .child(words(text)),
             )
             .into_any_element()
     }
@@ -388,6 +437,51 @@ impl Story {
             .into_any_element()
     }
 
+    /// Under an update of mine: how many saw it, and who and when after a click.
+    fn seen_by(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let white = gpui::white();
+        let (now, h24) = (now(), cx.settings().clock_24h);
+        let n = self.viewers.len();
+        let list = (self.listing && n > 0).then(|| {
+            col().id("viewers").occlude().w_full().max_h(px(236.)).overflow_y_scroll().p(px(8.)).rounded(px(12.)).bg(gpui::black().opacity(0.72)).children(
+                self.viewers.iter().map(|v| {
+                    row()
+                        .flex_none()
+                        .h(px(44.))
+                        .px(px(8.))
+                        .gap(px(12.))
+                        .child(avatar(&v.jid, &v.name, v.avatar.as_deref(), 32.))
+                        .child(line(shown(&v.name, cx)).flex_1().text_size(px(13.5)).font_weight(FontWeight::MEDIUM))
+                        .child(div().relative().top(drop(13.5, 12.)).flex_none().text_size(px(12.)).text_color(white.opacity(0.75)).child(fmt::moment(v.ts, now, h24)))
+                }),
+            )
+        });
+        let text = if n == 0 { "Nobody has seen this yet".to_owned() } else { format!("Seen by {}", fmt::thousands(n)) };
+        let label = row().gap(px(7.)).h(px(32.)).px(px(13.)).rounded(px(16.)).child(icon("eye", 17., white)).child(text.clone());
+        col().items_center().gap(px(10.)).children(list).child(if n == 0 {
+            label.text_color(white.opacity(0.85)).into_any_element()
+        } else {
+            label
+                .id("seen-by")
+                .occlude()
+                .bg(white.opacity(0.18))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .cursor_pointer()
+                .tab_index(0)
+                .focus_visible(move |s| s.border_color(white))
+                .hover(move |s| s.bg(white.opacity(0.26)))
+                .role(Role::Button)
+                .aria_label(text)
+                .child(icon(if self.listing { "caret-down" } else { "caret-up" }, 13., white))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.listing = !this.listing;
+                    cx.notify()
+                }))
+                .into_any_element()
+        })
+    }
+
     fn bottom(&self, person: &Person, m: &Message, cx: &mut Context<Self>) -> impl IntoElement {
         let white = gpui::white();
         let caption = (m.kind != Kind::Text && !m.text.trim().is_empty())
@@ -410,12 +504,15 @@ impl Story {
                 gpui::linear_color_stop(gpui::black().opacity(0.), 1.),
             ))
             .when_some(caption, |el, text| {
-                el.child(div().w_full().text_center().text_size(px(14.)).line_height(px(20.)).line_clamp(5).child(text))
+                el.child(div().w_full().text_center().text_size(px(14.)).line_height(px(20.)).line_clamp(5).child(words(text)))
             })
+            .when(person.mine, |el| el.child(self.seen_by(cx)))
             .when(!person.mine, |el| {
                 el.child(
                     row()
                         .id("reply")
+                        // The halves that turn the page lie below.
+                        .occlude()
                         .gap(px(8.))
                         .on_hover(cx.listener(|this, on: &bool, _, cx| {
                             this.busy = *on;
@@ -460,6 +557,9 @@ impl Render for Story {
             .size_full()
             .track_focus(&self.focus)
             .key_context("Story")
+            .on_action(cx.listener(|this, _: &Close, _, cx| {
+                if std::mem::take(&mut this.listing) { cx.notify() } else { cx.propagate() }
+            }))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 if !this.focus.is_focused(window) {
                     return;
@@ -485,7 +585,7 @@ impl Render for Story {
             return root.child(button("close", "Close").on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))));
         };
         let text = m.kind == Kind::Text;
-        let body = if text { self.words(&m, if person.mine { 30. } else { 82. }, cx) } else { self.picture(&m, cx) };
+        let body = if text { self.words(&m, 82., cx) } else { self.picture(&m, cx) };
         let half = |id: &'static str, label: &'static str, by: isize, cx: &mut Context<Self>| {
             div()
                 .id(id)
@@ -530,7 +630,14 @@ impl Render for Story {
 
 #[cfg(test)]
 mod tests {
-    use super::turn;
+    use super::*;
+
+    #[test]
+    fn everybody_who_looked_is_listed_once_with_the_first_moment() {
+        let r = |who: &str, d, ts| (who.to_owned(), d, ts);
+        let got = viewers(vec![r("Ada", Delivery::Played, 40), r("Bo", Delivery::Read, 30), r("Ada", Delivery::Read, 20), r("Cy", Delivery::Delivered, 10)]);
+        assert_eq!(got, [("Bo".to_owned(), 30), ("Ada".to_owned(), 20)]);
+    }
 
     #[test]
     fn pages_turn_across_people_and_stop_at_the_ends() {

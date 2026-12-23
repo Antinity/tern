@@ -9,7 +9,7 @@ use super::{Info, gap, line};
 use crate::hub::ActiveHub;
 use crate::model::*;
 use crate::settings::ActiveSettings;
-use crate::store::Store;
+use crate::store::{Store, name_mentions};
 use crate::theme::ActiveLook;
 use crate::ui::kit::*;
 use crate::ui::{fmt, nav};
@@ -22,7 +22,8 @@ pub(super) struct Facts {
     edits: Vec<(i64, String)>,
 }
 
-/// Splits receipts into who read a message and who only received it, each person once.
+/// Who read a message and who received it, each person once. Whoever read it has received it, also when
+/// only the second was ever told.
 fn split(receipts: &[(String, Delivery, i64)]) -> (Vec<(String, i64)>, Vec<(String, i64)>) {
     let mut read: Vec<(String, i64)> = vec![];
     for (who, _, ts) in receipts.iter().filter(|r| r.1 >= Delivery::Read) {
@@ -32,7 +33,10 @@ fn split(receipts: &[(String, Delivery, i64)]) -> (Vec<(String, i64)>, Vec<(Stri
             None => read.push((who.clone(), *ts)),
         }
     }
-    let delivered = receipts.iter().filter(|r| r.1 == Delivery::Delivered && !read.iter().any(|x| x.0 == r.0)).map(|r| (r.0.clone(), r.2)).collect();
+    let mut delivered: Vec<(String, i64)> = receipts.iter().filter(|r| r.1 == Delivery::Delivered).map(|r| (r.0.clone(), r.2)).collect();
+    let silent: Vec<_> = read.iter().filter(|r| !delivered.iter().any(|d| d.0 == r.0)).cloned().collect();
+    delivered.extend(silent);
+    delivered.sort_by_key(|d| std::cmp::Reverse(d.1));
     (read, delivered)
 }
 
@@ -55,7 +59,9 @@ impl Info {
         let (now, h24) = (now(), cx.settings().clock_24h);
         let group = ChatKind::of(&m.chat) == ChatKind::Group;
         let sender = if m.from_me { "You".to_owned() } else { private(&m.sender_name, cx) };
-        let text = if m.deleted && m.text.is_empty() { "This message was deleted".to_owned() } else { m.text.clone() };
+        // Copied as it was written, but with names in place of numbers.
+        let named = name_mentions(&m.text, &m.detail.mentions);
+        let text = if m.deleted && m.text.is_empty() { "This message was deleted".to_owned() } else { named.clone() };
         let fill = if m.from_me { t.own } else { t.field };
         let ink = if m.from_me { t.own_text } else { t.text };
         let quoted = col()
@@ -164,11 +170,11 @@ impl Info {
                         .gap(px(3.))
                         .rounded(px(10.))
                         .bg(t.field)
-                        .child(div().text_size(px(13.)).line_height(px(19.)).child(shown(text, cx)))
+                        .child(div().text_size(px(13.)).line_height(px(19.)).child(shown(&name_mentions(text, &m.detail.mentions), cx)))
                         .child(hint(format!("Until {}", fmt::moment(*ts, now, h24)), cx))
                 }))
         });
-        let (id, chat, mid, body) = (m.id.clone(), m.chat.clone(), m.id.clone(), m.text.clone());
+        let (id, chat, mid, body) = (m.id.clone(), m.chat.clone(), m.id.clone(), named);
         col()
             .id("details")
             .flex_1()
@@ -197,10 +203,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn everybody_is_listed_once_under_the_furthest_they_got() {
+    fn everybody_is_listed_once_and_who_read_it_has_it() {
         let r = |who: &str, d, ts| (who.to_owned(), d, ts);
-        let (read, delivered) = split(&[r("Ada", Delivery::Played, 30), r("Ada", Delivery::Read, 20), r("Ada", Delivery::Delivered, 10), r("Bo", Delivery::Delivered, 12)]);
-        assert_eq!(read, [("Ada".to_owned(), 20)]);
-        assert_eq!(delivered, [("Bo".to_owned(), 12)]);
+        let (read, delivered) = split(&[
+            r("Ada", Delivery::Played, 30),
+            r("Ada", Delivery::Read, 20),
+            r("Cy", Delivery::Read, 15),
+            r("Ada", Delivery::Delivered, 10),
+            r("Bo", Delivery::Delivered, 12),
+        ]);
+        assert_eq!(read, [("Ada".to_owned(), 20), ("Cy".to_owned(), 15)]);
+        assert_eq!(delivered, [("Cy".to_owned(), 15), ("Bo".to_owned(), 12), ("Ada".to_owned(), 10)]);
     }
 }

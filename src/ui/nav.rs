@@ -143,7 +143,7 @@ impl Render for Confirm {
             }))
             .child(
                 super::kit::dialog(self.title.clone(), 380., cx)
-                    .child(div().text_color(cx.look().t.text2).line_height(px(19.)).child(self.text.clone()))
+                    .child(div().text_color(cx.look().t.text2).line_height(px(19.)).child(words(self.text.clone())))
                     .action(button("cancel", "Cancel").on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))))
                     .action(
                         if self.bad { button("confirm", self.verb.clone()).danger() } else { button("confirm", self.verb.clone()).primary() }
@@ -344,23 +344,23 @@ impl Render for Layers {
             };
             let id = l.id;
             let close = cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| this.close(id, window, cx));
-            let content = div().occlude().child(Within(l.view.clone().into_any_element())).focus_trap(("trap", l.id), &l.trap);
+            // One that is on its way out no longer keeps the pointer from what is below it.
+            let open = l.open;
+            let content = div().when(open, |el| el.occlude()).child(Within(l.view.clone().into_any_element())).focus_trap(("trap", l.id), &l.trap);
             let el = match l.place {
-                Place::Full => div().size_full().occlude().child(look.place(content.size_full(), effect, p, 1.)).into_any_element(),
+                Place::Full => div().size_full().when(open, |el| el.occlude()).child(look.place(content.size_full(), effect, p, 1.)).into_any_element(),
                 Place::Centre => div()
                     .size_full()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .occlude()
                     .bg(t.shade.opacity(t.shade.a * p))
-                    .on_mouse_down(MouseButton::Left, close)
+                    .when(open, |el| el.occlude().on_mouse_down(MouseButton::Left, close))
                     .child(look.place(content.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()), effect, p, 1.))
                     .into_any_element(),
                 Place::At(at) => div()
                     .size_full()
-                    .occlude()
-                    .on_any_mouse_down(close)
+                    .when(open, |el| el.occlude().on_any_mouse_down(close))
                     .child(anchored().position(at).snap_to_window_with_margin(px(8.)).child(look.place(content, effect, p, 1.)))
                     .into_any_element(),
                 Place::Beside(b) => {
@@ -374,8 +374,7 @@ impl Render for Layers {
                     };
                     div()
                         .size_full()
-                        .occlude()
-                        .on_any_mouse_down(close)
+                        .when(open, |el| el.occlude().on_any_mouse_down(close))
                         .child(
                             anchored()
                                 .anchor(corner)
@@ -425,7 +424,7 @@ impl Render for Layers {
                     .role(Role::Status)
                     .aria_label(s.toast.text.clone())
                     .child(icon(&s.toast.icon, 17., ink))
-                    .child(div().min_w_0().line_height(px(18.)).child(s.toast.text.clone()))
+                    .child(div().min_w_0().line_height(px(18.)).child(words(s.toast.text.clone())))
                     .when_some(s.toast.action.clone(), |el, (label, f)| {
                         el.child(button("toast-action", label).quiet().small().on_click(cx.listener(move |this, _, window, cx| {
                             f(window, cx);
@@ -727,7 +726,7 @@ impl Render for MenuView {
                         .hover(move |s| s.bg(t.hover))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(icon("caret-left", 15., t.text2))
-                        .child(label)
+                        .child(words(label))
                         .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
                 )
                 .child(div().h(px(1.)).mx(px(8.)).my(px(4.)).bg(t.line))
@@ -794,7 +793,7 @@ impl Render for MenuView {
                         } else {
                             icon(&glyph, 16., if danger { t.danger } else { t.text2 }).into_any_element()
                         })
-                        .child(grow().whitespace_nowrap().overflow_hidden().text_ellipsis().child(label))
+                        .child(grow().whitespace_nowrap().overflow_hidden().text_ellipsis().child(words(label)))
                         .when_some(keys, |el, k| el.child(div().text_size(px(11.5)).text_color(t.text3).child(k)))
                         .when(checked, |el| el.child(icon("check-bold", 13., t.accent_ink)))
                         .when(more, |el| el.child(icon("caret-right", 13., t.text3)))
