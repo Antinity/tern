@@ -41,6 +41,7 @@ pub const KEYS: &[Shortcut] = &[
     key::<OpenPalette>("go-to", "Find", &["ctrl-k"], "Go to a chat or command"),
     key::<SearchAll>("search-all", "Find", &["ctrl-shift-f"], "Search all messages"),
     key::<SearchChat>("search-chat", "Find", &["ctrl-f"], "Search in this chat"),
+    key::<GoToDay>("go-to-day", "Find", &["ctrl-g"], "Go to a day in this chat"),
     key::<NewChat>("new-chat", "Chats", &["ctrl-n"], "New chat"),
     key::<NewGroup>("new-group", "Chats", &["ctrl-shift-n"], "New group"),
     key::<NextChat>("next-chat", "Chats", &["ctrl-tab"], "Next chat"),

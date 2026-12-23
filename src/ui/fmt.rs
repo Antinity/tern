@@ -35,13 +35,18 @@ pub fn day(ts: i64, now: i64) -> String {
         1 => "Yesterday".into(),
         -6..=6 => local(ts).format("%A").to_string(),
         _ if local(ts).year() == local(now).year() => local(ts).format("%A, %-d %B").to_string(),
-        _ => local(ts).format("%-d %B %Y").to_string(),
+        _ => date(ts),
     }
 }
 
 /// A full moment, for details and lists of events: "Yesterday at 14:05".
 pub fn moment(ts: i64, now: i64, h24: bool) -> String {
     format!("{} at {}", day(ts, now), time(ts, h24))
+}
+
+/// A date for people who read it on another day: "23 December 2026".
+pub fn date(ts: i64) -> String {
+    local(ts).format("%-d %B %Y").to_string()
 }
 
 pub fn last_seen(ts: i64, now: i64, h24: bool) -> String {
