@@ -72,11 +72,14 @@ struct Batch {
 }
 
 impl Live {
-    fn import(&self, chunk: &LazyHistorySync) -> Result<()> {
+    pub(super) fn import(&self, chunk: &LazyHistorySync) -> Result<()> {
         let kind = chunk.sync_type();
         let mut stream = HistorySyncStream::new(chunk.compressed_bytes(), MAX_DECOMPRESSED);
         while let Some(conversation) = stream.next_conversation()? {
-            self.import_chat(conversation, kind)?;
+            // One chat that cannot be read must not cost the person all the others.
+            if let Err(error) = self.import_chat(conversation, kind) {
+                log::warn!("a chat in the history could not be read: {error}");
+            }
         }
         let rest = stream.remainder()?;
         let bare_pair = |lid: &Option<String>, pn: &Option<String>| Some((bare(lid.as_deref()?), bare(pn.as_deref()?)));

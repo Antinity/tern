@@ -251,3 +251,98 @@ async fn attachments_and_forwards_are_filed_with_their_files() {
     assert!(copy.detail.forwarded && copy.status == Delivery::Pending);
     assert_eq!(copy.detail.media, Some(media));
 }
+
+/// zlib without compressing: stored blocks between the header and the checksum.
+fn zlib(data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x78, 0x01];
+    let mut chunks = data.chunks(0xffff).peekable();
+    while let Some(chunk) = chunks.next() {
+        out.push(chunks.peek().is_none() as u8);
+        out.extend((chunk.len() as u16).to_le_bytes());
+        out.extend((!(chunk.len() as u16)).to_le_bytes());
+        out.extend(chunk);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for v in data {
+        a = (a + *v as u32) % 65521;
+        b = (b + a) % 65521;
+    }
+    out.extend(((b << 16) | a).to_be_bytes());
+    out
+}
+
+fn past(id: &str, from_me: bool, participant: Option<&str>, ts: u64, message: wa::Message) -> wa::HistorySyncMsg {
+    let mut key = wa::MessageKey::default();
+    key.id = Some(id.into());
+    key.from_me = Some(from_me);
+    key.participant = participant.map(Into::into);
+    let mut info = wa::WebMessageInfo::default();
+    info.key = MessageField::some(key);
+    info.message = MessageField::some(message);
+    info.message_timestamp = Some(ts);
+    let mut out = wa::HistorySyncMsg::default();
+    out.message = MessageField::some(info);
+    out
+}
+
+#[tokio::test]
+async fn history_from_the_phone_fills_the_archive() {
+    use whatsapp_rust::protobuf::Message as _;
+    let f = fixture("history").await;
+
+    // A chat the phone still calls by its hidden id, with an edit and a deletion in it.
+    let mut maya = wa::Conversation::default();
+    maya.id = MAYA_LID.into();
+    maya.pn_jid = Some(MAYA.into());
+    maya.unread_count = Some(1);
+    maya.pinned = Some(1_700_000_500);
+    maya.conversation_timestamp = Some(1_700_000_300);
+    maya.messages = vec![
+        past("A", false, None, 1_700_000_100, wa::Message::text("where are you?")),
+        past("B", true, None, 1_700_000_200, wa::Message::text("almost there")),
+        past("C", false, None, 1_700_000_250, protocol(wa::message::protocol_message::Type::REVOKE, "A", None)),
+    ];
+    // A group whose members are hidden, with a reaction on a message.
+    let mut group = wa::Conversation::default();
+    group.id = GROUP.into();
+    group.name = Some("Climbers".into());
+    group.archived = Some(true);
+    group.conversation_timestamp = Some(1_700_000_400);
+    let mut cheered = past("G1", false, Some(MAYA_LID), 1_700_000_400, wa::Message::text("Saturday?"));
+    let mut key = wa::MessageKey::default();
+    key.from_me = Some(true);
+    let mut r = wa::Reaction::default();
+    r.key = MessageField::some(key);
+    r.text = Some("🧗".into());
+    if let Some(info) = cheered.message.as_option_mut() {
+        info.reactions = vec![r];
+    }
+    group.messages = vec![cheered];
+    let mut broken = wa::Conversation::default();
+    broken.id = "not a jid".into();
+
+    let mut sync = wa::HistorySync::default();
+    sync.conversations = vec![maya, broken, group];
+    let mut name = wa::Pushname::default();
+    name.id = Some(MAYA.into());
+    name.pushname = Some("Maya de Vries".into());
+    sync.pushnames = vec![name];
+    let bytes = sync.encode_to_vec();
+
+    let chunk = whatsapp_rust::types::events::LazyHistorySync::new(zlib(&bytes).into(), bytes.len(), 0, Some(1), Some(100));
+    let app = f.app.clone();
+    tokio::task::spawn_blocking(move || app.import(&chunk)).await.unwrap().unwrap();
+
+    let chats = f.app.store.chats(ME).unwrap();
+    assert_eq!(chats.iter().map(|c| c.jid.as_str()).collect::<Vec<_>>(), [MAYA, GROUP], "the unreadable chat is skipped, the rest arrives");
+    let maya = &chats[0];
+    assert_eq!((maya.name.as_str(), maya.unread), ("Maya de Vries", 1));
+    assert!(maya.pinned > 0 && chats[1].archived);
+    assert_eq!(chats[1].name, "Climbers");
+    assert!(f.message(MAYA, "A").deleted);
+    let mine = f.message(MAYA, "B");
+    assert_eq!((mine.from_me, mine.sender.as_str(), mine.status), (true, ME, Delivery::Sent));
+    let asked = f.message(GROUP, "G1");
+    assert_eq!(asked.sender, MAYA, "hidden members are filed under their number");
+    assert_eq!(asked.reactions.iter().map(|r| (r.emoji.as_str(), r.from_me)).collect::<Vec<_>>(), [("🧗", true)]);
+}
