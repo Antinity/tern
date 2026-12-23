@@ -8,7 +8,7 @@ pub use calls::CallsPane;
 pub use starred::StarredPane;
 pub use status::StatusPane;
 
-use gpui::{App, IntoElement, ParentElement, Styled, Window, div, px};
+use gpui::{App, IntoElement, ParentElement, Styled, div, px};
 
 use crate::ui::kit::*;
 use crate::ui::shell::{lights_width, list_captions_width};

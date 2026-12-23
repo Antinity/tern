@@ -256,7 +256,7 @@ impl StatusPane {
 }
 
 impl Render for StatusPane {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mine = match self.people.iter().find(|p| p.mine) {
             Some(p) => self.person(p, cx),
             None => self.first_post(cx),
