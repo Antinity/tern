@@ -7,7 +7,7 @@ use gpui::{Action, App, SharedString, Window};
 use crate::hub::{ActiveHub, Hub};
 use crate::settings::{ActiveSettings, Settings, change};
 use crate::theme::{ActiveLook, Mode, Palette, Style};
-use crate::ui::settings::Section;
+use crate::ui::settings::{Section, looks};
 use crate::ui::*;
 
 /// The commands used last, newest first, are offered first the next time.
@@ -138,13 +138,9 @@ pub fn all(cx: &App) -> Vec<Cmd> {
     for &style in Style::ALL {
         let title = format!("Style: {}", style.label());
         let words = &["theme", "look", "skin"];
-        // Light or dark is chosen apart from the style.
-        let mut whole = style.appearance();
-        whole.mode = look.a.mode;
-        out.push(pick("paint-brush", title, "Changes the whole look", words, whole == look.a, move |s| {
-            let mode = s.appearance.mode;
-            s.appearance = style.appearance();
-            s.appearance.mode = mode;
+        // As in the studio, which leaves alone what belongs to the person.
+        out.push(pick("paint-brush", title, "Changes the whole look", words, looks::active_style(&look.a) == Some(style), move |s| {
+            s.appearance = looks::keep_personal(style.appearance(), &s.appearance)
         }));
     }
     for &palette in Palette::ALL {

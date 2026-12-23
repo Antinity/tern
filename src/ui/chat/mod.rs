@@ -456,7 +456,7 @@ impl Conversation {
             cx.subscribe_in(&hub, window, Self::heard),
             cx.subscribe_in(&composer, window, |this, _, event: &ComposerEvent, window, cx| match event {
                 ComposerEvent::Sent => {
-                    this.to_end(cx);
+                    this.go_to_end(cx);
                 }
                 ComposerEvent::EditLast => {
                     let last = this.msgs.iter().rev().find(|m| can_edit(m)).cloned();
@@ -641,7 +641,7 @@ impl Conversation {
         let mine = arrived.iter().any(|(id, me)| *me && self.fresh.contains(id));
         let others = arrived.iter().filter(|a| !a.1).count();
         if mine {
-            self.to_end(cx);
+            self.go_to_end(cx);
         } else if was_end && !self.below {
             self.list.scroll_to_end();
         } else {
@@ -765,7 +765,7 @@ impl Conversation {
         cx.notify();
     }
 
-    fn to_end(&mut self, cx: &mut Context<Self>) {
+    fn go_to_end(&mut self, cx: &mut Context<Self>) {
         self.waiting = 0;
         if self.below {
             let page = cx.hub().read(cx).store.page_before(&self.jid, None, PAGE).unwrap_or_default();
@@ -777,7 +777,7 @@ impl Conversation {
     }
 
     /// The first message there is on this computer.
-    fn to_start(&mut self, cx: &mut Context<Self>) {
+    fn go_to_start(&mut self, cx: &mut Context<Self>) {
         if self.past == Past::Here {
             let page = cx.hub().read(cx).store.page_after(&self.jid, None, PAGE).unwrap_or_default();
             if page.first().is_some_and(|m| self.row_of(&m.id).is_none()) {
@@ -799,7 +799,7 @@ impl Conversation {
         }
         if down {
             // Rows further down may not have been measured yet, so only what is on screen is counted on.
-            let Some((row, hidden)) = self.glide.borrow().at(view.top() + by) else { return self.to_end(cx) };
+            let Some((row, hidden)) = self.glide.borrow().at(view.top() + by) else { return self.go_to_end(cx) };
             self.list.scroll_to(ListOffset { item_ix: row, offset_in_item: px(hidden) });
             return self.scrolled(row..row + seen.len(), cx);
         }
@@ -820,8 +820,8 @@ impl Conversation {
         match (k.key.as_str(), k.modifiers.control) {
             ("pageup", false) => self.page(false, cx),
             ("pagedown", false) => self.page(true, cx),
-            ("home", true) => self.to_start(cx),
-            ("end", true) => self.to_end(cx),
+            ("home", true) => self.go_to_start(cx),
+            ("end", true) => self.go_to_end(cx),
             _ => {
                 let held = k.modifiers.control || k.modifiers.alt || k.modifiers.platform;
                 let letter = k.key_char.clone().filter(|c| !held && !c.trim().is_empty() && !c.contains(char::is_control));
@@ -1777,7 +1777,7 @@ impl Render for Conversation {
                     .relative()
                     .child(
                         div().rounded_full().shadow_md().child(
-                            icon_button("to-end", "caret-down", "Newest messages").round().size(40., 18.).fill(t.popover).color(t.text2).on_click(cx.listener(|this, _, _, cx| this.to_end(cx))),
+                            icon_button("to-end", "caret-down", "Newest messages").round().size(40., 18.).fill(t.popover).color(t.text2).on_click(cx.listener(|this, _, _, cx| this.go_to_end(cx))),
                         ),
                     )
                     .when(waiting > 0, |el| el.child(count(waiting as u32, false, cx).absolute().top(px(-8.)).right(px(-2.))));
@@ -1807,13 +1807,13 @@ impl Render for Conversation {
             .capture_action(cx.listener(|this, _: &MoveToStart, window, cx| {
                 if !this.is_writing(window, cx) {
                     cx.stop_propagation();
-                    this.to_start(cx)
+                    this.go_to_start(cx)
                 }
             }))
             .capture_action(cx.listener(|this, _: &MoveToEnd, window, cx| {
                 if !this.is_writing(window, cx) {
                     cx.stop_propagation();
-                    this.to_end(cx)
+                    this.go_to_end(cx)
                 }
             }))
             .on_key_down(cx.listener(Self::on_key))

@@ -237,9 +237,7 @@ pub fn only_emoji(text: &str) -> Option<usize> {
     use unicode_segmentation::UnicodeSegmentation;
     let mut n = 0;
     for g in text.trim().graphemes(true).filter(|g| !g.trim().is_empty()) {
-        if emojis::get(g).is_none() {
-            return None;
-        }
+        emojis::get(g)?;
         n += 1;
     }
     (n > 0).then_some(n)

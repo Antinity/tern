@@ -680,7 +680,7 @@ impl Composer {
         match ChatKind::of(&self.chat) {
             ChatKind::Channel => return closed("megaphone", "Only the admins of this channel can post"),
             ChatKind::Group => {
-                let Some(g) = hub.groups.get(&self.chat) else { return None };
+                let g = hub.groups.get(&self.chat)?;
                 // A list without me says so; an empty one only that it is not known.
                 if g.left || (!g.members.is_empty() && !g.members.iter().any(|m| m.me || hub.is_me(&m.jid))) {
                     return closed("sign-out", "You left this group");

@@ -394,20 +394,22 @@ impl Shell {
         if self.lock.is_some() || self.layers.update(cx, |l, cx| l.close_top(window, cx)) {
             return;
         }
-        if let Some(chat) = self.chat.clone()
-            && chat.update(cx, |c, cx| c.escape(window, cx))
-        {
-            return;
+        // The chat and its panel are not on screen behind the settings, so Escape is not about them.
+        if self.pane != Pane::Settings {
+            if let Some(chat) = self.chat.clone()
+                && chat.update(cx, |c, cx| c.escape(window, cx))
+            {
+                return;
+            }
+            // A page inside the panel, or an edit in it, comes before the panel itself.
+            if let Some(info) = self.info.clone() {
+                if !info.update(cx, |i, cx| i.escape(window, cx)) {
+                    self.close_info(window, cx);
+                }
+                return cx.notify();
+            }
         }
-        // A page inside the panel, or an edit in it, comes before the panel itself.
-        if let Some(info) = self.info.clone()
-            && info.update(cx, |i, cx| i.escape(window, cx))
-        {
-            return;
-        }
-        if self.info.is_some() {
-            self.close_info(window, cx);
-        } else if self.pane != Pane::Chats {
+        if self.pane != Pane::Chats {
             self.show(Pane::Chats, window, cx);
         }
         cx.notify();
@@ -689,7 +691,7 @@ impl Render for Shell {
 }
 
 /// A window too narrow for the list and the conversation side by side.
-fn is_narrow(window: &Window) -> bool {
+pub fn is_narrow(window: &Window) -> bool {
     window.viewport_size().width < px(760.)
 }
 

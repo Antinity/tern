@@ -160,7 +160,7 @@ impl Settings {
         Ok(())
     }
 
-    /// Whether `hour` falls in the quiet hours, which usually cross midnight.
+    /// Whether `hour` is one of the focus hours, which usually cross midnight.
     pub fn is_quiet(&self, hour: u32) -> bool {
         self.focus_hours
             && if self.focus_from <= self.focus_to {
@@ -271,7 +271,7 @@ mod tests {
     }
 
     #[test]
-    fn quiet_hours_cross_midnight() {
+    fn focus_hours_cross_midnight() {
         let s = Settings { focus_hours: true, focus_from: 22, focus_to: 7, ..Default::default() };
         assert!(s.is_quiet(23) && s.is_quiet(3) && !s.is_quiet(7) && !s.is_quiet(12));
         let s = Settings { focus_hours: true, focus_from: 9, focus_to: 17, ..Default::default() };

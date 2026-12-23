@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::theme::*;
 
 /// The parts someone chose for their eyes, hands and habits, not for style. Taking over a whole look
-/// leaves them alone, unless it is one they saved themselves.
+/// leaves them alone, also when it is one they saved themselves.
 pub fn keep_personal(new: Appearance, from: &Appearance) -> Appearance {
     let from = from.clone();
     Appearance {
@@ -100,9 +100,14 @@ fn within_limits(mut a: Appearance) -> Appearance {
     a
 }
 
+/// Where the look called `name` is. To people "Mine" and "mine" are one name.
+pub fn find(name: &str, looks: &[(String, Appearance)]) -> Option<usize> {
+    looks.iter().position(|(n, _)| n.to_lowercase() == name.to_lowercase())
+}
+
 /// `name`, or `name 2` and so on when it is taken.
 pub fn free_name(name: &str, taken: &[(String, Appearance)]) -> String {
-    let used = |n: &str| taken.iter().any(|(t, _)| t.eq_ignore_ascii_case(n));
+    let used = |n: &str| find(n, taken).is_some();
     if !used(name) {
         return name.to_owned();
     }
@@ -220,6 +225,16 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_look_is_in_use_whatever_the_eyes_need() {
+        let saved = Style::Telegram.appearance();
+        let mine = Appearance { text_size: 18., mode: Mode::Dark, controls: Controls::Mac, ..Default::default() };
+        let used = keep_personal(saved.clone(), &mine);
+        assert_eq!((used.text_size, used.mode, used.controls), (18., Mode::Dark, Controls::Mac));
+        assert_eq!(keep_personal(saved.clone(), &used), used, "it counts as in use after it was applied");
+        assert_ne!(keep_personal(saved, &Appearance { radius: 3., ..used.clone() }), Appearance { radius: 3., ..used });
+    }
+
+    #[test]
     fn surprises_stay_readable_and_coherent() {
         let from = Appearance { text_size: 17., mode: Mode::Dark, ..Default::default() };
         let mut palettes = std::collections::HashSet::new();
@@ -263,5 +278,6 @@ mod tests {
         let taken = vec![("Mine".to_owned(), Appearance::default()), ("mine 2".to_owned(), Appearance::default())];
         assert_eq!(free_name("Mine", &taken), "Mine 3");
         assert_eq!(free_name("Other", &taken), "Other");
+        assert_eq!((find("MINE", &taken), find("Mine 3", &taken)), (Some(0), None));
     }
 }

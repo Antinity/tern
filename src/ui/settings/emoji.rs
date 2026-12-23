@@ -31,12 +31,17 @@ fn megabytes(bytes: u64) -> String {
 }
 
 impl SettingsPane {
-    pub(super) fn emoji_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn emoji_section(&mut self, room: f32, cx: &mut Context<Self>) -> AnyElement {
         // Opening the sets changes what this page shows, so it waits until the page is drawn.
         cx.defer(emoji::load_all);
         let now = cx.settings().appearance.emoji;
         let file = cx.settings().appearance.emoji_file.clone();
-        let rows = EmojiSet::ALL.chunks(3).map(|three| row().items_stretch().gap(px(4.)).children(three.iter().map(|&set| set_tile(set, set == now, cx))));
+        // As many beside each other as have room for their samples.
+        let across = ((room / 190.) as usize).clamp(1, 3);
+        let rows = EmojiSet::ALL
+            .chunks(across)
+            .map(|some| in_sight(row().items_stretch().gap(px(4.)).children(some.iter().map(|&set| set_tile(set, set == now, cx)))));
+        let rows: Vec<_> = rows.collect();
         let own = match (&file, emoji::state(EmojiSet::Custom)) {
             (Some(_), State::Missing(why)) if !why.is_empty() => why,
             (Some(path), _) => std::path::Path::new(path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned()).into(),

@@ -65,6 +65,8 @@ Check with `zoom 1.6` in the off-screen driver and by measuring the picture, not
   real content is laid out and covered, so that nothing changes its size when it is uncovered.
 * Nothing names anybody while `Hub::locked` is set: not notifications, not a call, not a reminder.
 * Keyboard first: Escape leaves the innermost thing, Enter does the main thing, arrows move in lists.
+  A column that scrolls follows the keyboard: `kit::follows` on the column, `kit::in_sight` around what
+  has to be seen as a whole (the rows of a `kit::section` already are).
 * Work off the interface thread for anything over a few milliseconds (`cx.background_spawn`).
 
 ## Windows of a call

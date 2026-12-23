@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, Hsla, InteractiveElement, IntoElement, ObjectFit, ParentElement, PathBuilder, PathPromptOptions,
+    AnyElement, App, Bounds, Context, Div, Focusable, Hsla, InteractiveElement, IntoElement, ObjectFit, ParentElement, PathBuilder, PathPromptOptions,
     Pixels, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, canvas, div, img, point, prelude::FluentBuilder, px,
 };
 
@@ -16,7 +16,7 @@ use crate::settings::{ActiveSettings, change};
 use crate::theme::*;
 use crate::ui::chat::{self, wallpaper};
 use crate::ui::kit::*;
-use crate::ui::nav::{self, Toast};
+use crate::ui::nav::{self, Menu, Toast};
 use crate::ui::zoom;
 
 /// Changes the appearance. Every control of the studio ends here.
@@ -67,12 +67,16 @@ fn tag(from: Option<Style>, cx: &App) -> Div {
 /// A part with a control at its end instead of tiles.
 fn line(label: &'static str, about: &'static str, from: Option<Style>, control: impl IntoElement, cx: &App) -> Div {
     row()
+        .flex_wrap()
         .min_h(px(46.))
         .px(px(14.))
         .py(px(9.))
-        .gap(px(16.))
+        .gap_x(px(16.))
+        .gap_y(px(8.))
         .child(
-            grow()
+            div()
+                .flex_1()
+                .min_w(px(LABEL))
                 .child(row().gap(px(8.)).child(div().text_size(px(13.)).line_height(px(18.)).child(label)).child(tag(from, cx)))
                 .when(!about.is_empty(), |el| el.child(hint(about, cx))),
         )
@@ -181,15 +185,17 @@ pub(super) fn ground(look: &Look) -> gpui::Background {
     }
 }
 
-/// A whole conversation, small.
+/// A whole conversation, small. What is in it goes with its height, 96 being the size of a style.
 fn mini_chat(look: &Look, w: f32, h: f32) -> Div {
     let t = &look.t;
+    let k = h / 96.;
     let strip = (w * 0.26).round();
     let face = |id: &str, on: bool| {
-        row().gap(px(3.)).px(px(4.)).py(px(3.)).when(on, |el| el.bg(t.selected)).child(
-            div().flex_none().size(px(9.)).rounded(look.avatar_radius(px(9.))).bg(look.person(id, t.sidebar).opacity(0.75)),
-        ).child(div().h(px(2.5)).flex_1().rounded(px(1.)).bg(t.text3.opacity(0.35)))
+        row().gap(px(3. * k)).px(px(4. * k)).py(px(3. * k)).when(on, |el| el.bg(t.selected)).child(
+            div().flex_none().size(px(9. * k)).rounded(look.avatar_radius(px(9. * k))).bg(look.person(id, t.sidebar).opacity(0.75)),
+        ).child(div().h(px((2.5 * k).max(1.5))).flex_1().rounded(px(1.)).bg(t.text3.opacity(0.35)))
     };
+    let line = |own: bool, share: f32| mini_line(look, own, w * share, 13. * k);
     row()
         .items_start()
         .w(px(w))
@@ -198,7 +204,7 @@ fn mini_chat(look: &Look, w: f32, h: f32) -> Div {
         .overflow_hidden()
         .border_1()
         .border_color(t.line)
-        .child(col().flex_none().w(px(strip)).h_full().pt(px(6.)).rounded_l(px(7.)).bg(t.sidebar).child(face("a", false)).child(face("b", true)).child(face("c", false)))
+        .child(col().flex_none().w(px(strip)).h_full().pt(px(6. * k)).rounded_l(px(7.)).bg(t.sidebar).child(face("a", false)).child(face("b", true)).child(face("c", false)))
         .child(
             col()
                 .flex_1()
@@ -207,11 +213,11 @@ fn mini_chat(look: &Look, w: f32, h: f32) -> Div {
                 .rounded_r(px(7.))
                 .bg(ground(look))
                 .justify_end()
-                .p(px(7.))
-                .gap(px(4.))
-                .child(mini_line(look, false, w * 0.36, 13.))
-                .child(mini_line(look, true, w * 0.42, 13.))
-                .child(mini_line(look, false, w * 0.26, 13.)),
+                .p(px(7. * k))
+                .gap(px(4. * k))
+                .child(line(false, 0.36))
+                .child(line(true, 0.42))
+                .child(line(false, 0.26)),
         )
 }
 
@@ -273,6 +279,7 @@ fn options<T: Copy + PartialEq + 'static>(
     set: fn(&mut Appearance, T),
     cx: &App,
 ) -> Div {
+    let cells = cells.holding(all.len());
     cells.grid(all.iter().enumerate().map(|(i, &v)| {
         let on = v == now;
         tile((id, i), label(v), on, cx)
@@ -443,7 +450,7 @@ impl SettingsPane {
             self.colours(cells, cx),
             bubbles(cells, cx),
             details(cells, cx),
-            self.emoji_section(cx),
+            self.emoji_section(room, cx),
             background(cells, cx),
             layout(cells, cx),
             self.easing(room, window, cx),
@@ -517,13 +524,14 @@ impl SettingsPane {
     fn styles(&self, room: f32, cx: &mut Context<Self>) -> AnyElement {
         let look = cx.look().clone();
         let active = looks::active_style(&look.a);
-        let cells = Cells::of(room, if room < 420. { 2 } else { 3 });
+        let cells = Cells::of(room, 3);
+        let high = (cells.picture * 0.62).min(96.);
         let cards = Style::ALL.iter().enumerate().map(|(i, &style)| {
             let on = active == Some(style);
             let a = looks::keep_personal(style.appearance(), &look.a);
             let small = Look::resolve(&a, look.dark, true);
             tile(("style", i), style.label(), on, cx)
-                .child(mini_chat(&small, cells.picture, 96.))
+                .child(mini_chat(&small, cells.picture, high))
                 .child(tile_label(style.label(), on, cx))
                 .on_click(move |_, window, cx| take_over(a.clone(), format!("{} style", style.label()), window, cx))
                 .into_any_element()
@@ -536,8 +544,10 @@ impl SettingsPane {
                     .gap(px(12.))
                     .child(
                         row()
-                            .gap(px(16.))
-                            .child(grow().child(hint("Everything below can then be changed on its own. Text size, light or dark, emoji and movement stay as they are.", cx)))
+                            .flex_wrap()
+                            .gap_x(px(16.))
+                            .gap_y(px(8.))
+                            .child(div().flex_1().min_w(px(200.)).child(hint("Everything below can then be changed on its own. Light or dark, text size, window buttons, emoji and movement stay as they are.", cx)))
                             .child(button("surprise", "Surprise me").icon("shuffle").on_click(|_, window, cx| {
                                 let now = cx.settings().appearance.clone();
                                 take_over(looks::surprise(rand::random(), &now), "A new mix", window, cx)
@@ -551,6 +561,8 @@ impl SettingsPane {
     fn colours(&self, cells: Cells, cx: &mut Context<Self>) -> AnyElement {
         let look = cx.look().clone();
         let a = &look.a;
+        let cells = cells.holding(Palette::ALL.len());
+        let own = Look::resolve(&Appearance { accent: None, ..a.clone() }, look.dark, true).t.accent;
         let palettes = Palette::ALL.iter().enumerate().map(|(i, &p)| {
             let on = p == a.palette;
             tile(("palette", i), p.label(), on, cx)
@@ -568,7 +580,7 @@ impl SettingsPane {
                     row()
                         .flex_wrap()
                         .gap(px(8.))
-                        .child(row().ml(px(-4.)).gap(px(3.)).children(accents(a.accent, cx, |v, _, cx| edit(cx, |a| a.accent = v))))
+                        .child(row().flex_wrap().min_w_0().ml(px(-4.)).gap(px(3.)).children(accents(a.accent, ("From the palette", own), cx, |v, _, cx| edit(cx, |a| a.accent = v))))
                         .child(div().flex_1())
                         // The field and its button stay together, whatever is beside them.
                         .child(
@@ -596,26 +608,55 @@ impl SettingsPane {
         let look = cx.look().clone();
         let saved = cx.settings().looks.clone();
         let name = Self::text(&self.fields.look, cx);
-        let mut card = section("Your looks", cx).note("A look is a small file others can import. Pictures used as wallpaper are not in it.");
+        let known = looks::find(&name, &saved).is_some();
+        let mut card = section("Your looks", cx)
+            .note("Light or dark, text size, window buttons, emoji and movement stay as they are. Exported, a look is a small file others can import; a picture used as wallpaper is not in it.");
         for (i, (label, a)) in saved.iter().enumerate() {
-            let on = *a == look.a;
-            let (apply, export, title) = (a.clone(), a.clone(), label.clone());
-            let small = Look::resolve(&looks::keep_personal(a.clone(), &look.a), look.dark, true);
-            let (label_export, label_delete) = (label.clone(), label.clone());
+            // What applying it would give, which is also what its picture shows.
+            let mixed = looks::keep_personal(a.clone(), &look.a);
+            let on = mixed == look.a;
+            let small = Look::resolve(&mixed, look.dark, true);
+            let line = row().flex_wrap().px(px(14.)).py(px(9.)).gap(px(12.)).child(mini_chat(&small, 96., 60.));
+            if self.renaming.as_ref() == Some(label) {
+                let new = self.new_name(cx);
+                let taken = new.as_ref().is_some_and(|new| looks::find(new, &saved).is_some_and(|other| other != i));
+                let why = taken.then(|| hint("Another look has this name.", cx).text_color(look.t.danger).pt(px(4.)));
+                card = card.row(
+                    line.child(div().flex_1().min_w(px(150.)).child(entry(&self.fields.rename, None, cx)).children(why))
+                        .child(button("rename", "Rename").primary().disabled(taken || new.is_none()).on_click(cx.listener(|this, _, window, cx| this.rename_look(window, cx))))
+                        .child(button("keep-name", "Cancel").on_click(cx.listener(|this, _, window, cx| {
+                            this.escape(window, cx);
+                        }))),
+                );
+                continue;
+            }
+            let said = format!("{label} applied");
+            let (view, label, a) = (cx.weak_entity(), label.clone(), a.clone());
+            let more = {
+                let label = label.clone();
+                move |at: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+                    let (view, new, update, delete, name, a) = (view.clone(), label.clone(), label.clone(), label.clone(), label.clone(), a.clone());
+                    let menu = Menu::new()
+                        .item("pencil-simple", "Rename…", move |window, cx| {
+                            view.update(cx, |this, cx| this.start_renaming(new.clone(), window, cx)).ok();
+                        })
+                        .item("arrow-clockwise", "Update to the current look", move |window, cx| update_look(&update, window, cx))
+                        .disabled(on)
+                        .item("export", "Export to a file…", move |window, cx| export_look(name.clone(), a.clone(), window, cx))
+                        .line()
+                        .item("trash", "Delete", move |window, cx| delete_look(delete.clone(), window, cx))
+                        .danger();
+                    nav::menu(menu, at, window, cx)
+                }
+            };
             card = card.row(
-                row()
-                    .px(px(14.))
-                    .py(px(9.))
-                    .gap(px(12.))
-                    .child(mini_chat(&small, 84., 50.))
-                    .child(grow().child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label.clone())).when(on, |el| el.child(hint("In use", cx))))
-                    .child(button(("apply", i), "Apply").disabled(on).on_click(move |_, window, cx| take_over(apply.clone(), format!("{title} applied"), window, cx)))
-                    .child(icon_button(("export-look", i), "export", "Export to a file").size(28., 16.).on_click(move |_, window, cx| export_look(label_export.clone(), export.clone(), window, cx)))
-                    .child(flush(icon_button(("delete-look", i), "trash", "Delete look").on_click(move |_, window, cx| delete_look(label_delete.clone(), window, cx)))),
+                line.child(grow().child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(words(label))).when(on, |el| el.child(hint("In use", cx))))
+                    .child(button(("apply", i), "Apply").disabled(on).on_click(move |_, window, cx| take_over(mixed.clone(), said.clone(), window, cx)))
+                    .child(flush(icon_button(("look-menu", i), "dots-three-vertical", "Rename, update, export or delete").on_open(more))),
             );
         }
         if saved.is_empty() {
-            card = card.row(row().px(px(14.)).py(px(12.)).gap(px(10.)).child(icon("swatches", 18., look.t.text3)).child(hint("Nothing saved yet. Mix something you like, give it a name and keep it.", cx)));
+            card = card.row(row().px(px(14.)).py(px(12.)).gap(px(10.)).child(icon("swatches", 18., look.t.text3)).child(grow().child(hint("Nothing saved yet. Mix something you like, give it a name and keep it.", cx))));
         }
         card.row(
             row()
@@ -624,7 +665,7 @@ impl SettingsPane {
                 .py(px(10.))
                 .gap(px(8.))
                 .child(div().flex_1().min_w(px(160.)).child(entry(&self.fields.look, None, cx)))
-                .child(button("save-look", "Save current look").primary().disabled(name.is_empty()).on_click(cx.listener(|this, _, window, cx| this.save_look(window, cx))))
+                .child(button("save-look", if known { "Replace" } else { "Save current look" }).primary().disabled(name.is_empty()).on_click(cx.listener(|this, _, window, cx| this.save_look(window, cx))))
                 .child(button("import-look", "Import…").icon("download-simple").on_click(import_look)),
         )
         .into_any_element()
@@ -636,17 +677,56 @@ impl SettingsPane {
             return;
         }
         self.fields.look.update(cx, |s, cx| s.set_value("", window, cx));
-        window.defer(cx, move |window, cx| keep_look(name, cx.settings().appearance.clone(), window, cx));
+        window.defer(cx, move |window, cx| match looks::find(&name, &cx.settings().looks) {
+            Some(_) => update_look(&name, window, cx),
+            None => {
+                let said = Toast::new(format!("Saved as {name}")).icon("swatches");
+                change(cx, |s| s.looks.push((name, s.appearance.clone())));
+                nav::toast(said, window, cx)
+            }
+        });
+    }
+
+    fn start_renaming(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.fields.rename.update(cx, |f, cx| {
+            f.set_value(name.clone(), window, cx);
+            f.set_selected_range(0..name.len(), cx)
+        });
+        self.fields.rename.read(cx).focus_handle(cx).focus(window, cx);
+        self.renaming = Some(name);
+        cx.notify()
+    }
+    fn new_name(&self, cx: &App) -> Option<String> {
+        let name: String = Self::text(&self.fields.rename, cx).chars().take(looks::NAME_LIMIT).collect();
+        (!name.is_empty()).then_some(name)
+    }
+    pub(super) fn rename_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(old), Some(new)) = (self.renaming.clone(), self.new_name(cx)) else { return };
+        let saved = &cx.settings().looks;
+        let at = saved.iter().position(|(n, _)| *n == old);
+        // A name another look has stays in the field to be changed.
+        if looks::find(&new, saved).is_some_and(|other| Some(other) != at) {
+            return;
+        }
+        self.escape(window, cx);
+        cx.defer(move |cx| {
+            change(cx, |s| {
+                if let Some(look) = at.and_then(|i| s.looks.get_mut(i)) {
+                    look.0 = new
+                }
+            })
+        });
     }
 }
 
-/// The accents, with "the palette's own" first. Used here and for single chats.
-pub fn accents(now: Option<u32>, cx: &App, set: impl Fn(Option<u32>, &mut Window, &mut App) + 'static) -> Vec<AnyElement> {
+/// The accents, with none first: what it is called and which colour is there then. Used here and for
+/// single chats.
+pub fn accents(now: Option<u32>, none: (&'static str, Hsla), cx: &App, set: impl Fn(Option<u32>, &mut Window, &mut App) + 'static) -> Vec<AnyElement> {
     let look = cx.look();
     let set = Rc::new(set);
-    let own = Look::resolve(&Appearance { accent: None, ..look.a.clone() }, look.dark, true).t.accent;
+    let (nothing, own) = none;
     let custom = now.filter(|v| !ACCENTS.iter().any(|(_, a)| a == v));
-    let choices = std::iter::once(("From the palette", None))
+    let choices = std::iter::once((nothing, None))
         .chain(ACCENTS.iter().map(|(name, v)| (*name, Some(*v))))
         .chain(custom.map(|v| ("Your colour", Some(v))));
     choices
@@ -803,6 +883,7 @@ fn details(cells: Cells, cx: &App) -> AnyElement {
 fn background(cells: Cells, cx: &App) -> AnyElement {
     let look = cx.look().clone();
     let a = look.a.clone();
+    let cells = cells.holding(Wallpaper::ALL.len());
     let papers = Wallpaper::ALL.iter().enumerate().map(|(i, &w)| {
         let on = w == a.wallpaper;
         tile(("wallpaper", i), w.label(), on, cx)
@@ -878,11 +959,13 @@ fn choose_picture(window: &mut Window, cx: &mut App) {
     pick_picture(set, window, cx)
 }
 
-fn keep_look(name: String, a: Appearance, window: &mut Window, cx: &mut App) {
-    let name = looks::free_name(&name, &cx.settings().looks);
-    let said = format!("Saved as {name}");
-    change(cx, |s| s.looks.push((name, a)));
-    nav::toast(Toast::new(said).icon("swatches"), window, cx);
+/// Puts the look in use in the place of a saved one.
+fn update_look(name: &str, window: &mut Window, cx: &mut App) {
+    let before = cx.settings().looks.clone();
+    let Some(at) = looks::find(name, &before) else { return };
+    change(cx, |s| s.looks[at].1 = s.appearance.clone());
+    let said = Toast::new(format!("{} updated", before[at].0)).icon("swatches").lasts(Duration::from_secs(7));
+    nav::toast(said.action("Undo", move |_, cx| change(cx, |s| s.looks = before.clone())), window, cx);
 }
 
 fn delete_look(name: String, window: &mut Window, cx: &mut App) {
