@@ -11,7 +11,7 @@ use gpui::{
     AnyElement, App, Bounds, CursorStyle, DispatchPhase, Element, ElementId, FontStyle, FontWeight, GlobalElementId,
     HighlightStyle, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, SharedString, StrikethroughStyle, Styled, StyledText,
-    Subscription, UnderlineStyle, Window, div, point, px, size,
+    Subscription, UnderlineStyle, Window, div, point, prelude::FluentBuilder, px, size,
 };
 use gpui_base::{TextSelection, TextSelectionHandle, TextSelectionRegistration, TextSelectionRun};
 
@@ -276,8 +276,11 @@ pub type Follow = Rc<dyn Fn(&Target, &mut Window, &mut App)>;
 /// Draws a message. `reserve` keeps that many pixels free after the last word, where the time goes.
 pub fn draw(id: &str, blocks: &[Block], query: &str, reserve: f32, ink: &Ink, follow: Option<Follow>) -> AnyElement {
     let last = blocks.len().saturating_sub(1);
+    // Nothing can be hung behind a code block, and behind right-to-left text the filler would come
+    // first; there the time gets a line of its own.
+    let own_line = reserve > 0. && blocks.last().is_some_and(|b| b.kind == BlockKind::Code || is_rtl(&b.text));
     let parts = blocks.iter().enumerate().map(|(i, b)| {
-        let room = if i == last && b.kind != BlockKind::Code { reserve } else { 0. };
+        let room = if i == last && !own_line { reserve } else { 0. };
         let text = Rich::new(format!("{id}/{i}"), b, query, room, ink, follow.clone());
         match b.kind {
             BlockKind::Text => div().child(text).into_any_element(),
@@ -306,18 +309,15 @@ pub fn draw(id: &str, blocks: &[Block], query: &str, reserve: f32, ink: &Ink, fo
         .line_height(px((ink.size * 1.42).round()))
         .text_color(ink.text)
         .children(parts)
-        .when_code_last(blocks, reserve)
+        .when(own_line, |el| el.pb(px(16.)))
         .into_any_element()
 }
 
-trait Tail {
-    fn when_code_last(self, blocks: &[Block], reserve: f32) -> Self;
-}
-impl Tail for gpui::Div {
-    /// Nothing can be hung behind a code block, so the time gets a line of its own.
-    fn when_code_last(self, blocks: &[Block], reserve: f32) -> Self {
-        if reserve > 0. && blocks.last().is_some_and(|b| b.kind == BlockKind::Code) { self.pb(px(16.)) } else { self }
-    }
+/// Whether the text reads from right to left: decided, as in the Unicode rules, by its first letter.
+fn is_rtl(text: &str) -> bool {
+    text.chars()
+        .find(|c| c.is_alphabetic())
+        .is_some_and(|c| matches!(c as u32, 0x0590..=0x08ff | 0xfb1d..=0xfdff | 0xfe70..=0xfefc | 0x10800..=0x10fff | 0x1e800..=0x1efff))
 }
 
 fn highlights(b: &Block, query: &str, ink: &Ink) -> Vec<(Range<usize>, HighlightStyle)> {

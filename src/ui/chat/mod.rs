@@ -1286,7 +1286,7 @@ impl Conversation {
                     .px(px(40.))
                     .pt(px(8.))
                     .pb(px(pad))
-                    .child(chip(shown(&crate::store::name_mentions(&m.text, &m.detail.mentions), cx)).font_weight(FontWeight::NORMAL).text_center().max_w(px(460.)).min_w_0())
+                    .child(chip(private(&crate::store::name_mentions(&m.text, &m.detail.mentions), cx)).font_weight(FontWeight::NORMAL).text_center().max_w(px(460.)).min_w_0())
                     .into_any_element()
             }
             Row::Msg { at, count, first, last } => {

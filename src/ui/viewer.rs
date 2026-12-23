@@ -738,7 +738,7 @@ impl Viewer {
                     .aria_label(format!("{} {} of {}", m.kind.label(), i + 1, self.items.len()))
                     .aria_selected(on)
                     .child(match picture {
-                        Some(p) => img(p).size_full().rounded(px(5.)).object_fit(ObjectFit::Cover).into_any_element(),
+                        Some(p) => img(p).size(px(40.)).rounded(px(5.)).object_fit(ObjectFit::Cover).into_any_element(),
                         None => div()
                             .size_full()
                             .rounded(px(5.))

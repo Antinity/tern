@@ -74,6 +74,8 @@ pub struct Choose {
     items: Vec<Item>,
     chosen: Vec<Person>,
     at: usize,
+    /// The arrows moved the cursor since the last pick, so Enter picks again instead of finishing.
+    moved: bool,
     scroll: UniformListScrollHandle,
     /// The second step of a new group.
     naming: bool,
@@ -181,7 +183,7 @@ impl Choose {
                     this.refresh(cx)
                 }
                 InputEvent::PressEnter { secondary, .. } => {
-                    if *secondary || (this.job.many() && this.query.read(cx).value().is_empty() && !this.chosen.is_empty()) {
+                    if *secondary || (this.job.many() && !this.moved && this.query.read(cx).value().is_empty() && !this.chosen.is_empty()) {
                         this.go(window, cx)
                     } else {
                         this.pick(this.at, window, cx)
@@ -229,6 +231,7 @@ impl Choose {
             items: vec![],
             chosen: vec![],
             at: 0,
+            moved: false,
             scroll: UniformListScrollHandle::new(),
             naming: false,
             looking: None,
@@ -261,6 +264,7 @@ impl Choose {
             return;
         }
         self.at = (self.at as isize + by).rem_euclid(self.items.len() as isize) as usize;
+        self.moved = true;
         self.scroll.scroll_to_item(self.at, ScrollStrategy::Nearest);
         cx.notify();
     }
@@ -268,6 +272,7 @@ impl Choose {
     fn pick(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = self.items.get(i).cloned() else { return };
         self.at = i;
+        self.moved = false;
         match item {
             Item::Group => {
                 cx.emit(DismissEvent);

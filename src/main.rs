@@ -122,6 +122,11 @@ fn run() -> anyhow::Result<()> {
                 h.flush();
                 h.send(Command::Shutdown);
             });
+            // A sound device or a slow network must not keep a closed app running.
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(4));
+                std::process::exit(0);
+            });
             let wait = cx.background_executor().timer(std::time::Duration::from_millis(600));
             async move { wait.await }
         })

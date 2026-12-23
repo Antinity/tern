@@ -193,7 +193,12 @@ impl Demo {
 
     fn quote(&self, chat: &str, id: Option<String>) -> Result<Option<Quote>> {
         let Some(id) = id else { return Ok(None) };
-        Ok(self.store.message(chat, &id)?.map(|m| Quote {
+        let found = match self.store.message(chat, &id)? {
+            Some(m) => Some(m),
+            // An answer to a status update.
+            None => self.store.message(STATUS_CHAT, &id)?,
+        };
+        Ok(found.map(|m| Quote {
             id: m.id,
             sender: m.sender,
             sender_name: m.sender_name,

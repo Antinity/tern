@@ -78,8 +78,10 @@ impl Live {
 
     /// The reply part of a row and of the message that goes out.
     fn context(&self, chat: &str, quote: Option<&str>, mentions: &[String], ephemeral: u32) -> (Option<Quote>, Option<wa::ContextInfo>) {
-        let quoted = quote.and_then(|id| self.keep(self.store.message(chat, id)).flatten());
-        let raw = quoted.as_ref().and_then(|m| self.keep(self.store.raw(chat, &m.id)).flatten()).and_then(|r| convert::decode(&r));
+        // An answer to a status update goes to its author, but quotes a message of the status chat.
+        let find = |chat: &str| quote.and_then(|id| self.keep(self.store.message(chat, id)).flatten());
+        let quoted = find(chat).or_else(|| find(STATUS_CHAT));
+        let raw = quoted.as_ref().and_then(|m| self.keep(self.store.raw(&m.chat, &m.id)).flatten()).and_then(|r| convert::decode(&r));
         let row = quoted.as_ref().map(|m| Quote {
             id: m.id.clone(),
             sender: m.sender.clone(),

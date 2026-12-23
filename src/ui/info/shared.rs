@@ -150,6 +150,7 @@ impl Info {
         match self.rows.get(i).cloned() {
             Some(Row::Month(name)) => div().px(px(17.)).pt(px(12.)).pb(px(7.)).child(heading(name, cx)).into_any_element(),
             Some(Row::Tiles(tiles)) => row()
+                .w_full()
                 .px(px(14.))
                 .pb(px(3.))
                 .gap(px(3.))

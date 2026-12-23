@@ -111,7 +111,7 @@ impl Render for Ghost {
                 .text_size(px(13.))
                 .text_color(t.text)
                 .child(icon("chat-circle-fill", 15., t.accent_ink))
-                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(self.chat.name.clone())),
+                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(crate::ui::kit::words(self.chat.name.clone()))),
         )
     }
 }
@@ -428,7 +428,7 @@ impl Sidebar {
                             .h(px(first))
                             .gap(px(8.))
                             .child(
-                                line(name)
+                                line(crate::ui::kit::words(name))
                                     .flex_1()
                                     .text_size(px(14.))
                                     .line_height(px(first))
