@@ -59,6 +59,17 @@ pub enum Trouble {
     Away,
 }
 
+impl Trouble {
+    /// The same where there is little room, below what was found before.
+    pub fn brief(self) -> &'static str {
+        match self {
+            Self::Key => "GIPHY refuses the key.",
+            Self::Often => "No more this hour.",
+            Self::Away => "GIPHY cannot be reached.",
+        }
+    }
+}
+
 impl fmt::Display for Trouble {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {

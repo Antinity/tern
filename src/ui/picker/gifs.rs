@@ -2,12 +2,11 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement,
-    IntoElement, ObjectFit, ParentElement, Render, RenderImage, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage,
+    IntoElement, ObjectFit, ParentElement, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage,
     Subscription, Task, Window, div, img, point, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{Enter, InputEvent, InputState, MoveDown, MoveLeft, MoveRight, MoveUp};
@@ -18,7 +17,7 @@ use crate::hub::ActiveHub;
 use crate::settings::{ActiveSettings, change};
 use crate::theme::ActiveLook;
 use crate::ui::kit::*;
-use crate::video::{self, Playback};
+use crate::video::Reel;
 use crate::wa::demo;
 
 /// The grid is as wide as the one of the emoji.
@@ -31,6 +30,8 @@ const TICK: Duration = Duration::from_millis(33);
 const AHEAD: f32 = 240.;
 /// How many films are fetched at a time.
 const AT_ONCE: usize = 4;
+/// Films this far out of sight are still there, so that a small scroll back does not have to wait for them.
+const NEAR: f32 = 160.;
 
 /// Where a GIF stands in the grid.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -92,7 +93,7 @@ fn beside(places: &[Place], at: usize, way: Way) -> usize {
 enum Clip {
     /// Being fetched or opened.
     Coming { _work: Task<()> },
-    Playing(Box<Playback>),
+    Moving { reel: Reel, since: Instant, shown: usize },
     /// Not to be shown here. It can still be sent.
     Dark,
 }
@@ -119,7 +120,8 @@ pub struct Gifs {
     places: Vec<Place>,
     /// Where to go on, if there is more.
     next: Option<usize>,
-    asking: Option<Task<()>>,
+    /// From where on is asked just now.
+    asking: Option<(usize, Task<()>)>,
     trouble: Option<Trouble>,
     /// The one the keyboard is on, or the pointer was last over.
     at: Option<usize>,
@@ -213,7 +215,7 @@ impl Gifs {
         cx.notify();
     }
 
-    /// Lets go of the films. The decoders do so a moment later, and only then can the files be deleted.
+    /// Lets go of the films. One may just be read, and can only be deleted a moment later.
     fn leave(&mut self, cx: &mut App) {
         let clips = std::mem::take(&mut self.clips);
         clips.into_values().for_each(|clip| drop_clip(clip, cx));
@@ -225,6 +227,8 @@ impl Gifs {
                 }
                 clock.timer(Duration::from_millis(250)).await;
             }
+            // Only goes when it is empty.
+            let _ = dir.parent().map(std::fs::remove_dir);
         })
         .detach();
     }
@@ -249,28 +253,31 @@ impl Gifs {
         let Some(source) = self.source.clone() else { return };
         let words = self.search.read(cx).value().to_string();
         self.trouble = None;
-        self.asking = Some(cx.spawn(async move |this, cx| {
+        let task = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(pause).await;
             let found = cx.background_spawn(async move { source.find(&words, from) }).await;
             this.update(cx, |this, cx| {
                 this.asking = None;
+                if from == 0 {
+                    // What was found for other words goes, also when nothing takes its place.
+                    this.found.clear();
+                    (this.at, this.in_grid) = (None, false);
+                    this.scroll.set_offset(point(px(0.), px(0.)));
+                }
                 match found {
-                    Ok(found) => this.take(found, from == 0),
+                    Ok(found) => this.take(found),
                     Err(trouble) => this.trouble = Some(trouble),
                 }
+                this.places = places(this.found.iter().map(|g| (g.width, g.height)));
                 cx.notify()
             })
             .ok();
-        }));
+        });
+        self.asking = Some((from, task));
         cx.notify();
     }
 
-    fn take(&mut self, found: Found, anew: bool) {
-        if anew {
-            self.found.clear();
-            (self.at, self.in_grid) = (None, false);
-            self.scroll.set_offset(point(px(0.), px(0.)));
-        }
+    fn take(&mut self, found: Found) {
         for gif in found.gifs {
             // What is popular moves on between two pages, and the same one may then be on both.
             if !self.found.iter().any(|g| g.id == gif.id) {
@@ -278,7 +285,6 @@ impl Gifs {
             }
         }
         self.next = found.next;
-        self.places = places(self.found.iter().map(|g| (g.width, g.height)));
     }
 
     /// The part of the grid that is seen, from its top to its bottom.
@@ -291,27 +297,27 @@ impl Gifs {
 
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (top, bottom) = self.view();
-        let seen = if self.front { between(&self.places, top, bottom) } else { vec![] };
-        let gone: Vec<String> = self.clips.keys().filter(|id| !seen.iter().any(|&i| self.found[i].id == **id)).cloned().collect();
+        let near = if self.front { between(&self.places, top - NEAR, bottom + NEAR) } else { vec![] };
+        let gone: Vec<String> = self.clips.keys().filter(|id| !near.iter().any(|&i| self.found[i].id == **id)).cloned().collect();
         for clip in gone.iter().filter_map(|id| self.clips.remove(id)) {
             drop_clip(clip, cx);
         }
+        let seen = if self.front { between(&self.places, top, bottom) } else { vec![] };
         let hold = cx.look().still || !awake(window);
         let mut changed = false;
-        for clip in self.clips.values_mut() {
-            let Clip::Playing(film) = clip else { continue };
-            if film.is_playing() == hold {
-                film.toggle();
-            }
-            let before = film.shown.as_ref().map(Arc::as_ptr);
-            let (_, old) = film.tick();
-            old.into_iter().for_each(|image| cx.drop_image(image, Some(window)));
-            changed |= film.shown.as_ref().map(Arc::as_ptr) != before;
-        }
-        for i in seen {
+        for &i in &seen {
             let coming = self.clips.values().filter(|c| matches!(c, Clip::Coming { .. })).count();
-            if coming < AT_ONCE && !self.clips.contains_key(&self.found[i].id) {
-                self.open(i, cx);
+            match self.clips.get_mut(&self.found[i].id) {
+                Some(Clip::Moving { reel, since, shown }) if !hold => {
+                    let due = reel.due(since.elapsed().as_secs_f64());
+                    changed |= std::mem::replace(shown, due) != due;
+                }
+                None if coming < AT_ONCE => {
+                    // As many pixels as it has on the screen.
+                    let wide = (self.places[i].w * window.scale_factor()).ceil() as u32;
+                    self.open(i, wide, cx)
+                }
+                _ => {}
             }
         }
         let far = height(&self.places) - bottom;
@@ -323,7 +329,7 @@ impl Gifs {
         }
     }
 
-    fn open(&mut self, i: usize, cx: &mut Context<Self>) {
+    fn open(&mut self, i: usize, wide: u32, cx: &mut Context<Self>) {
         let (Some(source), gif, dir) = (self.source.clone(), self.found[i].clone(), self.dir.clone()) else { return };
         let id = gif.id.clone();
         let opened = cx.background_spawn(async move {
@@ -336,12 +342,12 @@ impl Gifs {
                 std::fs::write(&part, film)?;
                 std::fs::rename(part, &path)?;
             }
-            video::open(path)
+            Reel::read(&path, wide)
         });
         let task = cx.spawn(async move |this, cx| {
             let opened = opened.await;
             this.update(cx, |this, cx| {
-                let clip = opened.map_or(Clip::Dark, |film| Clip::Playing(Box::new(Playback::new(film, true))));
+                let clip = opened.map_or(Clip::Dark, |reel| Clip::Moving { reel, since: Instant::now(), shown: 0 });
                 this.clips.insert(id, clip);
                 cx.notify()
             })
@@ -414,8 +420,8 @@ impl Gifs {
     fn cell(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.look().t.clone();
         let (gif, Place { x, y, w, h }) = (&self.found[i], self.places[i]);
-        let image: Option<Arc<RenderImage>> = match self.clips.get(&gif.id) {
-            Some(Clip::Playing(film)) => film.shown.clone(),
+        let image = match self.clips.get(&gif.id) {
+            Some(Clip::Moving { reel, shown, .. }) => reel.picture(*shown),
             _ => None,
         };
         let dark = matches!(self.clips.get(&gif.id), Some(Clip::Dark));
@@ -457,7 +463,7 @@ impl Gifs {
     }
 
     fn grid(&self, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(trouble) = self.trouble {
+        if let Some(trouble) = self.trouble.filter(|_| self.found.is_empty()) {
             return empty("warning-circle", "No GIFs this time", trouble.to_string(), cx)
                 .child(div().mt(px(8.)).child(button("again", "Try again").small().on_click(cx.listener(|this, _, _, cx| this.ask(0, Duration::ZERO, cx)))))
                 .into_any_element();
@@ -470,7 +476,7 @@ impl Gifs {
         }
         let (top, bottom) = self.view();
         // A little more than is seen, so that nothing is missing at the edges while it scrolls.
-        let near = between(&self.places, top - 80., bottom.max(top + 400.) + 80.);
+        let near = between(&self.places, top - NEAR, bottom.max(top + 400.) + NEAR);
         let cells: Vec<_> = near.into_iter().map(|i| self.cell(i, cx)).collect();
         div()
             .id("gif-grid")
@@ -511,11 +517,14 @@ impl Gifs {
             .into_any_element()
     }
 
-    fn footer(&self, cx: &App) -> AnyElement {
-        let t = &cx.look().t;
-        let (text, ink) = match (&self.unsent, self.at.and_then(|at| self.found.get(at))) {
-            (Some(why), _) => (why.clone(), t.danger),
-            (None, Some(gif)) => (gif.title.clone().into(), t.text2),
+    fn footer(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.look().t.clone();
+        // What is there stays where only more of it could not be had.
+        let short = self.trouble.filter(|_| !self.found.is_empty());
+        let (text, ink) = match (&self.unsent, short, self.at.and_then(|at| self.found.get(at))) {
+            (Some(why), ..) => (why.clone(), t.danger),
+            (_, Some(trouble), _) => (trouble.brief().into(), t.danger),
+            (.., Some(gif)) => (gif.title.clone().into(), t.text2),
             _ => (SharedString::default(), t.text2),
         };
         row()
@@ -526,7 +535,10 @@ impl Gifs {
             .border_t_1()
             .border_color(t.line)
             .text_size(px(12.))
-            .child(grow().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(ink).child(words(text)))
+            .child(grow().line_height(px(16.)).line_clamp(2).text_color(ink).child(words(text)))
+            .when(short.is_some(), |el| {
+                el.child(button("more", "Try again").quiet().small().on_click(cx.listener(|this, _, _, cx| this.ask(this.next.unwrap_or(0), Duration::ZERO, cx))))
+            })
             .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_color(t.text2).child("Powered by GIPHY"))
             .into_any_element()
     }
@@ -542,11 +554,9 @@ fn awake(window: &Window) -> bool {
 }
 
 fn drop_clip(clip: Clip, cx: &mut App) {
-    if let Clip::Playing(film) = clip
-        && let Some(image) = film.shown.clone()
-    {
-        // It may still be on screen until the next frame.
-        cx.defer(move |cx| cx.drop_image(image, None));
+    if let Clip::Moving { reel, .. } = clip {
+        // One of them may still be on screen until the next frame.
+        cx.defer(move |cx| reel.into_pictures().for_each(|image| cx.drop_image(image, None)));
     }
 }
 
@@ -556,7 +566,7 @@ impl Render for Gifs {
         if self.needs_key() {
             return root.child(self.ask_for_key(cx)).into_any_element();
         }
-        let stale = self.asking.is_some() && self.next.is_none();
+        let stale = matches!(self.asking, Some((0, _)));
         root.capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.step(Way::Down, cx)))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.step(Way::Up, cx)))
             .capture_action(cx.listener(|this, _: &MoveRight, _, cx| {

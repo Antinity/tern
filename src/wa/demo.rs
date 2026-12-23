@@ -629,7 +629,10 @@ impl Demo {
         if let Upload::Sticker { path } = &upload {
             self.store.use_sticker(&path.to_string_lossy())?;
         }
+        let fetched = if let Upload::Gif { path } = &upload { Some(path.clone()) } else { None };
         let ready = prepare(upload, &folder, &m.id)?;
+        // It was only written to be sent.
+        fetched.map(std::fs::remove_file).transpose()?;
         let mut media = ready.media;
         (m.kind, m.text, m.thumb) = (ready.kind, ready.caption, ready.thumb);
         if ready.once {

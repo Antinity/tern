@@ -13,7 +13,6 @@ use gpui_component::input::{InputEvent, Textarea, TextareaState};
 use super::{cancel, dialog_view, problem};
 use crate::hub::ActiveHub;
 use crate::model::*;
-use crate::settings::ActiveSettings;
 use crate::theme::ActiveLook;
 use crate::ui::kit::*;
 use crate::ui::nav;
@@ -23,8 +22,11 @@ use crate::wa::{Command, Upload};
 
 /// As many letters as phones show below a picture, or on a ground of their own.
 const LONGEST: usize = 700;
-/// The preview has the shape of the page that shows a status.
-const PREVIEW: (f32, f32) = (164., 264.);
+/// How high the preview is where there is room for it, and its shape, which is that of the page of a status.
+const PREVIEW: f32 = 264.;
+const SHAPE: f32 = 0.62;
+/// What the dialog needs above and below it.
+const AROUND: f32 = 214.;
 
 /// The photo or video that is going to be posted.
 struct Shot {
@@ -185,26 +187,23 @@ impl Status {
     // ---- drawing ----------------------------------------------------------------------------------
 
     /// The picture on black with its caption, the way the page of a status shows it.
-    fn preview(&self, shot: &Shot, cx: &mut Context<Self>) -> AnyElement {
+    fn preview(&self, shot: &Shot, high: f32, cx: &mut Context<Self>) -> AnyElement {
         let white = gpui::white();
         let caption = self.text.read(cx).value().trim().to_owned();
-        let discreet = cx.settings().discreet;
-        let (w, h) = PREVIEW;
         div()
             .relative()
             .flex_none()
-            .w(px(w))
-            .h(px(h))
+            .w(px((high * SHAPE).round()))
+            .h(px(high))
             .rounded(px(12.))
-            .overflow_hidden()
             .bg(gpui::black())
             .text_color(white)
             .flex()
             .items_center()
             .justify_center()
-            .map(|el| match shot.picture.clone().filter(|_| !discreet) {
+            .map(|el| match shot.picture.clone() {
                 Some(picture) => el.child(img(picture).size_full().object_fit(ObjectFit::Contain)),
-                None => el.child(icon(if shot.kind == Kind::Video { "video-camera-fill" } else { "eye-slash" }, 32., white.opacity(0.6))),
+                None => el.child(icon(shot.kind.icon().unwrap_or("image"), 32., white.opacity(0.6))),
             })
             .when(shot.kind == Kind::Video, |el| {
                 let mark = row().h(px(20.)).px(px(7.)).gap(px(4.)).rounded(px(10.)).bg(gpui::black().opacity(0.5)).text_size(px(11.));
@@ -220,6 +219,7 @@ impl Status {
                         .right_0()
                         .p(px(8.))
                         .pt(px(24.))
+                        .rounded_b(px(12.))
                         .bg(gpui::linear_gradient(0., shade(0., 0.6), shade(1., 0.)))
                         .child(div().text_center().text_size(px(11.)).line_height(px(15.)).line_clamp(5).child(words(caption))),
                 )
@@ -253,21 +253,22 @@ impl Status {
 }
 
 impl Render for Status {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         const SEEN: &str = "Your contacts can see it for 24 hours.";
         let accent = cx.look().t.accent;
         let looking = self.looking.is_some();
+        let high = PREVIEW.min(f32::from(window.viewport_size().height) - AROUND);
         let choose = |label: &'static str, cx: &mut Context<Self>| {
             button("choose", label).icon("image").busy(looking).on_click(cx.listener(|this, _, window, cx| this.choose(window, cx)))
         };
         let body = match &self.shot {
-            Some(shot) => row().items_start().gap(px(16.)).child(self.preview(shot, cx)).child(
+            Some(shot) => row().items_start().gap(px(16.)).child(self.preview(shot, high, cx)).child(
                 col()
                     .flex_1()
                     .min_w_0()
-                    .h(px(PREVIEW.1))
+                    .h(px(high))
                     .gap(px(8.))
-                    .child(self.words_field(124., cx))
+                    .child(self.words_field(high - 126., cx))
                     .child(row().justify_end().child(self.counter(cx)))
                     .child(hint(SEEN, cx))
                     .child(div().flex_1())

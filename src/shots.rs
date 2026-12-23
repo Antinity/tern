@@ -287,6 +287,7 @@ async fn run(main: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncApp)
                 let (p, path) = (point(px(p[0]), px(p[1])), std::path::absolute(parts.next().unwrap_or_default())?);
                 anyhow::ensure!(path.is_file(), "no file {}", path.display());
                 let paths = gpui::ExternalPaths([path].into_iter().collect());
+                window.update(cx, |_, w, cx| crate::ui::shell::let_files_in(w, cx))?;
                 for event in [FileDropEvent::Entered { position: p, paths }, FileDropEvent::Pending { position: p }, FileDropEvent::Submit { position: p }] {
                     window.update(cx, |_, w, cx| w.dispatch_event(PlatformInput::FileDrop(event), cx))?;
                     frames(main, 32, cx).await?;

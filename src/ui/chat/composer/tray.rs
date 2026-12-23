@@ -238,7 +238,7 @@ impl Composer {
         }
         let sizes = [false, true].map(|hd| weight(&self.tray, &self.weights, hd).map(human_size));
         let about = match sizes {
-            [Some(usual), Some(hd)] => format!("{hd} with up to {} pixels, {usual} with {}", media::HD.0, media::USUAL.0),
+            [Some(usual), Some(hd)] => format!("{hd} in HD, {usual} in the usual size"),
             _ => format!("Up to {} pixels instead of {}", media::HD.0, media::USUAL.0),
         };
         let switch = switch("hd-photos", "Send photos in HD", cx.settings().hd_photos, |on, _, cx| change(cx, |s| s.hd_photos = on));

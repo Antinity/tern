@@ -21,7 +21,7 @@ pub fn bytes(name: &str) -> Option<Vec<u8>> {
 /// What is found when somebody looks for GIFs: the name of the film, what is to be seen in it, and its size.
 pub const CLIPS: [(&str, &str, (u32, u32)); 5] = [
     ("goat", "Mountain goat looks up", (480, 360)),
-    ("note", "Rocket climbs into the sky", (360, 360)),
+    ("note", "Rocket engines light up", (360, 360)),
     ("launch", "Rocket leaves the ground", (640, 360)),
     ("raccoon", "Raccoon thinks about it", (480, 360)),
     ("fireworks", "Fireworks over the sea", (480, 360)),
