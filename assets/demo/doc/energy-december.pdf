@@ -1,0 +1,42 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Count 2 /Kids [4 0 R 6 0 R] >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>
+endobj
+5 0 obj
+<< /Length 415 >>
+stream
+BT /F1 22 Tf 60 760 Td (Energy statement, December) Tj /F1 12 Tf 0 -36 Td 18 TL (Address: Kanaalstraat 14) Tj T* (Period: 21 November to 20 December) Tj T* () Tj T* (Electricity      212 kWh        61.90) Tj T* (Gas               84 m3         107.30) Tj T* (Fixed charges                    17.20) Tj T* () Tj T* (Total                           186.40) Tj T* () Tj T* (Payment is collected on 2 January.) Tj T* ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents 7 0 R >>
+endobj
+7 0 obj
+<< /Length 132 >>
+stream
+BT /F1 22 Tf 60 760 Td (Your usage) Tj /F1 12 Tf 0 -36 Td 18 TL (November: 241 kWh, 97 m3) Tj T* (December: 212 kWh, 84 m3) Tj T* ET
+endstream
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000121 00000 n 
+0000000191 00000 n 
+0000000317 00000 n 
+0000000783 00000 n 
+0000000909 00000 n 
+trailer << /Size 8 /Root 1 0 R >>
+startxref
+1092
+%%EOF
