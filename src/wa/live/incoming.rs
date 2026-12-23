@@ -258,7 +258,7 @@ impl Live {
         Some(Origin { chat, sender, mine: source.is_from_me, ts, live })
     }
 
-    fn on_message(self: &Arc<Self>, inbound: &InboundMessage, live: bool, client: &Arc<Client>) {
+    pub(super) fn on_message(self: &Arc<Self>, inbound: &InboundMessage, live: bool, client: &Arc<Client>) {
         let info = &*inbound.info;
         let id = info.id.to_string();
         let Some(from) = self.origin(&info.source, info.timestamp.as_secs(), live) else { return };
