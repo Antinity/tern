@@ -1,0 +1,5 @@
+# gpui 0.3 uses library features that became stable in 1.100.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

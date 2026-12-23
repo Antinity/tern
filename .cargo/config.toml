@@ -1,0 +1,6 @@
+# Development builds share one set of features, so dependencies are compiled once.
+[alias]
+dev = "build --features shots"
+chk = "check --features shots --tests"
+tst = "test --features shots"
+lint = "clippy --features shots --tests -- -D warnings"
