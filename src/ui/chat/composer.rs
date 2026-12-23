@@ -32,7 +32,7 @@ use crate::store::name_mentions;
 use crate::theme::{ActiveLook, ComposerStyle, Effect, Look};
 use crate::ui::kit::*;
 use crate::ui::picker::{Picked, Picker};
-use crate::ui::{dialogs, fmt, nav};
+use crate::ui::{dialogs, fmt, glass, nav};
 use crate::wa::{Command, Upload};
 
 actions!(composer, [Bold, Italic, Strike, Code]);
@@ -79,6 +79,8 @@ struct Edit {
 }
 
 pub struct Composer {
+    /// What is behind the message field, for the glass it may be made of.
+    pub below: glass::Below,
     chat: String,
     is_group: bool,
     input: Entity<TextareaState>,
@@ -158,12 +160,15 @@ impl Composer {
             }),
             cx.on_release(|this, cx| {
                 this.save_draft(cx);
+                let panes = this.below.borrow_mut().drain();
+                panes.into_iter().for_each(|image| cx.drop_image(image, None));
                 if this.typing.is_some() {
                     this.tell(Activity::Idle, cx);
                 }
             }),
         ];
         let mut this = Self {
+            below: Default::default(),
             chat,
             is_group,
             input,
@@ -1000,7 +1005,9 @@ impl Render for Composer {
             .children(self.render_context(&look, cx))
             .when(!self.tray.is_empty(), |el| el.child(self.render_tray(&look, cx)));
         let count = self.render_count(&look, cx);
-        let edge = t.line;
+        // These float over the messages; only what is on them is solid, or glass.
+        let ground = |id: &'static str, radius: f32| glass::surface(id, radius, &look, &self.below);
+        let button = |id: &'static str| div().relative().flex_none().rounded_full().child(ground(id, TALL / 2.));
 
         let body = match look.a.composer {
             ComposerStyle::Capsule => row()
@@ -1008,14 +1015,15 @@ impl Render for Composer {
                 .gap(px(8.))
                 .px(px(GUTTER))
                 .py(px((FOOT - TALL) / 2.))
-                .when(!recording, |el| el.child(self.plus(&look, cx).fill(t.popover)))
+                .when(!recording, |el| el.child(button("plus-glass").child(self.plus(&look, cx))))
                 .child(
                     grow()
+                        .relative()
                         .rounded(px(TALL / 2.))
-                        .border_1()
-                        .border_color(edge)
-                        .bg(t.popover)
-                        .child(above)
+                        // The room of the line around it, which the surface draws.
+                        .p(px(1.))
+                        .child(ground("field-glass", TALL / 2.))
+                        .child(above.relative())
                         .child(if recording {
                             self.render_voice(&look, cx)
                         } else {
@@ -1030,18 +1038,18 @@ impl Render for Composer {
                         })
                         .children(count),
                 )
-                .child(div().flex_none().rounded_full().bg(t.popover).child(self.send_button(TALL, true, &look, window, cx))),
+                .child(button("send-glass").child(self.send_button(TALL, true, &look, window, cx))),
             ComposerStyle::Boxed => div().px(px(GUTTER)).pt(px(4.)).pb(px((FOOT - TALL) / 2.)).child(
                 col()
+                    .relative()
                     .w_full()
                     .rounded(px(10.))
-                    .border_1()
-                    .border_color(edge)
-                    .bg(t.popover)
+                    .p(px(1.))
+                    .child(ground("box-glass", 10.))
                     .when(!recording, |el| {
                         el.child(row().px(px(6.)).py(px(4.)).border_b_1().border_color(t.line).child(self.toolbar(cx)))
                     })
-                    .child(above)
+                    .child(above.relative())
                     .map(|el| {
                         if recording {
                             return el.child(

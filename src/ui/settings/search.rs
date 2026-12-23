@@ -52,6 +52,7 @@ pub const INDEX: &[Entry] = &[
     e(Appearance, 6, "Wallpaper strength", "background contrast"),
     e(Appearance, 7, "Interface size", "zoom scale larger smaller everything"),
     e(Appearance, 7, "Composer", "message box input"),
+    e(Appearance, 7, "Surface", "glass frosted liquid solid blur transparent message box material"),
     e(Appearance, 7, "Chat list", "rows inset cards edge"),
     e(Appearance, 7, "Chat list spacing", "density compact cozy roomy rows"),
     e(Appearance, 7, "Navigation", "rail labels bottom bar"),

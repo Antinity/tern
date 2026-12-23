@@ -5,6 +5,7 @@ pub mod chat;
 pub mod dialogs;
 pub mod extras;
 pub mod fmt;
+pub mod glass;
 pub mod info;
 pub mod kit;
 pub mod lists;

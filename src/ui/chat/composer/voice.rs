@@ -170,13 +170,10 @@ impl Composer {
             .w_full()
             .h(px(40.))
             .gap(px(10.))
-            .pl(px(5.))
-            .pr(px(14.))
+            .pl(px(14.))
+            .pr(px(4.))
             .role(Role::Status)
             .aria_label("Recording a voice message")
-            .child(icon_button("discard-voice", "trash", "Discard").keys("Esc").round().size(30., 18.).on_click(
-                cx.listener(|this, _, window, cx| this.discard_voice(window, cx)),
-            ))
             .child(dot)
             .child(
                 div()
@@ -207,6 +204,11 @@ impl Composer {
                     .h(px(24.)),
                 )
             })
+            .when(!live, |el| el.child(grow()))
+            // Beside the button that sends: a recording that was started by accident is gone with a small move.
+            .child(icon_button("discard-voice", "trash", "Discard").keys("Esc").round().size(32., 18.).on_click(
+                cx.listener(|this, _, window, cx| this.discard_voice(window, cx)),
+            ))
             .into_any_element()
     }
 }

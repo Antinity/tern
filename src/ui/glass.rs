@@ -1,0 +1,409 @@
+//! Glass over the conversation, frosted or liquid.
+//!
+//! The toolkit cannot read back what it has drawn, so what lies behind the glass is drawn a second time: very
+//! small, as plain shapes, then blurred and, for liquid glass, bent at the rim as a thick lens would. That
+//! picture is stretched under a tint of the surface's own colour, which keeps text on it readable.
+
+use std::cell::RefCell;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::{
+    App, Bounds, BoxShadow, Corners, DevicePixels, Div, Hsla, ParentElement, Pixels, RenderImage, Rgba, Styled, SvgSize, Window, canvas, div,
+    point, px, size,
+};
+
+use crate::theme::{Look, Material, Wallpaper};
+
+type Colour = [f32; 3];
+
+/// Something behind the glass: a bubble, with the colours of its top and its bottom.
+#[derive(Clone, Copy, Debug)]
+pub struct Shape {
+    pub bounds: Bounds<Pixels>,
+    pub radius: f32,
+    pub top: Hsla,
+    pub bottom: Hsla,
+}
+
+/// What was drawn below the glass in this frame, and the pictures made of it.
+#[derive(Default)]
+pub struct Behind {
+    shapes: Vec<Shape>,
+    panes: Vec<Pane>,
+}
+pub type Below = Rc<RefCell<Behind>>;
+
+impl Behind {
+    /// A new frame begins.
+    pub fn clear(&mut self) {
+        self.shapes.clear();
+    }
+    pub fn add(&mut self, shape: Shape) {
+        self.shapes.push(shape);
+    }
+    /// Gives the pictures back.
+    pub fn drain(&mut self) -> Vec<Arc<RenderImage>> {
+        self.panes.drain(..).flat_map(|p| [p.back, p.rim]).flatten().map(|(_, image)| image).collect()
+    }
+}
+
+/// The pictures of one piece of glass, each with what it was made for.
+#[derive(Default)]
+struct Pane {
+    id: &'static str,
+    back: Option<(u64, Arc<RenderImage>)>,
+    rim: Option<(u64, Arc<RenderImage>)>,
+}
+
+/// How a kind of glass treats what is behind it.
+struct Kind {
+    /// One pixel of the small picture, in pixels of the interface.
+    cell: f32,
+    blur: f32,
+    /// How wide the bent rim is.
+    bend: f32,
+    /// How much of the surface's own colour lies on it, on a light and on a dark ground.
+    tint: (f32, f32),
+    colour: f32,
+}
+
+fn kind(material: Material) -> Option<Kind> {
+    match material {
+        Material::Solid => None,
+        Material::Frosted => Some(Kind { cell: 4., blur: 13., bend: 0., tint: (0.62, 0.6), colour: 1.5 }),
+        Material::Liquid => Some(Kind { cell: 2., blur: 4., bend: 15., tint: (0.3, 0.34), colour: 1.35 }),
+    }
+}
+
+/// The surface of something that floats over the conversation. It fills its parent, which is positioned and
+/// has no ground of its own. `id` tells the pieces of glass on one screen apart.
+pub fn surface(id: &'static str, radius: f32, look: &Look, below: &Below) -> Div {
+    let base = div().absolute().inset_0();
+    let (t, material) = (&look.t, look.a.material);
+    let Some(kind) = kind(material) else {
+        return base.rounded(px(radius)).bg(t.popover).border_1().border_color(t.line);
+    };
+    let (below, ground, tint, dark) = (below.clone(), Ground::of(look), t.popover.opacity(if look.dark { kind.tint.1 } else { kind.tint.0 }), look.dark);
+    base.child(
+        canvas(
+            |_, _, _| {},
+            move |b, _, window, cx| {
+                let round = px(radius).min(b.size.height / 2.);
+                let shadow = |drop: f32, blur: f32, ink: f32| BoxShadow {
+                    color: gpui::black().opacity(ink),
+                    offset: point(px(0.), px(drop)),
+                    blur_radius: px(blur),
+                    spread_radius: px(0.),
+                    inset: false,
+                };
+                window.paint_drop_shadows(b, Corners::all(round), &[shadow(3., 14., if dark { 0.3 } else { 0.1 }), shadow(1., 2., 0.08)]);
+                let mut below = below.borrow_mut();
+                let Behind { shapes, panes } = &mut *below;
+                let at = panes.iter().position(|p| p.id == id).unwrap_or_else(|| {
+                    panes.push(Pane { id, ..Default::default() });
+                    panes.len() - 1
+                });
+                let pane = &mut panes[at];
+                back(pane, b, f32::from(round), &kind, shapes, &ground, window, cx);
+                window.paint_quad(gpui::fill(b, tint).corner_radii(round));
+                if material == Material::Liquid {
+                    rim(pane, b, f32::from(round), dark, window, cx);
+                } else {
+                    let line = gpui::white().opacity(if dark { 0.13 } else { 0.6 });
+                    window.paint_quad(gpui::fill(b, gpui::transparent_black()).corner_radii(round).border_widths(px(1.)).border_color(line));
+                }
+            },
+        )
+        .size_full(),
+    )
+}
+
+/// The colours of the wallpaper from its top to its bottom. Its drawing is too fine to survive the blur.
+struct Ground(Colour, Colour);
+
+impl Ground {
+    fn of(look: &Look) -> Self {
+        let to = if look.a.wallpaper == Wallpaper::Gradient { look.t.chat_to } else { look.t.chat };
+        Self(rgb(look.t.chat), rgb(to))
+    }
+    fn at(&self, share: f32) -> Colour {
+        mix(self.0, self.1, share.clamp(0., 1.))
+    }
+}
+
+fn rgb(c: Hsla) -> Colour {
+    let c = Rgba::from(c);
+    [c.r, c.g, c.b]
+}
+fn mix(a: Colour, b: Colour, p: f32) -> Colour {
+    [a[0] + (b[0] - a[0]) * p, a[1] + (b[1] - a[1]) * p, a[2] + (b[2] - a[2]) * p]
+}
+
+/// How far a point is outside a rounded rectangle around the origin, negative inside, and which way out is.
+fn outside(x: f32, y: f32, w: f32, h: f32, r: f32) -> (f32, f32, f32) {
+    let (qx, qy) = (x.abs() - (w / 2. - r), y.abs() - (h / 2. - r));
+    let (ox, oy) = (qx.max(0.), qy.max(0.));
+    let far = (ox * ox + oy * oy).sqrt();
+    let d = far + qx.max(qy).min(0.) - r;
+    let (nx, ny) = if far > 0. {
+        (ox / far, oy / far)
+    } else if qx > qy {
+        (1., 0.)
+    } else {
+        (0., 1.)
+    };
+    (d, nx * x.signum(), ny * y.signum())
+}
+
+/// A shape in the picture's own measure: its middle, size and corner, and its two colours.
+struct Spot {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    r: f32,
+    top: Colour,
+    bottom: Colour,
+}
+
+/// Draws the small picture: `w` by `h` of the interface with `pad` around it, in cells of `kind.cell`.
+/// Four bytes for each cell: blue, green, red, opaque.
+fn compose(w: f32, h: f32, r: f32, pad: f32, kind: &Kind, spots: &[Spot], ground: impl Fn(f32) -> Colour) -> (u32, u32, Vec<u8>) {
+    let (columns, rows) = (((w + 2. * pad) / kind.cell).ceil() as usize, ((h + 2. * pad) / kind.cell).ceil() as usize);
+    let place = |i: usize| (i as f32 + 0.5) * kind.cell - pad;
+    let mut cells: Vec<Colour> = Vec::with_capacity(columns * rows);
+    for j in 0..rows {
+        let (y, base) = (place(j), ground(place(j)));
+        for i in 0..columns {
+            let x = place(i);
+            let mut colour = base;
+            for s in spots {
+                let (d, ..) = outside(x - s.x, y - s.y, s.w, s.h, s.r);
+                let cover = (0.5 - d / kind.cell).clamp(0., 1.);
+                if cover > 0. {
+                    colour = mix(colour, mix(s.top, s.bottom, ((y - s.y) / s.h + 0.5).clamp(0., 1.)), cover);
+                }
+            }
+            cells.push(colour);
+        }
+    }
+    // Three plain averages in a row come close to a true Gaussian blur.
+    let reach = ((kind.blur / kind.cell) * 0.95).round().max(1.) as usize;
+    let mut other = cells.clone();
+    for _ in 0..3 {
+        average(&cells, &mut other, columns, rows, reach, true);
+        average(&other, &mut cells, columns, rows, reach, false);
+    }
+    let sample = |x: f32, y: f32| {
+        let (u, v) = (((x + pad) / kind.cell - 0.5).clamp(0., columns as f32 - 1.), ((y + pad) / kind.cell - 0.5).clamp(0., rows as f32 - 1.));
+        let (i, j) = (u as usize, v as usize);
+        let (i1, j1) = ((i + 1).min(columns - 1), (j + 1).min(rows - 1));
+        let (p, q) = (u - i as f32, v - j as f32);
+        mix(mix(cells[j * columns + i], cells[j * columns + i1], p), mix(cells[j1 * columns + i], cells[j1 * columns + i1], p), q)
+    };
+    let mut out = Vec::with_capacity(columns * rows * 4);
+    for j in 0..rows {
+        for i in 0..columns {
+            let (mut x, mut y) = (place(i), place(j));
+            if kind.bend > 0. {
+                let (d, nx, ny) = outside(x - w / 2., y - h / 2., w, h, r);
+                // Towards its rim a thick piece of glass shows more and more of what is beside it.
+                let near = (1. + d / kind.bend).clamp(0., 1.);
+                let pull = near * near * kind.bend * 1.1;
+                (x, y) = (x + nx * pull, y + ny * pull);
+            }
+            let c = sample(x, y);
+            let grey = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+            let byte = |v: f32| ((grey + (v - grey) * kind.colour).clamp(0., 1.) * 255.).round() as u8;
+            out.extend([byte(c[2]), byte(c[1]), byte(c[0]), 255]);
+        }
+    }
+    (columns as u32, rows as u32, out)
+}
+
+/// Every cell becomes the average of itself and `reach` neighbours on both sides, along rows or columns.
+fn average(from: &[Colour], to: &mut [Colour], columns: usize, rows: usize, reach: usize, along: bool) {
+    let (lines, length) = if along { (rows, columns) } else { (columns, rows) };
+    let index = |line: usize, i: usize| if along { line * columns + i } else { i * columns + line };
+    let share = 1. / (2 * reach + 1) as f32;
+    for line in 0..lines {
+        // The edge goes on outside of the picture.
+        let cell = |i: isize| from[index(line, i.clamp(0, length as isize - 1) as usize)];
+        let mut sum = [0f32; 3];
+        for i in -(reach as isize)..=reach as isize {
+            let c = cell(i);
+            (0..3).for_each(|k| sum[k] += c[k]);
+        }
+        for i in 0..length {
+            to[index(line, i)] = sum.map(|v| v * share);
+            let (gone, new) = (cell(i as isize - reach as isize), cell(i as isize + reach as isize + 1));
+            (0..3).for_each(|k| sum[k] += new[k] - gone[k]);
+        }
+    }
+}
+
+/// Paints what is behind the glass, made anew only when it has changed.
+#[allow(clippy::too_many_arguments)]
+fn back(pane: &mut Pane, b: Bounds<Pixels>, r: f32, kind: &Kind, shapes: &[Shape], ground: &Ground, window: &mut Window, cx: &mut App) {
+    let pad = (kind.blur * 2.4 + kind.bend).max(kind.cell);
+    let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+    let view = f32::from(window.viewport_size().height).max(1.);
+    let area = b.dilate(px(pad));
+    let spots: Vec<Spot> = shapes
+        .iter()
+        .filter(|s| s.bounds.intersects(&area))
+        .map(|s| {
+            let (middle, size) = (s.bounds.center() - b.origin, s.bounds.size);
+            let (w, h) = (f32::from(size.width), f32::from(size.height));
+            Spot { x: middle.x.into(), y: middle.y.into(), w, h, r: s.radius.min(w / 2.).min(h / 2.), top: rgb(s.top), bottom: rgb(s.bottom) }
+        })
+        .collect();
+    let mut hash = DefaultHasher::new();
+    let mut note = |v: f32| ((v * 4.).round() as i32).hash(&mut hash);
+    [w, h, r, f32::from(b.top()), view, kind.cell].into_iter().for_each(&mut note);
+    let colours = [ground.0, ground.1];
+    colours.iter().flatten().for_each(|v| note(v * 255.));
+    for s in &spots {
+        [s.x, s.y, s.w, s.h, s.r].into_iter().for_each(&mut note);
+        s.top.iter().chain(&s.bottom).for_each(|v| note(v * 255.));
+    }
+    let key = hash.finish();
+    if pane.back.as_ref().is_none_or(|(k, _)| *k != key) {
+        let top = f32::from(b.top());
+        let (columns, rows, bytes) = compose(w, h, r, pad, kind, &spots, |y| ground.at((top + y) / view));
+        let Some(image) = crate::video::render_image(columns, rows, bytes) else { return };
+        if let Some((_, old)) = pane.back.replace((key, image)) {
+            cx.defer(move |cx| cx.drop_image(old, None));
+        }
+    }
+    let Some((_, image)) = &pane.back else { return };
+    let cells = image.size(0);
+    let whole = size(px(cells.width.0 as f32 * kind.cell), px(cells.height.0 as f32 * kind.cell));
+    let place = Bounds::new(b.origin - point(px(pad), px(pad)), whole);
+    if let Err(error) = window.paint_image(b, place, Corners::all(px(r)), image.clone(), 0, false) {
+        log::debug!("glass: {error:#}");
+    }
+}
+
+/// The light in the rim of liquid glass: bright where it falls in and where it leaves, and a soft glow inside.
+fn light(w: f32, h: f32, r: f32, dark: bool) -> String {
+    let (edge, glow, shade) = if dark { (0.55, 0.16, 0.25) } else { (1., 0.75, 0.10) };
+    let (iw, ih, ir) = (w - 1.1, h - 1.1, (r - 0.55).max(0.));
+    // The light comes from the upper left, whatever the shape of the glass.
+    let (x2, y2) = (w.min(h * 6.), h);
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}"><defs>
+<linearGradient id="e" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="{x2}" y2="{y2}" spreadMethod="reflect"><stop offset="0" stop-color="#fff" stop-opacity="{edge}"/><stop offset=".38" stop-color="#fff" stop-opacity="{e1}"/><stop offset=".62" stop-color="#fff" stop-opacity="{e1}"/><stop offset="1" stop-color="#fff" stop-opacity="{e2}"/></linearGradient>
+<linearGradient id="s" x1="0" y1="0" x2="0" y2="1"><stop offset=".55" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="{shade}"/></linearGradient>
+<filter id="b" x="-10%" y="-50%" width="120%" height="200%"><feGaussianBlur stdDeviation="2.4"/></filter>
+<clipPath id="c"><rect width="{w}" height="{h}" rx="{r}"/></clipPath></defs>
+<g clip-path="url(#c)"><rect width="{w}" height="{h}" fill="url(#s)"/><rect x="1" y="1" width="{gw}" height="{gh}" rx="{r}" fill="none" stroke="#fff" stroke-opacity="{glow}" stroke-width="4" filter="url(#b)"/></g>
+<rect x=".55" y=".55" width="{iw}" height="{ih}" rx="{ir}" fill="none" stroke="url(#e)" stroke-width="1.1"/></svg>"##,
+        e1 = edge * 0.28,
+        e2 = edge * 0.8,
+        gw = w - 2.,
+        gh = h - 2.,
+    )
+}
+
+fn rim(pane: &mut Pane, b: Bounds<Pixels>, r: f32, dark: bool, window: &mut Window, cx: &mut App) {
+    let scale = window.scale_factor();
+    let (w, h) = ((f32::from(b.size.width) * scale).round(), (f32::from(b.size.height) * scale).round());
+    let mut hash = DefaultHasher::new();
+    (w as i32, h as i32, (r * scale) as i32, dark).hash(&mut hash);
+    let key = hash.finish();
+    if pane.rim.as_ref().is_none_or(|(k, _)| *k != key) {
+        let renderer = cx.svg_renderer();
+        let drawing = light(w / scale, h / scale, r, dark);
+        let whole = size(DevicePixels(w as i32), DevicePixels(h as i32));
+        let made = renderer.parse_svg(drawing.as_bytes()).and_then(|svg| renderer.render_parsed(&svg, SvgSize::ExactSize(whole)));
+        match made {
+            Ok(image) => {
+                if let Some((_, old)) = pane.rim.replace((key, image)) {
+                    cx.defer(move |cx| cx.drop_image(old, None));
+                }
+            }
+            Err(error) => return log::debug!("the light in the glass: {error}"),
+        }
+    }
+    if let Some((_, image)) = &pane.rim
+        && let Err(error) = window.paint_image(b, b, Corners::default(), image.clone(), 0, false)
+    {
+        log::debug!("glass: {error:#}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WHITE: Colour = [1.; 3];
+    const BLUE: Colour = [0., 0.4, 1.];
+
+    fn pixel(image: &(u32, u32, Vec<u8>), i: usize, j: usize) -> [u8; 3] {
+        let at = (j * image.0 as usize + i) * 4;
+        [image.2[at + 2], image.2[at + 1], image.2[at]]
+    }
+
+    #[test]
+    fn distance_and_direction_of_a_rounded_rectangle() {
+        assert_eq!(outside(0., 0., 100., 40., 20.).0, -20.);
+        assert_eq!(outside(60., 0., 100., 40., 20.), (10., 1., 0.));
+        assert_eq!(outside(0., -25., 100., 40., 20.), (5., 0., -1.));
+        // The corner itself is cut off by the rounding.
+        assert!(outside(50., 20., 100., 40., 20.).0 > 8.);
+    }
+
+    #[test]
+    fn nothing_behind_leaves_the_ground_as_it_is() {
+        for material in [Material::Frosted, Material::Liquid] {
+            let kind = kind(material).unwrap();
+            let image = compose(300., 40., 20., 40., &kind, &[], |_| WHITE);
+            assert_eq!(image.2.len(), (image.0 * image.1 * 4) as usize);
+            assert!(image.2.iter().all(|&v| v == 255));
+        }
+    }
+
+    #[test]
+    fn a_bubble_shines_through_softly() {
+        let spot = Spot { x: 80., y: 0., w: 120., h: 60., r: 12., top: BLUE, bottom: BLUE };
+        let kind = kind(Material::Frosted).unwrap();
+        let image = compose(400., 40., 20., 32., &kind, &[spot], |_| WHITE);
+        let row = (32. / kind.cell) as usize + 1;
+        let at = |x: f32| pixel(&image, ((x + 32.) / kind.cell) as usize, row);
+        assert!(at(80.)[0] < 120, "in the middle it is blue: {:?}", at(80.));
+        assert_eq!(at(350.), [255; 3], "far away there is nothing of it");
+        // No edge: red falls step by step.
+        let reds: Vec<i32> = (0..14).map(|i| at(140. + i as f32 * 4.)[0] as i32).collect();
+        assert!(reds.windows(2).all(|w| w[1] >= w[0] && w[1] - w[0] < 60), "{reds:?}");
+    }
+
+    #[test]
+    fn the_rim_of_liquid_glass_shows_what_is_beside_it() {
+        // A blue field that ends exactly where the glass begins.
+        let spot = Spot { x: 200., y: -30., w: 400., h: 60., r: 0., top: BLUE, bottom: BLUE };
+        let mut kind = kind(Material::Liquid).unwrap();
+        kind.blur = 0.1;
+        let row = (40. / kind.cell) as usize + 1;
+        let middle = |k: &Kind| pixel(&compose(400., 40., 4., 40., k, &[Spot { ..spot_like(&spot) }], |_| WHITE), 120, row);
+        let bent = middle(&kind);
+        kind.bend = 0.;
+        let straight = middle(&kind);
+        assert!(bent[0] < straight[0], "{bent:?} {straight:?}");
+    }
+
+    fn spot_like(s: &Spot) -> Spot {
+        Spot { top: s.top, bottom: s.bottom, ..*s }
+    }
+
+    #[test]
+    fn the_light_is_a_drawing_that_can_be_read() {
+        for dark in [false, true] {
+            let drawing = light(320., 40., 20., dark);
+            assert!(drawing.starts_with("<svg") && drawing.ends_with("</svg>") && !drawing.contains("NaN"));
+            assert_eq!(drawing.matches("<linearGradient").count(), 2);
+        }
+    }
+}

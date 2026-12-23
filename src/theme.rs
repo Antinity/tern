@@ -36,6 +36,9 @@ choice!(Ticks { #[default] Checks = "Checks", Circles = "Circles", Words = "Word
 choice!(ReactionPlace { #[default] Edge = "On the edge", Corner = "Top corner", Row = "Row below" });
 choice!(Wallpaper { #[default] Doodle = "Doodle", Dots = "Dots", Grid = "Grid", Gradient = "Gradient", Plain = "Plain", Image = "Picture" });
 choice!(ComposerStyle { #[default] Capsule = "Capsule", Boxed = "Boxed", Flush = "Flush" });
+choice!(
+    /// What floats over the conversation is made of.
+    Material { #[default] Solid = "Solid", Frosted = "Frosted glass", Liquid = "Liquid glass" });
 choice!(ListStyle { #[default] Inset = "Inset", Edge = "Edge to edge", Cards = "Cards" });
 choice!(NavStyle { #[default] Rail = "Icon rail", Labels = "Labels", Bottom = "Bottom bar" });
 choice!(Controls { #[default] Windows = "Windows", Mac = "macOS" });
@@ -126,6 +129,7 @@ pub struct Appearance {
     pub wallpaper_strength: f32,
     pub wallpaper_image: Option<String>,
     pub composer: ComposerStyle,
+    pub material: Material,
     pub list: ListStyle,
     pub nav: NavStyle,
     pub controls: Controls,
@@ -168,6 +172,7 @@ impl Style {
             wallpaper_strength: 0.5,
             wallpaper_image: None,
             composer: ComposerStyle::Capsule,
+            material: Material::Solid,
             list: ListStyle::Inset,
             nav: NavStyle::Rail,
             controls: Controls::Windows,

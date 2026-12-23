@@ -10,7 +10,7 @@ mod text;
 pub mod wallpaper;
 mod who;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
@@ -21,7 +21,7 @@ use std::time::Duration;
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
     InteractiveElement, IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListState, ParentElement, Pixels, Render, Rgba, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas, div, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{InputEvent, InputState, MovePageDown, MovePageUp, MoveToEnd, MoveToStart};
 
@@ -31,7 +31,7 @@ use crate::hub::{ActiveHub, Hub, HubEvent};
 use crate::model::*;
 use crate::motion;
 use crate::settings::ActiveSettings;
-use crate::theme::{ActiveLook, Look};
+use crate::theme::{ActiveLook, ComposerStyle, Look, Material};
 use crate::ui::info::Page;
 use crate::ui::kit::*;
 use crate::ui::nav::{Menu, MenuAt, Toast};
@@ -384,6 +384,8 @@ pub struct Conversation {
     list: ListState,
     /// Older messages on their way up to make room.
     glide: Rc<RefCell<flow::Glide>>,
+    /// How high the field that floats over the messages is.
+    foot: Rc<Cell<f32>>,
     unread: Option<(String, usize)>,
     past: Past,
     /// An old part of the chat is shown: the archive has newer messages than the last one here.
@@ -483,6 +485,7 @@ impl Conversation {
             keys,
             list,
             glide: Rc::default(),
+            foot: Rc::new(Cell::new(FOOT)),
             unread: line,
             past,
             below: false,
@@ -1744,6 +1747,12 @@ impl Render for Conversation {
             self.chosen = None;
             cx.defer_in(window, |this, window, cx| this.focus_composer(window, cx));
         }
+        // The field floats over the messages, which go on behind it; a strip of its own colour does not.
+        let floats = self.chosen.is_none() && look.a.composer != ComposerStyle::Flush && !self.composer.read(cx).is_closed(cx);
+        let foot_height = if floats { self.foot.get() } else { 0. };
+        let below = self.composer.read(cx).below.clone();
+        below.borrow_mut().clear();
+        self.ctx.below = (floats && look.a.material != Material::Solid).then_some(below);
         let t = look.t.clone();
         let away = (self.below || !self.at_end()) && !self.msgs.is_empty();
         let waiting = self.waiting;
@@ -1758,7 +1767,7 @@ impl Render for Conversation {
                 .child(div().px(px(24.)).py(px(18.)).rounded(px(16.)).bg(over(t.other.opacity(0.92), t.chat)).child(empty("hand-waving-fill", "No messages yet", format!("Write something to start talking with {name}."), cx)))
                 .into_any_element()
         } else {
-            flow::flow(self.list.clone(), self.glide.clone(), &self.keys, &look, cx.processor(|this, i, window, cx| this.row(i, window, cx))).into_any_element()
+            flow::flow(self.list.clone(), self.glide.clone(), &self.keys, &look, foot_height, cx.processor(|this, i, window, cx| this.row(i, window, cx))).into_any_element()
         };
         let body = div()
             .relative()
@@ -1781,10 +1790,29 @@ impl Render for Conversation {
                         ),
                     )
                     .when(waiting > 0, |el| el.child(count(waiting as u32, false, cx).absolute().top(px(-8.)).right(px(-2.))));
-                el.child(div().absolute().bottom(px(12.)).right(px(GUTTER)).child(motion::enter(button, "to-end-in", crate::theme::Effect::Fade, 0., 140, &look)))
+                el.child(div().absolute().bottom(px(12. + foot_height)).right(px(GUTTER)).child(motion::enter(button, "to-end-in", crate::theme::Effect::Fade, 0., 140, &look)))
             });
         let foot = match self.chosen.clone() {
             Some(set) => self.selection_bar(&set, &look, narrow, cx),
+            None if floats => {
+                let (known, weak) = (self.foot.clone(), cx.weak_entity());
+                let measure = move |b: Bounds<Pixels>, window: &mut Window, _: &mut App| {
+                    let height = f32::from(b.size.height);
+                    if (known.replace(height) - height).abs() > 0.5 {
+                        window.on_next_frame(move |_, cx| {
+                            weak.update(cx, |_, cx| cx.notify()).ok();
+                        });
+                    }
+                };
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .w_full()
+                    .child(self.composer.clone())
+                    .child(canvas(measure, |_, _, _, _| {}).absolute().inset_0().size_full())
+                    .into_any_element()
+            }
             None => self.composer.clone().into_any_element(),
         };
         // Below the header: first what tints the whole width, then strips on the lines of the grid.
@@ -1822,8 +1850,15 @@ impl Render for Conversation {
             .when(!strips.is_empty(), |el| {
                 el.child(col().flex_none().w_full().gap(px(BEAT - STRIP)).when(after, |el| el.pt(px(BEAT - STRIP))).pb(px(8.)).bg(t.panel).children(strips))
             })
-            .child(body.child(hairline(cx).absolute().top_0().left_0()))
-            .child(foot)
+            .child(
+                col()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(body.child(hairline(cx).absolute().top_0().left_0()))
+                    .child(foot),
+            )
             .children(self.who_card(window, cx))
     }
 }

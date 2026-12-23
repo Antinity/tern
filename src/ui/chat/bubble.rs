@@ -45,6 +45,8 @@ pub struct Ctx {
     pub view: Option<WeakEntity<Conversation>>,
     pub group: bool,
     pub narrow: bool,
+    /// Set while glass floats over the messages.
+    pub below: Option<crate::ui::glass::Below>,
     /// What the search bar is looking for.
     pub query: String,
     pub thumbs: Shared<String, Option<Arc<Image>>>,
@@ -60,6 +62,7 @@ impl Ctx {
             view,
             group,
             narrow: false,
+            below: None,
             query: String::new(),
             thumbs: Rc::default(),
             faces: Rc::default(),
@@ -810,6 +813,12 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
             el.min_w(px(outline::NARROWEST)).child(
                 canvas(|_, _, _| {}, move |b, _, window, _| outline::paint(shape, b, round, tail, right, paint, window)).absolute().inset_0().size_full(),
             )
+        })
+        // Glass that floats over the messages has to know what is behind it.
+        .when_some(ctx.below.clone().filter(|_| !flat && !bare), |el, below| {
+            let (fill, radius) = (c.fill, a.radius);
+            let tell = move |bounds, _: &mut Window, _: &mut App| below.borrow_mut().add(crate::ui::glass::Shape { bounds, radius, top: fill, bottom: fill });
+            el.child(canvas(tell, |_, _, _, _| {}).absolute().inset_0().size_full())
         })
         .when(gone && kept, |el| el.opacity(0.75))
         .text_size(px(a.text_size.min(15.)))

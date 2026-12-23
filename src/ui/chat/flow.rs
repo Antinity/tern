@@ -95,12 +95,14 @@ pub struct Flow {
     pivot: Option<(usize, f32)>,
     row: Row,
     look: Look,
+    /// How much of the lower end something floats over. The last message ends above it.
+    foot: f32,
 }
 
-pub fn flow(state: ListState, glide: Rc<RefCell<Glide>>, keys: &[String], look: &Look, row: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static) -> Flow {
+pub fn flow(state: ListState, glide: Rc<RefCell<Glide>>, keys: &[String], look: &Look, foot: f32, row: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static) -> Flow {
     let held = std::mem::take(&mut glide.borrow_mut().held);
     let pivot = held.into_iter().find_map(|(key, above)| Some((keys.iter().position(|k| *k == key)?, above)));
-    Flow { state, glide, pivot, row: Rc::new(row), look: look.clone() }
+    Flow { state, glide, pivot, row: Rc::new(row), look: look.clone(), foot }
 }
 
 impl Element for Flow {
@@ -136,8 +138,9 @@ impl Element for Flow {
         let look = self.look.clone();
         let ease = move |t| look.ease(t);
         // The field below growing pushes the messages too; a window that changes its size does not.
-        let pushed = glide.edge.filter(|(_, w)| *w == window_size).map_or(0., |(edge, _)| f32::from(edge - bounds.bottom()));
-        glide.edge = Some((bounds.bottom(), window_size));
+        let end = bounds.bottom() - px(self.foot);
+        let pushed = glide.edge.filter(|(_, w)| *w == window_size).map_or(0., |(edge, _)| f32::from(edge - end));
+        glide.edge = Some((end, window_size));
         if moves && at_end {
             let tall = f32::from(bounds.size.height);
             glide.push((grown.unwrap_or(0.) + pushed).clamp(-tall, tall), now, length, &ease);
@@ -163,6 +166,7 @@ impl Element for Flow {
             div().relative().w_full().child(row(i, window, cx)).child(canvas(note, |_, _, _, _| {}).absolute().inset_0().size_full()).into_any_element()
         })
         .size_full()
+        .pb(px(self.foot))
         .into_any_element();
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             let height = (bounds.size.height + px(left)).max(px(0.));
