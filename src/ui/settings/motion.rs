@@ -78,6 +78,9 @@ const STARTS: [(&str, [f32; 4]); 7] = [
     ("Step back", [0.36, -0.4, 0.3, 1.]),
 ];
 
+/// Four tiles with their names stand beside each other from here.
+const FOUR: f32 = 400.;
+
 /// How far a handle may go up and down: beyond the end and before the start, which is what overshoots.
 const LOW: f32 = -0.5;
 const HIGH: f32 = 1.5;
@@ -510,7 +513,7 @@ impl SettingsPane {
         let look = cx.look().clone();
         let t = look.t.clone();
         let m = look.a.motion.clone();
-        let cells = Cells::of(room, 4);
+        let cells = Cells::of(room, if room < FOUR { 2 } else { 4 });
         let tiles: Vec<_> = Easing::ALL.iter().enumerate().map(|(i, &e)| easing_tile(i, e, &m, cells.picture, window, cx)).collect();
         let mut card = section("Movement", cx).note("Used by everything that moves, from a switch to a new message.");
         if look.still {
@@ -717,7 +720,7 @@ pub(super) fn effects(room: f32, window: &mut Window, cx: &mut App) -> AnyElemen
             .py(px(9.)),
         );
     }
-    let cells = Cells::of(room, TypingStyle::ALL.len() as u16);
+    let cells = Cells::of(room, if room < FOUR { 2 } else { 4 });
     let typing: Vec<_> = TypingStyle::ALL.iter().map(|&s| typing_tile(s, s == a.motion.typing, cells.picture, cx)).collect();
     card.row(part_row("Someone is typing", "", super::looks::origin(&a, |a| a.motion.typing), cx).child(cells.grid(typing))).into_any_element()
 }

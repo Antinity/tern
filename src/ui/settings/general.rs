@@ -1,4 +1,4 @@
-//! Account, chats, notifications, shortcuts and about.
+//! Account, chats, notifications and about.
 
 use gpui::{
     AnyElement, App, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
@@ -9,7 +9,7 @@ use gpui::{AppContext, ObjectFit, StyledImage};
 use gpui_component::input::{Input, InputState};
 
 use super::studio::pick_picture;
-use super::{SettingsPane, entry, flush, policy_toggle, slider_with_value, stepper, tell_backend, toggle};
+use super::{SettingsPane, entry, flush, policy_toggle, room, slider_with_value, steady, stepper, tell_backend, toggle};
 use crate::hub::ActiveHub;
 use crate::model::*;
 use crate::settings::{ActiveSettings, DoubleClick, change};
@@ -17,7 +17,6 @@ use crate::theme::ActiveLook;
 use crate::ui::kit::*;
 use crate::ui::nav::{self, Toast};
 use crate::ui::picker::{Picked, Picker};
-use crate::ui::{KEYS, key_label};
 use crate::wa::Command;
 
 /// Which group of the Account page opens another account.
@@ -67,38 +66,23 @@ impl SettingsPane {
         let about = me.as_ref().map(|m| m.about.clone()).unwrap_or_default();
         let name_ready = online && !typed_name.is_empty() && typed_name != name && typed_name.chars().count() <= NAME_LIMIT;
         let about_ready = online && typed_about != about && typed_about.chars().count() <= ABOUT_LIMIT;
-        let left = |text: &str, limit: usize| {
-            let n = text.chars().count();
-            if n > limit { format!("{} too many characters", n - limit) } else { String::new() }
-        };
-        let field_row = |label: &'static str, note: String, input: AnyElement| {
+        // What is too long is said inside the field, where it moves nothing.
+        let field_row = |label: &'static str, field: &gpui::Entity<InputState>, typed: &str, limit: usize, save: Button| {
+            let over = typed.chars().count().saturating_sub(limit);
             row()
                 .min_h(px(50.))
                 .px(px(14.))
                 .py(px(9.))
-                .gap(px(16.))
-                .child(
-                    div()
-                        .flex_none()
-                        // As wide as the photo above, so that the fields start where the name does.
-                        .w(px(72.))
-                        .child(label)
-                        .when(!note.is_empty(), |el| el.child(hint(note, cx).text_color(t.danger))),
-                )
-                .child(input)
+                .gap(px(8.))
+                // As wide as the photo above, so that the fields start where the name does.
+                .child(div().flex_none().w(px(72. + 8.)).child(label))
+                .child(grow().child(entry(field, None, cx).when(over > 0, |el| {
+                    el.child(div().flex_none().text_size(px(12.)).font_features(steady()).text_color(t.danger).child(format!("{over} too many")))
+                })))
+                .child(save)
         };
-        let name_field = row()
-            .flex_1()
-            .min_w_0()
-            .gap(px(8.))
-            .child(grow().child(entry(&self.fields.name, None, cx)))
-            .child(button("save-name", "Save").disabled(!name_ready).on_click(cx.listener(|this, _, window, cx| this.save_name(window, cx))));
-        let about_field = row()
-            .flex_1()
-            .min_w_0()
-            .gap(px(8.))
-            .child(grow().child(entry(&self.fields.about, None, cx)))
-            .child(button("save-about", "Save").disabled(!about_ready).on_click(cx.listener(|this, _, window, cx| this.save_about(window, cx))));
+        let save_name = button("save-name", "Save").disabled(!name_ready).on_click(cx.listener(|this, _, window, cx| this.save_name(window, cx)));
+        let save_about = button("save-about", "Save").disabled(!about_ready).on_click(cx.listener(|this, _, window, cx| this.save_about(window, cx)));
         let has_photo = photo.is_some();
         let profile = section("Profile", cx)
             .note(if online { "Your contacts see your name, photo and about." } else { "Name, photo and about can be changed while Tern is connected." })
@@ -123,7 +107,8 @@ impl SettingsPane {
                                     .child(if name.is_empty() { words("No name yet") } else { shown(&name, cx) }),
                             )
                             .child(div().text_color(t.text2).child(phone.clone()))
-                            .child(row().mt(px(2.)).gap(px(6.)).child(div().flex_none().size(px(7.)).rounded(px(3.5)).bg(color)).child(grow().child(hint(state, cx)))),
+                            // The dot is beside the first line, however many there are.
+                            .child(row().items_start().mt(px(2.)).gap(px(6.)).child(div().flex_none().mt(px(5.)).size(px(7.)).rounded(px(3.5)).bg(color)).child(grow().child(hint(state, cx)))),
                     )
                     .child(button("photo", if has_photo { "Change photo…" } else { "Add photo…" }).icon("camera").disabled(!online).on_click(|_, window, cx| {
                         let send = |path: String, window: &mut Window, cx: &mut App| {
@@ -139,8 +124,8 @@ impl SettingsPane {
                         })))
                     }),
             )
-            .row(field_row("Name", left(&typed_name, NAME_LIMIT), name_field.into_any_element()))
-            .row(field_row("About", left(&typed_about, ABOUT_LIMIT), about_field.into_any_element()))
+            .row(field_row("Name", &self.fields.name, &typed_name, NAME_LIMIT, save_name))
+            .row(field_row("About", &self.fields.about, &typed_about, ABOUT_LIMIT, save_about))
             .row(
                 setting("Phone number", "The account this computer is linked to", row().gap(px(6.)).child(div().text_color(t.text2).child(phone)).when(!jid.is_empty(), |el| {
                     let number = format!("+{}", user_of(&jid));
@@ -188,6 +173,8 @@ impl SettingsPane {
             .row(
                 row()
                     .flex_wrap()
+                    // The button stays beside the field, whatever is said below it.
+                    .items_start()
                     .px(px(14.))
                     .py(px(10.))
                     .gap(px(8.))
@@ -242,7 +229,7 @@ impl SettingsPane {
 
     // ---- chats ------------------------------------------------------------------------------------
 
-    pub(super) fn chats(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn chats(&mut self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let s = cx.settings().clone();
         let t = cx.look().t.clone();
         const UNDO: [u32; 4] = [0, 3, 5, 10];
@@ -279,6 +266,10 @@ impl SettingsPane {
                 cx,
             ));
 
+        // All six in one row, beside the button that brings the usual ones back.
+        let space = room(window, cx) - 30.;
+        let gap = if space < 300. { 5. } else { 8. };
+        let side = ((space - 5. * gap) / 6.).floor().min(42.);
         let slots = (0..6usize).map(|i| {
             let emoji = s.quick_reactions.get(i).cloned().unwrap_or_default();
             let blank = emoji.is_empty();
@@ -291,7 +282,7 @@ impl SettingsPane {
                 .flex_none()
                 .items_center()
                 .justify_center()
-                .size(px(42.))
+                .size(px(side))
                 .rounded(px(10.))
                 .border_1()
                 .border_color(if blank { t.line } else { gpui::transparent_black() })
@@ -310,7 +301,7 @@ impl SettingsPane {
         });
         let quick = section("Quick reactions", cx)
             .note("The six offered first when you react. Click one to change it.")
-            .row(row().px(px(14.)).py(px(12.)).gap(px(8.)).children(slots).child(div().flex_1()).child(flush(
+            .row(row().px(px(14.)).py(px(12.)).gap(px(8.)).child(grow().flex().gap(px(gap)).children(slots)).child(flush(
                 icon_button("reset-quick", "arrow-counter-clockwise", "Back to the usual six")
                     .on_click(|_, _, cx| change(cx, |s| s.quick_reactions = crate::settings::Settings::default().quick_reactions)),
             )));
@@ -424,19 +415,23 @@ impl SettingsPane {
                 ))
             });
 
-        let words = s.keywords.iter().enumerate().map(|(i, word)| {
+        let chips = s.keywords.iter().enumerate().map(|(i, word)| {
             let gone = word.clone();
-            chip(("keyword", i), word.clone(), true, cx)
+            chip(("keyword", i), "", true, cx)
+                // Its own label cannot get shorter.
+                .flex_shrink(1.)
+                .min_w_0()
                 .max_w(px(260.))
+                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(words(word.clone())))
                 .child(icon("x-bold", 10., t.accent_ink))
                 .aria_label(format!("Remove {word}"))
                 .on_click(move |_, _, cx| change(cx, |s| s.keywords.retain(|k| *k != gone)))
         });
-        let words: Vec<_> = words.collect();
+        let chips: Vec<_> = chips.collect();
         let new = Self::text(&self.fields.keyword, cx);
         let keywords = section("Keywords", cx)
             .note("A message with one of these always notifies, even from a muted chat.")
-            .when(!words.is_empty(), |c| c.row(row().flex_wrap().px(px(14.)).py(px(12.)).gap(px(8.)).children(words)))
+            .when(!chips.is_empty(), |c| c.row(row().flex_wrap().px(px(14.)).py(px(12.)).gap(px(8.)).children(chips)))
             .row(
                 row()
                     .px(px(14.))
@@ -461,43 +456,6 @@ impl SettingsPane {
                 }
             })
         });
-    }
-
-    // ---- shortcuts ------------------------------------------------------------------------------------------
-
-    pub(super) fn shortcuts(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let sends = cx.settings().enter_sends;
-        let writing = [
-            (if sends { "Enter" } else { "Ctrl+Enter" }, "Send"),
-            (if sends { "Shift+Enter" } else { "Enter" }, "New line"),
-            ("Ctrl+B", "Bold"),
-            ("Ctrl+I", "Italic"),
-            ("Up", "Edit your last message, when the box is empty"),
-            ("Esc", "Leave a reply, an edit or a search"),
-        ];
-        let caps = |keys: &str| {
-            // "Ctrl++" would split into nothing; the last key may be a plus itself.
-            let parts: Vec<String> = match keys.strip_suffix("++") {
-                Some(rest) => rest.split('+').map(str::to_owned).chain(["+".to_owned()]).collect(),
-                None => keys.split('+').map(str::to_owned).collect(),
-            };
-            row().flex_none().gap(px(4.)).children(parts.into_iter().map(|k| keycap(k, cx)))
-        };
-        let one = |label: &'static str, keys: &str| row().min_h(px(38.)).px(px(14.)).gap(px(12.)).child(grow().child(label)).child(caps(keys)).into_any_element();
-        let mut groups: Vec<&str> = vec![];
-        for (group, _, _) in KEYS {
-            if !groups.contains(group) {
-                groups.push(group);
-            }
-        }
-        let mut out: Vec<AnyElement> = groups
-            .into_iter()
-            .map(|group| {
-                section(group, cx).rows(KEYS.iter().filter(|k| k.0 == group).map(|(_, key, label)| one(label, &key_label(key)))).into_any_element()
-            })
-            .collect();
-        out.push(section("Writing", cx).rows(writing.map(|(keys, label)| one(label, keys))).into_any_element());
-        out
     }
 
     // ---- about -----------------------------------------------------------------------------------------------
@@ -632,7 +590,7 @@ fn send_test(window: &mut Window, cx: &mut App) {
         body: if preview { "This is what a message looks like".into() } else { "New message".into() },
         actions: vec![],
     });
-    let said = if quiet { "Test sent. It is focus time now, so a real message would stay quiet." } else { "Test sent. Nothing to see? Look at Windows Settings, Notifications." };
+    let said = if quiet { "Test sent. These are focus hours, so a real message would stay quiet." } else { "Test sent. Nothing to see? Look at Windows Settings, Notifications." };
     nav::toast(Toast::new(said).icon("bell"), window, cx);
 }
 

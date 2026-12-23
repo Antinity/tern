@@ -92,15 +92,16 @@ impl Render for ChatLookDialog {
         let t = app.t.clone();
         let preview = chat::preview(&look, cx);
         let width = fitting(560., window);
-        // The same columns for all three, so that their tiles stand below each other.
-        let cells = Cells::fit(inside(width), 64.);
-        let w = cells.picture;
+        // The same columns for all three where they fit, so that their tiles stand below each other.
+        let columns = |n: usize| Cells::fit(inside(width), 64.).holding(n);
+        let (colours, forms, backgrounds) = (columns(Palette::ALL.len()), columns(BubbleShape::ALL.len()), columns(Wallpaper::ALL.len()));
         let palettes = Palette::ALL.iter().enumerate().map(|(i, &p)| {
-            option(("palette", i), p.label(), self.over.palette == Some(p), swatch(p, app.dark, w).into_any_element(), cx)
+            option(("palette", i), p.label(), self.over.palette == Some(p), swatch(p, app.dark, colours.picture).into_any_element(), cx)
                 .on_click(cx.listener(move |this, _, _, cx| this.set(cx, |o| o.palette = (o.palette != Some(p)).then_some(p))))
                 .into_any_element()
         });
         let palettes: Vec<_> = palettes.collect();
+        let w = forms.picture;
         let shapes = BubbleShape::ALL.iter().enumerate().map(|(i, &b)| {
             let mut l = look.clone();
             (l.a.bubble, l.a.radius) = (b, 14.);
@@ -122,7 +123,7 @@ impl Render for ChatLookDialog {
         });
         let shapes: Vec<_> = shapes.collect();
         let papers = Wallpaper::ALL.iter().enumerate().map(|(i, &paper)| {
-            let picture = wallpaper_tile(paper, &look, look.a.wallpaper_image.as_deref(), w, HIGH).into_any_element();
+            let picture = wallpaper_tile(paper, &look, look.a.wallpaper_image.as_deref(), backgrounds.picture, HIGH).into_any_element();
             option(("paper", i), paper.label(), self.over.wallpaper == Some(paper), picture, cx).on_click(cx.listener(move |this, _, window, cx| {
                 if paper != Wallpaper::Image {
                     return this.set(cx, |o| (o.wallpaper, o.wallpaper_image) = ((o.wallpaper != Some(paper)).then_some(paper), None));
@@ -137,7 +138,9 @@ impl Render for ChatLookDialog {
         });
         let papers: Vec<_> = papers.collect();
         let view = cx.entity().downgrade();
-        let accents = accents(self.over.accent, cx, move |v, _, cx| {
+        let none = if self.over.palette.is_some() { "From the palette" } else { "As in the app" };
+        let own = app.with_chat(&ChatLook { accent: None, ..self.over.clone() }).t.accent;
+        let accents = accents(self.over.accent, (none, own), cx, move |v, _, cx| {
             view.update(cx, |this, cx| this.set(cx, |o| o.accent = v)).ok();
         });
         let part = |label: &'static str, items: Div| col().gap(px(6.)).child(heading(label, cx)).child(items);
@@ -146,18 +149,18 @@ impl Render for ChatLookDialog {
             dialog("Look of this chat", width, cx)
                 .child(div().relative().flex_none().h(px(210.)).w_full().rounded(px(12.)).overflow_hidden().border_1().border_color(t.line).bg(look.t.chat).child(settled(preview)))
                 .child(hint("Only you see this. Click a choice again to go back to the app's own.", cx))
-                .child(part("Colours", cells.grid(palettes)))
+                .child(part("Colours", colours.grid(palettes)))
                 .child(part(
                     "Accent",
                     row()
                         .flex_wrap()
                         .gap(px(8.))
-                        .child(row().ml(px(-4.)).gap(px(3.)).children(accents))
+                        .child(row().flex_wrap().min_w_0().ml(px(-4.)).gap(px(3.)).children(accents))
                         .child(div().flex_1())
                         .child(div().flex_none().w(px(108.)).child(entry(&self.hex, Some("hash"), cx))),
                 ))
-                .child(part("Bubbles", cells.grid(shapes)))
-                .child(part("Wallpaper", cells.grid(papers)))
+                .child(part("Bubbles", forms.grid(shapes)))
+                .child(part("Wallpaper", backgrounds.grid(papers)))
                 .action(button("reset", "Use the app's look").disabled(plain).on_click(cx.listener(|this, _, _, cx| this.set(cx, |o| *o = ChatLook::default()))))
                 .action(button("done", "Done").primary().on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))),
         )

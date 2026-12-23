@@ -11,6 +11,7 @@ pub mod motion;
 mod passcode;
 mod privacy;
 mod search;
+mod shortcuts;
 mod storage;
 mod studio;
 
@@ -25,9 +26,10 @@ use crate::hub::{ActiveHub, HubEvent};
 use crate::model::*;
 use crate::settings::{ActiveSettings, Settings, SettingsGlobal, change};
 use crate::theme::{ActiveLook, NavStyle};
+use crate::ui::Close;
 use crate::ui::kit::*;
 use crate::ui::nav::{self, Menu};
-use crate::ui::shell::{RAIL, WIDE_RAIL, bottom_bar, captions_width, lights_width};
+use crate::ui::shell::{RAIL, WIDE_RAIL, bottom_bar, captions_width, is_narrow, lights_width};
 use crate::wa::Command;
 
 pub use studio::{HIGH, accents, documents, file_name, mini_bubble, pick_picture, settled, swatch, wallpaper_tile};
@@ -87,6 +89,9 @@ impl Section {
 
 /// Below this the list of sections keeps only its icons.
 const NARROW: f32 = 900.;
+/// How wide it is then, and the least the search field above the page needs.
+const ICONS: f32 = 64.;
+const FIND: f32 = 140.;
 /// The widest a page gets. Its title, headings and cards share both edges.
 const PAGE: f32 = 760.;
 /// The size of my picture at the top of the list.
@@ -97,6 +102,8 @@ const INSET: f32 = 15.;
 /// pictures in them, not the rings, are on the edges of the card's content.
 const RING: f32 = 6.;
 const TILE_GAP: f32 = 4.;
+/// A picture in a tile narrower than this says nothing any more.
+const LEAST: f32 = 48.;
 
 /// The one-line fields of all sections. They live as long as the pane, so nothing typed is lost by
 /// looking at another section.
@@ -107,11 +114,20 @@ struct Fields {
     profile: Entity<InputState>,
     accent: Entity<InputState>,
     look: Entity<InputState>,
+    /// The new name of the saved look that is being renamed.
+    rename: Entity<InputState>,
     keyword: Entity<InputState>,
     shortcut: Entity<InputState>,
     snippet: Entity<InputState>,
     /// The four numbers of a curve of one's own.
     curve: [Entity<InputState>; 4],
+}
+impl Fields {
+    fn all(&self) -> impl Iterator<Item = &Entity<InputState>> {
+        [&self.search, &self.name, &self.about, &self.profile, &self.accent, &self.look, &self.rename, &self.keyword, &self.shortcut, &self.snippet]
+            .into_iter()
+            .chain(&self.curve)
+    }
 }
 
 pub struct SettingsPane {
@@ -119,6 +135,7 @@ pub struct SettingsPane {
     focus: FocusHandle,
     list_focus: FocusHandle,
     scroll: ScrollHandle,
+    list_scroll: ScrollHandle,
     fields: Fields,
     me: Option<Contact>,
     snippets: Vec<Snippet>,
@@ -127,6 +144,8 @@ pub struct SettingsPane {
     /// How many times "Replay motion" ran, and the step it is at while it runs.
     replay: (usize, Option<u8>),
     stage: motion::Stage,
+    /// The saved look whose name is being changed.
+    renaming: Option<String>,
     /// The licence unfolded on the About page.
     licence: Option<usize>,
     calls: calls::Calls,
@@ -147,8 +166,9 @@ impl SettingsPane {
             name: input("Your name"),
             about: input("A few words about you"),
             profile: input("work"),
-            accent: input("#1DAA61"),
+            accent: input("1DAA61"),
             look: input("Name this look"),
+            rename: input("Name"),
             keyword: input("Add a word"),
             shortcut: input("hello"),
             snippet: input("The text it stands for"),
@@ -169,6 +189,7 @@ impl SettingsPane {
             enter(&fields.profile, Self::open_profile, window, cx),
             enter(&fields.accent, Self::apply_hex, window, cx),
             enter(&fields.look, Self::save_look, window, cx),
+            enter(&fields.rename, Self::rename_look, window, cx),
             enter(&fields.keyword, Self::add_keyword, window, cx),
             enter(&fields.shortcut, Self::add_snippet, window, cx),
             enter(&fields.snippet, Self::add_snippet, window, cx),
@@ -190,8 +211,18 @@ impl SettingsPane {
                     field.update(cx, |s, cx| s.set_value(text.trim_start_matches('/').to_owned(), window, cx))
                 }
             }),
-            cx.observe_global_in::<SettingsGlobal>(window, Self::motion_changed),
+            cx.observe_global_in::<SettingsGlobal>(window, |this, window, cx| {
+                this.motion_changed(window, cx);
+                this.veil(window, cx)
+            }),
         ];
+        subs.extend([&fields.name, &fields.about].map(|field| {
+            cx.subscribe_in(field, window, |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Focus | InputEvent::Blur) {
+                    this.veil(window, cx)
+                }
+            })
+        }));
         subs.extend(fields.curve.iter().enumerate().map(|(i, field)| {
             cx.subscribe_in(field, window, move |this, _, event: &InputEvent, window, cx| this.curve_typed(i, event, window, cx))
         }));
@@ -200,6 +231,7 @@ impl SettingsPane {
             focus: cx.focus_handle(),
             list_focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            list_scroll: ScrollHandle::new(),
             fields,
             me: None,
             snippets: vec![],
@@ -207,19 +239,25 @@ impl SettingsPane {
             storage: storage::Usage::default(),
             replay: (0, None),
             stage: motion::Stage::new(cx.settings().appearance.motion.clone()),
+            renaming: None,
             licence: None,
             calls: calls::Calls::default(),
             _subs: subs,
         };
         this.show_curve(window, cx);
         this.load_me(window, cx);
+        this.veil(window, cx);
         this.show(section, window, cx);
         this
     }
 
     pub fn show(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
         self.section = section;
+        self.renaming = None;
         self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+        // My picture is the first in the list where the bottom bar is.
+        let first = usize::from(cx.look().a.nav == NavStyle::Bottom && !icons_only(window, cx));
+        self.list_scroll.scroll_to_item(first + Section::ALL.iter().position(|s| *s == section).unwrap_or(0));
         self.fields.search.update(cx, |s, cx| s.set_value("", window, cx));
         match section {
             Section::Account => {
@@ -269,6 +307,35 @@ impl SettingsPane {
 
     fn text(field: &Entity<InputState>, cx: &App) -> String {
         field.read(cx).value().trim().to_owned()
+    }
+
+    /// In discreet mode my name and about line are dots here too, until somebody goes to change them.
+    fn veil(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let discreet = cx.settings().discreet;
+        for field in [&self.fields.name, &self.fields.about] {
+            let hidden = discreet && !field.read(cx).focus_handle(cx).is_focused(window);
+            field.update(cx, |f, cx| f.set_masked(hidden, window, cx));
+        }
+    }
+
+    /// Leaves the innermost thing: a new name, the search, a field. False when there is only the page left.
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let field = self.fields.all().find(|f| f.read(cx).focus_handle(cx).is_focused(window)).cloned();
+        if self.renaming.take().is_some() {
+            self.focus.focus(window, cx);
+        } else if !self.fields.search.read(cx).value().is_empty() {
+            self.fields.search.update(cx, |s, cx| s.set_value("", window, cx));
+            // A result that had the keyboard is gone; the search field keeps it.
+            if field.is_none() {
+                self.focus.focus(window, cx);
+            }
+        } else if field.is_some() {
+            self.focus.focus(window, cx);
+        } else {
+            return false;
+        }
+        cx.notify();
+        true
     }
 
     // ---- finding ------------------------------------------------------------------------------
@@ -327,7 +394,7 @@ impl SettingsPane {
     }
 
     /// Me at the top of the list, as on an iPhone. The rail has my picture; the bottom bar does not.
-    fn me_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn me_row(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = cx.look().t.clone();
         let me = self.me.clone();
         let (jid, name, about) = me.as_ref().map_or(("", "", ""), |m| (&m.jid, &m.name, &m.about));
@@ -362,12 +429,14 @@ impl SettingsPane {
     fn list(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.look().t.clone();
         let searching = !Self::text(&self.fields.search, cx).is_empty();
-        let bottom = cx.look().a.nav == NavStyle::Bottom;
+        // In a narrow window the bar is below the page as well, and the list is like the one beside a rail.
+        let bottom = cx.look().a.nav == NavStyle::Bottom && !narrow;
+        let lights = narrow && lights_width(false, cx) > px(0.);
         let rows = Section::ALL.map(|s| {
             let on = s == self.section && !searching;
             let (hover, ring) = (t.hover, t.accent);
             let glyph = icon(s.icon(), 18., if on { t.accent_ink } else { t.text2 });
-            row()
+            let item = row()
                 .id(s.label())
                 .flex_none()
                 .h(px(40.))
@@ -394,7 +463,8 @@ impl SettingsPane {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.list_focus.focus(window, cx);
                     this.show(s, window, cx)
-                }))
+                }));
+            in_sight(item)
         });
         col()
             .flex_none()
@@ -406,8 +476,8 @@ impl SettingsPane {
                     .child(div().flex_none().px(px(GUTTER)).occlude().child(entry(&self.fields.search, Some("magnifying-glass"), cx)))
             })
             .child(
-                col()
-                    .id("sections")
+                follows(col().id("sections"), &self.list_scroll)
+                    .track_scroll(&self.list_scroll)
                     .track_focus(&self.list_focus)
                     .role(Role::TabList)
                     .flex_1()
@@ -415,25 +485,62 @@ impl SettingsPane {
                     .overflow_y_scroll()
                     .px(px(8.))
                     // The first icon of the narrow list is beside the first of the rail; with the title and
-                    // the search field above it, the first row is on the third line.
-                    .py(px(8.))
+                    // the search field above it, the first row is on the third line. The lights of macOS
+                    // take the first line when there is no rail to hold them.
+                    .pt(px(if lights { 8. + BEAT } else { 8. }))
+                    .pb(px(8.))
                     .gap(px(BEAT - 40.))
                     .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| match e.keystroke.key.as_str() {
                         "up" => this.step(-1, window, cx),
                         "down" => this.step(1, window, cx),
                         _ => {}
                     }))
-                    .when(bottom, |el| el.child(self.me_row(cx)))
+                    .when(bottom, |el| el.child(in_sight(self.me_row(cx))))
                     .children(rows),
             )
-            .children(bottom_bar(cx))
+            .children(bottom_bar(cx).filter(|_| !narrow))
+    }
+
+    /// Above the page: its name, and the search where the list beside it has no room for one. Where not even
+    /// both fit, the search is a button that puts the field in the place of the name.
+    fn header(&self, narrow: bool, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let search = &self.fields.search;
+        let searching = !Self::text(search, cx).is_empty();
+        // The window buttons and the gap before them.
+        let taken = f32::from(captions_width(cx));
+        let left = room(window, cx) + 2. * INSET - if taken > 0. { taken - GUTTER + 8. } else { 0. };
+        let tight = left < 2. * FIND + 8.;
+        let open = !tight || searching || search.read(cx).focus_handle(cx).is_focused(window);
+        let find = |width| div().flex_none().w(px(width)).occlude().child(entry(search, Some("magnifying-glass"), cx));
+        let name = title(if searching { "Search" } else { self.section.label() }, cx).overflow_hidden().whitespace_nowrap().text_ellipsis();
+        bar().child(
+            row()
+                .w_full()
+                .max_w(px(PAGE))
+                .mx_auto()
+                .gap(px(8.))
+                .when(!(narrow && tight && open), |el| el.child(grow().child(name)))
+                .when(narrow, |el| {
+                    el.child(match (tight, open) {
+                        (false, _) => find((left * 0.4).clamp(FIND, 220.)),
+                        (_, true) => find(left),
+                        _ => div().flex_none().mr(px(-(32. - 19.) / 2.)).child(icon_button("find", "magnifying-glass", "Search settings").on_bar().on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.fields.search.read(cx).focus_handle(cx).focus(window, cx);
+                                cx.notify()
+                            }),
+                        )),
+                    })
+                    .when(taken > 0., |el| el.child(div().flex_none().w(px(taken - GUTTER))))
+                }),
+        )
     }
 
     fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         match self.section {
             Section::Account => self.account(cx),
             Section::Appearance => self.studio(window, cx),
-            Section::Chats => self.chats(cx),
+            Section::Chats => self.chats(window, cx),
             Section::Notifications => self.notifications(cx),
             Section::Calls => self.calls_page(cx),
             Section::Privacy => self.privacy(cx),
@@ -448,17 +555,14 @@ impl Render for SettingsPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = cx.look().clone();
         let t = look.t.clone();
-        // The bottom bar needs the width of a list, whatever the window has.
-        let bottom = look.a.nav == NavStyle::Bottom;
-        let narrow = window.viewport_size().width < px(NARROW) && !bottom;
+        let narrow = icons_only(window, cx);
         let query = Self::text(&self.fields.search, cx);
         let groups = if query.is_empty() { self.page(window, cx) } else { self.results(&query, cx) };
-        let heading = if query.is_empty() { self.section.label() } else { "Search" };
-        let taken = f32::from(captions_width(cx));
-        row()
+        let columns = row()
             .items_start()
-            .size_full()
-            .track_focus(&self.focus)
+            .w_full()
+            .flex_1()
+            .min_h_0()
             .child(self.list(narrow, cx))
             .child(div().flex_none().w(px(1.)).h_full().bg(t.line))
             .child(
@@ -467,18 +571,9 @@ impl Render for SettingsPane {
                     .min_w_0()
                     .h_full()
                     .bg(t.panel)
+                    .child(self.header(narrow, window, cx))
                     .child(
-                        bar().child(
-                            row().w_full().max_w(px(PAGE)).mx_auto().gap(px(8.)).child(grow().child(title(heading, cx))).when(narrow, |el| {
-                                let find = (room(window, cx) * 0.36).clamp(140., 220.);
-                                el.child(div().flex_none().w(px(find)).occlude().child(entry(&self.fields.search, Some("magnifying-glass"), cx)))
-                                    .when(taken > 0., |el| el.child(div().flex_none().w(px(taken - GUTTER))))
-                            }),
-                        ),
-                    )
-                    .child(
-                        col()
-                            .id("settings-page")
+                        follows(col().id("settings-page"), &self.scroll)
                             .track_scroll(&self.scroll)
                             .flex_1()
                             .min_h_0()
@@ -488,15 +583,38 @@ impl Render for SettingsPane {
                             // The first heading is on the line of the search field.
                             .children(groups.into_iter().map(|g| div().flex_none().w_full().max_w(px(PAGE)).mx_auto().pt(px(8.)).pb(px(16.)).child(g))),
                     ),
-            )
+            );
+        col()
+            .size_full()
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &Close, window, cx| {
+                if !this.escape(window, cx) {
+                    cx.propagate()
+                }
+            }))
+            .child(columns)
+            // As below the list of chats, which has a narrow window to itself.
+            .children(bottom_bar(cx).filter(|_| narrow))
+    }
+}
+
+/// Whether the list of sections shows only icons. The bottom bar needs a list as wide as the one of the
+/// chats, until that one fills the window.
+fn icons_only(window: &Window, cx: &App) -> bool {
+    match cx.look().a.nav {
+        NavStyle::Bottom => is_narrow(window),
+        _ => window.viewport_size().width < px(NARROW),
     }
 }
 
 /// How wide the list of sections is. With the bottom bar in it, it is as wide as the list of chats, so
 /// that the bar stays where it is.
 fn list_width(narrow: bool, cx: &App) -> f32 {
+    let lights = f32::from(lights_width(false, cx));
     match () {
-        _ if narrow => 64.,
+        // Where the lights of macOS are above the icons, those are centred below them.
+        _ if narrow && lights > 0. => lights + GUTTER,
+        _ if narrow => ICONS,
         _ if cx.look().a.nav == NavStyle::Bottom => cx.settings().sidebar_width.clamp(260., 460.),
         _ => 232.,
     }
@@ -505,9 +623,8 @@ fn list_width(narrow: bool, cx: &App) -> f32 {
 /// The width inside a card, from where labels start to where controls end.
 fn room(window: &Window, cx: &App) -> f32 {
     let view = f32::from(window.viewport_size().width);
-    let nav = cx.look().a.nav;
-    let narrow = view < NARROW && nav != NavStyle::Bottom;
-    let rail = match nav {
+    let narrow = icons_only(window, cx);
+    let rail = match cx.look().a.nav {
         NavStyle::Rail => RAIL,
         NavStyle::Labels => WIDE_RAIL,
         NavStyle::Bottom => 0.,
@@ -537,6 +654,7 @@ fn tell_backend(cx: &App) {
 /// Columns of equal width that reach both edges of the content of a card.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cells {
+    room: f32,
     count: u16,
     /// The width left for the picture in a tile.
     pub picture: f32,
@@ -549,9 +667,16 @@ impl Cells {
     }
     pub fn of(room: f32, count: u16) -> Self {
         let n = count as f32;
-        Self { count, picture: ((room + 2. * RING - (n - 1.) * TILE_GAP) / n).floor() - 2. * RING }
+        Self { room, count, picture: ((room + 2. * RING - (n - 1.) * TILE_GAP) / n).floor() - 2. * RING }
+    }
+    /// The same columns for `n` tiles, or more of them where the last tile would be alone on its row.
+    pub fn holding(self, n: usize) -> Self {
+        let alone = |c: &Self| n > c.count as usize && n % c.count as usize == 1;
+        let more = (self.count..=n as u16).map(|count| Self::of(self.room, count));
+        more.take_while(|c| c.count == self.count || c.picture >= LEAST).find(|c| !alone(c)).unwrap_or(self)
     }
     pub fn grid(self, tiles: impl IntoIterator<Item = AnyElement>) -> Div {
+        let tiles = tiles.into_iter().map(|tile| in_sight(div().min_w_0().child(tile)));
         div().mx(px(-RING)).child(div().grid().grid_cols(self.count).gap(px(TILE_GAP)).children(tiles))
     }
 }
@@ -679,5 +804,20 @@ mod tests {
         assert!((730. + 2. * RING - all).abs() < 6., "{all}");
         assert_eq!(Cells::fit(40., 104.).count, 1);
         assert_eq!(Cells::of(730., 3).count, 3);
+    }
+
+    #[test]
+    fn no_tile_is_alone_on_the_last_row() {
+        let six = Cells::fit(730., 100.);
+        assert_eq!((six.count, six.holding(6), six.holding(12)), (6, six, six), "what comes out even stays");
+        assert_eq!((six.holding(7).count, six.holding(1).count), (7, 6));
+        // The page from the narrowest window on, and the dialog about one chat.
+        for (rooms, least) in [(280..740, 100.), (330..520, 64.)] {
+            for (room, n) in rooms.flat_map(|room| [2usize, 3, 4, 6, 7, 12].map(|n| (room, n))) {
+                let c = Cells::fit(room as f32, least).holding(n);
+                assert!(n <= c.count as usize || n % c.count as usize != 1, "{n} at {room}: {}", c.count);
+                assert!(c.picture >= LEAST, "{n} at {room}: {}", c.picture);
+            }
+        }
     }
 }
