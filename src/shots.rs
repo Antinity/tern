@@ -6,6 +6,8 @@
 //! size 1180 780          resize the window
 //! mode light|dark        style <name>      set <json of Settings fields>
 //! open <chat name>       pane chats|status|calls|starred   settings <section>
+//! dialog poll|contact|location|schedule|remind|mute|folders|chat-folders|status|forward   opens it for the open chat
+//! dialog info|media|starred|message|viewer   opens that for the open chat
 //! key ctrl-k             type some text
 //! click x y              rclick x y        move x y         drag x1 y1 x2 y2    scroll x y dy
 //! wait 400               shot name         reads name.png at 1x
@@ -134,6 +136,36 @@ async fn run(window: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncAp
                 };
                 window.update(cx, |_, w, cx| nav::shell(w, cx, move |s, w, cx| s.open_settings(section, w, cx)))?;
             }
+            "dialog" => window.update(cx, |_, w, cx| {
+                use crate::ui::{dialogs, info::Page};
+                let hub = cx.hub();
+                let (chat, last, seen) = {
+                    let h = hub.read(cx);
+                    let chat = h.open_chat().map(str::to_owned).or_else(|| h.chats.first().map(|c| c.jid.clone())).unwrap_or_default();
+                    let page = h.store.page_before(&chat, None, 200).unwrap_or_default();
+                    let mine = page.iter().rev().find(|m| m.from_me).or(page.last()).map(|m| m.id.clone()).unwrap_or_default();
+                    let seen = h.store.gallery(&chat, &[crate::model::Kind::Image, crate::model::Kind::Video], 50).unwrap_or_default();
+                    (chat, mine, seen.last().map(|m| m.id.clone()).unwrap_or_default())
+                };
+                match rest {
+                    "poll" => dialogs::poll(chat, w, cx),
+                    "contact" => dialogs::contact(chat, w, cx),
+                    "location" => dialogs::location(chat, w, cx),
+                    "schedule" => dialogs::schedule(chat, "Happy birthday!".into(), w, cx),
+                    "remind" => dialogs::remind(chat, last, w, cx),
+                    "mute" => dialogs::mute(chat, w, cx),
+                    "folders" => dialogs::folders(None, w, cx),
+                    "chat-folders" => dialogs::folders(Some(chat), w, cx),
+                    "status" => dialogs::new_status(w, cx),
+                    "forward" => dialogs::forward(chat, vec![last], w, cx),
+                    "info" => nav::info(Page::Chat(chat), w, cx),
+                    "media" => nav::info(Page::Media(chat), w, cx),
+                    "starred" => nav::info(Page::Starred(chat), w, cx),
+                    "message" => nav::info(Page::Message { chat, id: last }, w, cx),
+                    "viewer" => nav::viewer(chat, seen, w, cx),
+                    other => log::warn!("no dialog called {other}"),
+                }
+            })?,
             "key" => {
                 for k in words {
                     // The parser wants a static string; the driver exits within the minute.
