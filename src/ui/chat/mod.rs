@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
+    AnyElement, App, AppContext, Bounds, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
     InteractiveElement, IntoElement, ListAlignment, ListOffset, ListState, ObjectFit, ParentElement, Pixels, Render, Rgba, Role,
     SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, TransformationMatrix, Window, WindowControlArea,
     canvas, div, img, linear_color_stop, linear_gradient, list, point, prelude::FluentBuilder, px, size,

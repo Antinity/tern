@@ -59,7 +59,6 @@ pub struct Held {
     pub token: u64,
     pub chat: String,
     pub text: String,
-    pub until: Instant,
     command: Command,
     _timer: Task<()>,
 }
@@ -271,7 +270,7 @@ impl Hub {
             cx.background_executor().timer(wait).await;
             this.update(cx, |hub, cx| hub.release(token, cx)).ok();
         });
-        self.held.push(Held { token, chat: chat.to_owned(), text, until: Instant::now() + wait, command, _timer: timer });
+        self.held.push(Held { token, chat: chat.to_owned(), text, command, _timer: timer });
         cx.emit(HubEvent::Held(token));
     }
 

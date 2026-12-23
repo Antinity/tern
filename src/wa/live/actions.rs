@@ -282,7 +282,7 @@ impl Live {
                 if name.is_empty() {
                     return Err(anyhow!("Your name cannot be empty."));
                 }
-                self.client()?.profile().set_push_name(&name).await.say("Your name could not be changed. Try again in a moment.")?;
+                let _ = self.client()?.profile().set_push_name(&name).await.say("Your name could not be changed. Try again in a moment.")?;
                 self.renamed(name);
             }
             Command::SetAbout(about) => {

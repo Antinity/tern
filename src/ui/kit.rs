@@ -217,7 +217,6 @@ pub struct IconButton {
     active: bool,
     disabled: bool,
     round: bool,
-    tip: bool,
     on_bar: bool,
     color: Option<Hsla>,
     fill: Option<Hsla>,
@@ -236,7 +235,6 @@ pub fn icon_button(id: impl Into<ElementId>, icon: impl Into<SharedString>, labe
         active: false,
         disabled: false,
         round: false,
-        tip: true,
         on_bar: false,
         color: None,
         fill: None,
@@ -266,10 +264,6 @@ impl IconButton {
     }
     pub fn round(mut self) -> Self {
         self.round = true;
-        self
-    }
-    pub fn no_tip(mut self) -> Self {
-        self.tip = false;
         self
     }
     /// Sits on a part of the window that drags it.
@@ -340,7 +334,7 @@ impl RenderOnce for IconButton {
                         }
                     })
             })
-            .when(self.tip, |el| el.tooltip(tip(self.label, self.keys.as_deref())))
+            .tooltip(tip(self.label, self.keys.as_deref()))
     }
 }
 
@@ -364,7 +358,6 @@ pub struct Button {
     tone: Tone,
     disabled: bool,
     busy: bool,
-    wide: bool,
     small: bool,
     click: Option<Click>,
     open: Option<OpenAt>,
@@ -378,7 +371,6 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Butto
         tone: Tone::Plain,
         disabled: false,
         busy: false,
-        wide: false,
         small: false,
         click: None,
         open: None,
@@ -410,10 +402,6 @@ impl Button {
     /// Shows a spinner and ignores clicks.
     pub fn busy(mut self, on: bool) -> Self {
         self.busy = on;
-        self
-    }
-    pub fn wide(mut self) -> Self {
-        self.wide = true;
         self
     }
     pub fn small(mut self) -> Self {
@@ -462,8 +450,7 @@ impl RenderOnce for Button {
             .font_weight(FontWeight::MEDIUM)
             .text_color(ink)
             .whitespace_nowrap()
-            .when(self.wide, |el| el.w_full())
-            .role(Role::Button)
+                .role(Role::Button)
             .aria_label(self.label.clone())
             .child(track)
             .when(self.busy, |el| el.child(spinner(14., ink, cx)))
@@ -995,34 +982,6 @@ pub fn empty(glyph: &str, title: impl Into<SharedString>, text: impl Into<Shared
         .child(div().mb(px(8.)).child(icon(glyph, 34., t.text3)))
         .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(14.)).child(title.into()))
         .child(hint(text, cx).max_w(px(260.)))
-}
-
-/// Progress as a ring, for downloads; `share` below zero turns without saying how far.
-pub fn progress_ring(share: f32, size: f32, color: Hsla) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        move |b, _, window, _| {
-            use std::f32::consts::TAU;
-            let r = f32::from(b.size.width) / 2. - 1.5;
-            let c = b.center();
-            for (part, tint) in [(1., color.opacity(0.25)), (share.clamp(0., 1.), color)] {
-                if part <= 0. {
-                    continue;
-                }
-                let mut path = gpui::PathBuilder::stroke(px(2.));
-                let steps = (40. * part) as usize + 2;
-                for s in 0..=steps {
-                    let a = TAU * part * s as f32 / steps as f32 - TAU / 4.;
-                    let p = gpui::point(c.x + px(r * a.cos()), c.y + px(r * a.sin()));
-                    if s == 0 { path.move_to(p) } else { path.line_to(p) }
-                }
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, tint);
-                }
-            }
-        },
-    )
-    .size(px(size))
 }
 
 // ---- fields, sections, dialogs ----------------------------------------------------------------

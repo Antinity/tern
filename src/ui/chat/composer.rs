@@ -609,7 +609,7 @@ impl Composer {
         }
     }
 
-    fn render_closed(&self, text: String, blocked: bool, look: &Look, cx: &mut Context<Self>) -> Div {
+    fn render_closed(&self, text: String, blocked: bool, look: &Look) -> Div {
         let chat = self.chat.clone();
         let t = &look.t;
         row()
@@ -855,7 +855,7 @@ impl Render for Composer {
         let look = cx.look().with_chat(&over);
         let t = look.t.clone();
         if let Some((text, blocked)) = self.closed(cx) {
-            return self.render_closed(text, blocked, &look, cx).into_any_element();
+            return self.render_closed(text, blocked, &look).into_any_element();
         }
         let recording = self.voice.is_some();
         let above = col()

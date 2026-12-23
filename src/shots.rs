@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use gpui::{
     AnyWindowHandle, AsyncApp, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    PlatformInput, Point, ScrollDelta, ScrollWheelEvent, TouchPhase, Window, point, px, size,
+    PlatformInput, Point, ScrollDelta, ScrollEvent, TouchPhase, Window, point, px, size,
 };
 
 use crate::hub::ActiveHub;
@@ -219,7 +219,7 @@ async fn run(window: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncAp
             }
             "scroll" => {
                 let v = at(&words)?;
-                let event = ScrollWheelEvent {
+                let event = ScrollEvent {
                     position: point(px(v[0]), px(v[1])),
                     delta: ScrollDelta::Pixels(point(px(0.), px(v[2]))),
                     modifiers: Modifiers::default(),

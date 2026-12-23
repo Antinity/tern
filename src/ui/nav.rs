@@ -218,10 +218,6 @@ impl Layers {
         Self { items: vec![], toasts: vec![], next: 0 }
     }
 
-    pub fn is_open(&self) -> bool {
-        self.items.iter().any(|l| l.open)
-    }
-
     pub fn push<V: ManagedView>(&mut self, place: Place, view: Entity<V>, window: &mut Window, cx: &mut Context<Self>) {
         self.next += 1;
         let id = self.next;
@@ -526,9 +522,6 @@ impl Menu {
     }
     pub fn when(self, on: bool, f: impl FnOnce(Self) -> Self) -> Self {
         if on { f(self) } else { self }
-    }
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
     }
 }
 

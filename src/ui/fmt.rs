@@ -1,6 +1,6 @@
 //! Dates, times and counts, the way a person would say them.
 
-use chrono::{DateTime, Datelike, Local, TimeZone, Timelike};
+use chrono::{DateTime, Datelike, Local, TimeZone};
 
 pub fn local(ts: i64) -> DateTime<Local> {
     Local.timestamp_opt(ts, 0).single().unwrap_or_default()
@@ -98,8 +98,10 @@ pub fn badge(n: u32) -> String {
     if n > 999 { "999+".into() } else { n.to_string() }
 }
 
-/// The next time the clock shows `hour:minute`, today or tomorrow.
+/// The next time the clock shows `hour:minute`, today or tomorrow: a steady "now" for tests.
+#[cfg(test)]
 pub fn next_at(hour: u32, minute: u32, now: i64) -> i64 {
+    use chrono::Timelike;
     let t = local(now);
     let today = t.with_hour(hour).and_then(|t| t.with_minute(minute)).and_then(|t| t.with_second(0));
     let at = today.map_or(now, |t| t.timestamp());

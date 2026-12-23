@@ -326,7 +326,7 @@ impl Shell {
     // ---- drawing ------------------------------------------------------------------------------
 
     /// Close, minimise and zoom as macOS draws them. The glyphs appear when the group is hovered.
-    fn lights(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn lights(&self) -> impl IntoElement + use<> {
         let dot = |id: &'static str, label: &'static str, color: u32, glyph: &'static str| {
             div()
                 .id(id)
@@ -453,7 +453,7 @@ impl Shell {
                     .h(px(if mac { BAR } else { 12. }))
                     .flex_none()
                     .map(|el| if wide { el.pl(px(16.)) } else { el.justify_center() })
-                    .when(mac, |el| el.child(self.lights(cx))),
+                    .when(mac, |el| el.child(self.lights())),
             )
             .child(
                 col()
@@ -506,7 +506,7 @@ impl Shell {
             .children(items.into_iter().map(|(p, g, l, n)| self.nav_button(p, g, l, n, false, false, cx)))
     }
 
-    fn list_column(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn list_column(&self) -> AnyElement {
         match self.pane {
             Pane::Chats | Pane::Settings => self.sidebar.clone().into_any_element(),
             Pane::Status => self.status.clone().map_or_else(|| div().into_any_element(), |v| v.into_any_element()),
@@ -768,9 +768,9 @@ impl Render for Shell {
                                 .map(|el| if narrow { el.flex_1() } else { el.w(px(width)) })
                                 .bg(t.sidebar)
                                 .when(mac_in_list, |el| {
-                                    el.child(row().h(px(30.)).pl(px(16.)).pt(px(8.)).flex_none().window_control_area(WindowControlArea::Drag).child(self.lights(cx)))
+                                    el.child(row().h(px(30.)).pl(px(16.)).pt(px(8.)).flex_none().window_control_area(WindowControlArea::Drag).child(self.lights()))
                                 })
-                                .child(div().flex_1().min_h_0().child(self.list_column(cx)))
+                                .child(div().flex_1().min_h_0().child(self.list_column()))
                                 .when(nav == NavStyle::Bottom, |el| el.child(self.bottom_bar(cx))),
                         )
                         .when(!narrow, |el| {

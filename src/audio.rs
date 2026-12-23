@@ -251,11 +251,6 @@ impl Player {
         if t.samples.is_empty() { 0. } else { (t.pos / t.samples.len() as f64).min(1.) as f32 }
     }
 
-    /// Seconds of the original recording already heard.
-    pub fn position(&self) -> f32 {
-        self.progress() * self.original.len() as f32 / RATE as f32
-    }
-
     pub fn is_playing(&self) -> bool {
         let t = self.track.lock();
         t.playing && !t.failed

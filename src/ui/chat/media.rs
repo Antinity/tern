@@ -616,7 +616,7 @@ fn act(id: String, label: &'static str, c: &Colors, f: impl Fn(&mut Window, &mut
 pub fn location(m: &Message, c: &Colors, hide: bool) -> AnyElement {
     let l = m.detail.location.clone().unwrap_or_default();
     let place = format!("{:.5}, {:.5}", l.lat, l.lon);
-    let title = if hide { "Location".into() } else if l.name.is_empty() { "Location".into() } else { l.name.clone() };
+    let title = if hide || l.name.is_empty() { "Location".into() } else { l.name.clone() };
     let about = match (hide, l.address.is_empty()) {
         (true, _) => String::new(),
         (_, true) => place.clone(),

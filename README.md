@@ -10,6 +10,8 @@ like WhatsApp Web does, and keeps your messages in a database on your computer.
 > Tern is an independent client. It is not made by, affiliated with or endorsed by WhatsApp or Meta.
 > WhatsApp does not support unofficial clients, and using one can put an account at risk.
 
+![Tern in light mode, showing a group chat](docs/images/light.png)
+
 ## Try it
 
 ```powershell
@@ -59,6 +61,7 @@ rules.
 
 * Calls ring and can be declined, but not answered: there is no voice or video call in Tern.
 * WhatsApp does not send view-once media to linked devices.
+* Linking, sending and receiving on a real account have not been tested yet; see the first run as a trial.
 * Scheduled messages and reminders fire while Tern is running, including in the tray.
 
 ## Licence
