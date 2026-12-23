@@ -37,7 +37,7 @@ use crate::ui::kit::*;
 use crate::ui::nav::{Menu, MenuAt, Toast};
 use crate::ui::picker::{Picked, Picker};
 use crate::ui::shell::{chat_captions_width, lights_width};
-use crate::ui::{dialogs, extras, fmt, nav};
+use crate::ui::{dialogs, extras, fmt, glass, nav};
 use crate::wa::Command;
 
 /// How much further out than its content a highlight reaches.
@@ -1752,7 +1752,7 @@ impl Render for Conversation {
         let foot_height = if floats { self.foot.get() } else { 0. };
         let below = self.composer.read(cx).below.clone();
         below.borrow_mut().clear();
-        self.ctx.below = (floats && look.a.material != Material::Solid).then_some(below);
+        self.ctx.below = (floats && look.a.material != Material::Solid).then(|| below.clone());
         let t = look.t.clone();
         let away = (self.below || !self.at_end()) && !self.msgs.is_empty();
         let waiting = self.waiting;
@@ -1785,8 +1785,8 @@ impl Render for Conversation {
                 let button = div()
                     .relative()
                     .child(
-                        div().rounded_full().shadow_md().child(
-                            icon_button("to-end", "caret-down", "Newest messages").round().size(40., 18.).fill(t.popover).color(t.text2).on_click(cx.listener(|this, _, _, cx| this.go_to_end(cx))),
+                        div().relative().rounded_full().child(glass::surface("end-glass", 20., &look, &below)).child(
+                            icon_button("to-end", "caret-down", "Newest messages").round().size(40., 18.).color(t.text2).on_click(cx.listener(|this, _, _, cx| this.go_to_end(cx))),
                         ),
                     )
                     .when(waiting > 0, |el| el.child(count(waiting as u32, false, cx).absolute().top(px(-8.)).right(px(-2.))));

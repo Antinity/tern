@@ -57,6 +57,25 @@ struct Pane {
     rim: Option<(u64, Arc<RenderImage>)>,
 }
 
+/// The average colours of the upper and the lower half of a small JPEG or PNG.
+pub fn tone(picture: &[u8]) -> Option<(Hsla, Hsla)> {
+    let small = image::load_from_memory(picture).ok()?.thumbnail(16, 16).to_rgb8();
+    let (rows, width) = (small.height(), small.width());
+    let half = |from: u32, to: u32| {
+        let mut sum = [0u32; 3];
+        let to = to.max(from + 1).min(rows);
+        for y in from..to {
+            for x in 0..width {
+                let p = small.get_pixel(x, y).0;
+                (0..3).for_each(|k| sum[k] += p[k] as u32);
+            }
+        }
+        let n = ((to - from) * width).max(1) as f32 * 255.;
+        Hsla::from(Rgba { r: sum[0] as f32 / n, g: sum[1] as f32 / n, b: sum[2] as f32 / n, a: 1. })
+    };
+    Some((half(0, rows / 2), half(rows / 2, rows)))
+}
+
 /// How a kind of glass treats what is behind it.
 struct Kind {
     /// One pixel of the small picture, in pixels of the interface.
@@ -83,7 +102,7 @@ pub fn surface(id: &'static str, radius: f32, look: &Look, below: &Below) -> Div
     let base = div().absolute().inset_0();
     let (t, material) = (&look.t, look.a.material);
     let Some(kind) = kind(material) else {
-        return base.rounded(px(radius)).bg(t.popover).border_1().border_color(t.line);
+        return base.rounded(px(radius)).bg(t.popover).border_1().border_color(t.line).shadow_sm();
     };
     let (below, ground, tint, dark) = (below.clone(), Ground::of(look), t.popover.opacity(if look.dark { kind.tint.1 } else { kind.tint.0 }), look.dark);
     base.child(
@@ -396,6 +415,16 @@ mod tests {
 
     fn spot_like(s: &Spot) -> Spot {
         Spot { top: s.top, bottom: s.bottom, ..*s }
+    }
+
+    #[test]
+    fn a_picture_has_the_colours_of_its_halves() {
+        let picture = image::RgbImage::from_fn(40, 40, |_, y| image::Rgb(if y < 20 { [255, 0, 0] } else { [0, 0, 255] }));
+        let mut bytes = std::io::Cursor::new(vec![]);
+        picture.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        let (top, bottom) = tone(bytes.get_ref()).unwrap();
+        assert!(rgb(top)[0] > 0.9 && rgb(top)[2] < 0.1 && rgb(bottom)[2] > 0.9 && rgb(bottom)[0] < 0.1);
+        assert!(tone(b"no picture").is_none());
     }
 
     #[test]

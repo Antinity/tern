@@ -50,6 +50,8 @@ pub struct Ctx {
     /// What the search bar is looking for.
     pub query: String,
     pub thumbs: Shared<String, Option<Arc<Image>>>,
+    /// The colours of a picture's upper and lower half, for glass it lies behind.
+    tones: Shared<String, Option<(Hsla, Hsla)>>,
     pub faces: Shared<String, Option<String>>,
     /// Files already asked for, so a failing download is not repeated every frame.
     pub asked: Rc<RefCell<HashSet<String>>>,
@@ -65,10 +67,26 @@ impl Ctx {
             below: None,
             query: String::new(),
             thumbs: Rc::default(),
+            tones: Rc::default(),
             faces: Rc::default(),
             asked: Rc::default(),
         }
     }
+    /// Tells the glass above, if there is any, that a picture is here.
+    pub fn shine(&self, m: &Message, radius: f32, cx: &App) -> Option<impl IntoElement + use<>> {
+        let below = self.below.clone()?;
+        let known = self.tones.borrow().get(&m.id).copied();
+        let tone = known.unwrap_or_else(|| {
+            let bytes = m.has_thumb.then(|| cx.hub().read(cx).store.thumb(&m.chat, &m.id).ok().flatten()).flatten();
+            let tone = bytes.and_then(|b| crate::ui::glass::tone(&b));
+            self.tones.borrow_mut().insert(m.id.clone(), tone);
+            tone
+        });
+        let (top, bottom) = tone?;
+        let tell = move |bounds, _: &mut Window, _: &mut App| below.borrow_mut().add(crate::ui::glass::Shape { bounds, radius, top, bottom });
+        Some(canvas(tell, |_, _, _, _| {}).absolute().inset_0().size_full())
+    }
+
     pub fn thumb(&self, chat: &str, id: &str, has: bool, cx: &App) -> Option<Arc<Image>> {
         if !has || self.view.is_none() {
             return None;
