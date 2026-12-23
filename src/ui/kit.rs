@@ -41,6 +41,10 @@ pub const STRIP: f32 = 32.;
 pub const BEAT: f32 = 44.;
 /// Height of the strip at the bottom of a column: the composer, the bottom bar.
 pub const FOOT: f32 = 64.;
+/// Between a STRIP and what follows, whose first line is then the next one of the grid.
+pub const GAP: f32 = BEAT - (STRIP + BEAT) / 2.;
+/// Round capitals of a pane's title start this far inside their box; the box stands out by as much.
+pub const BEARING: f32 = 1.;
 /// An icon button this far from an edge has its glyph on the gutter.
 pub const EDGE: f32 = GUTTER - (32. - 19.) / 2.;
 
@@ -603,7 +607,7 @@ impl RenderOnce for Segmented {
             .relative()
             .flex()
             .flex_none()
-            .h(px(30.))
+            .h(px(STRIP))
             .p(px(2.))
             .rounded(px(8.))
             .bg(t.field)
@@ -806,7 +810,8 @@ pub fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool, 
         .aria_selected(on)
         .aria_label(label.clone())
         .when(!on, |el| el.hover(move |s| s.bg(hover)))
-        .child(label)
+        // Even an empty text would push what a caller puts in its place by the gap.
+        .when(!label.is_empty(), |el| el.child(label))
 }
 
 // ---- people -----------------------------------------------------------------------------------
@@ -936,7 +941,8 @@ impl RenderOnce for Avatar {
 fn paint_ring(b: Bounds<Pixels>, total: usize, seen: usize, fresh: Hsla, old: Hsla, window: &mut Window) {
     use std::f32::consts::TAU;
     let total = total.min(24);
-    let r = f32::from(b.size.width) / 2. - 1.25;
+    // The outer edge of the stroke is the edge of the picture's box, which is what stands on the gutter.
+    let r = f32::from(b.size.width) / 2. - 1.;
     let c = b.center();
     let gap = if total > 1 { 0.16 } else { 0. };
     for i in 0..total {
@@ -956,6 +962,13 @@ fn paint_ring(b: Bounds<Pixels>, total: usize, seen: usize, fresh: Hsla, old: Hs
 }
 
 // ---- small signs ------------------------------------------------------------------------------
+
+/// How far text of size `small` moves down to stand on the baseline of `big` text beside it, when both
+/// are centred on one line. Centring puts the middle of Inter's capitals on the line, and those are
+/// 0.727 of the size high.
+pub fn drop(big: f32, small: f32) -> Pixels {
+    px((big - small) * 0.727 / 2.)
+}
 
 /// The number of unread messages.
 pub fn count(n: u32, quiet: bool, cx: &App) -> Div {
@@ -1015,15 +1028,16 @@ pub fn empty(glyph: &str, title: impl Into<SharedString>, text: impl Into<Shared
 pub fn field(input: &Entity<InputState>, glyph: Option<&str>, cx: &App) -> Div {
     let t = &cx.look().t;
     row()
-        .h(px(34.))
+        .h(px(STRIP))
         .w_full()
         .px(px(10.))
-        .gap(px(7.))
-        .rounded(px(9.))
+        .gap(px(8.))
+        .rounded(px(8.))
         .bg(t.field)
         .text_size(px(13.))
-        .when_some(glyph, |el, g| el.child(icon(g, 15., t.text3)))
-        .child(grow().child(Input::new(input).appearance(false).bordered(false)))
+        .when_some(glyph, |el, g| el.child(icon(g, 16., t.text3)))
+        // The input brings a frame's padding even without a frame, and a smaller text of its own.
+        .child(grow().child(Input::new(input).appearance(false).bordered(false).px_0().text_size(px(13.)).line_height(px(18.))))
 }
 
 /// A group of settings rows on one card.
@@ -1057,12 +1071,13 @@ impl RenderOnce for Section {
         let (line, card) = (look.t.line, if look.dark { look.t.text.opacity(0.04) } else { look.t.text.opacity(0.025) });
         col()
             .w_full()
-            .gap(px(7.))
-            .when(!self.heading.is_empty(), |el| el.child(heading(self.heading, cx).px(px(4.))))
+            .gap(px(8.))
+            // The words around the card start where the words on it do.
+            .when(!self.heading.is_empty(), |el| el.child(heading(self.heading, cx).px(px(15.))))
             .child(col().rounded(px(12.)).border_1().border_color(line).bg(card).children(
                 self.rows.into_iter().enumerate().map(|(i, r)| div().when(i > 0, |el| el.border_t_1().border_color(line)).child(r)),
             ))
-            .when_some(self.note, |el, n| el.child(hint(n, cx).px(px(4.))))
+            .when_some(self.note, |el, n| el.child(hint(n, cx).px(px(15.))))
     }
 }
 
@@ -1070,9 +1085,9 @@ impl RenderOnce for Section {
 pub fn setting(label: impl Into<SharedString>, about: impl Into<SharedString>, control: impl IntoElement, cx: &App) -> Div {
     let about: SharedString = about.into();
     row()
-        .min_h(px(46.))
+        .min_h(px(48.))
         .px(px(14.))
-        .py(px(9.))
+        .py(px(8.))
         .gap(px(16.))
         .child(
             grow()

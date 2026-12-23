@@ -192,10 +192,10 @@ impl Later {
         let t = cx.look().t.clone();
         let (h, m) = step;
         row()
-            .h(px(34.))
-            .px(px(3.))
+            .h(px(STRIP))
+            .px(px(2.))
             .gap(px(2.))
-            .rounded(px(9.))
+            .rounded(px(8.))
             .bg(t.field)
             .child(icon_button((id, 0usize), "minus-bold", format!("{label} earlier")).size(28., 12.).on_click(cx.listener(move |this, _, _, cx| this.shift(-h, -m, cx))))
             .child(div().w(px(46.)).text_center().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(text))
@@ -215,8 +215,8 @@ impl Render for Later {
             What::Send { text, .. } => area(text, 92., "Message", cx).into_any_element(),
             What::Remind { text, .. } => row()
                 .gap(px(10.))
-                .p(px(11.))
-                .rounded(px(10.))
+                .p(px(10.))
+                .rounded(px(8.))
                 .bg(t.field)
                 .child(icon("alarm", 18., t.accent_ink))
                 .child(grow().max_h(px(54.)).overflow_hidden().text_size(px(13.)).line_height(px(18.)).child(shown(text, cx)))
@@ -273,8 +273,8 @@ impl Render for Later {
                     let about = if sending { when } else { format!("{}, {when}", private(&name, cx)) };
                     row()
                         .gap(px(8.))
-                        .pl(px(11.))
-                        .pr(px(5.))
+                        .pl(px(9.))
+                        .pr(px(3.))
                         .py(px(5.))
                         .rounded(px(10.))
                         .border_1()

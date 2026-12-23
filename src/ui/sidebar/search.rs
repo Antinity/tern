@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use super::Sidebar;
-use super::row::{chat_menu, first_name, frame, line, words};
+use super::row::{chat_menu, first_name, frame, line, lines, when, words};
 use crate::hub::ActiveHub;
 use crate::model::*;
 use crate::settings::ActiveSettings;
@@ -317,11 +317,11 @@ impl Sidebar {
 
     pub(super) fn scopes(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.look().t.clone();
-        row().id("scopes").flex_none().w_full().gap(px(6.)).px(px(12.)).pb(px(8.)).overflow_x_scroll().children(Scope::ALL.map(
+        row().id("scopes").flex_none().w_full().h(px(BEAT)).gap(px(6.)).px(px(GUTTER)).overflow_x_scroll().children(Scope::ALL.map(
             |(scope, label, glyph)| {
                 let on = self.search.scope == Some(scope);
                 let ink = if on { t.accent_ink } else { t.text2 };
-                // The icon belongs before the label, which `chip` has already added.
+                // The icon stands before the label, so both are added here.
                 chip(label, "", on, cx)
                     .aria_label(label)
                     .child(icon(glyph, 14., ink))
@@ -348,18 +348,21 @@ impl Sidebar {
     ) -> gpui::Stateful<gpui::Div> {
         let look = cx.look().clone();
         let t = look.t.clone();
+        let (first, second, between) = lines(&look);
         let inner = row().size_full().min_w_0().gap(px(12.)).child(face).child(
             col()
                 .flex_1()
                 .min_w_0()
+                .gap(px(between))
                 .child(
                     row()
+                        .h(px(first))
                         .gap(px(8.))
-                        .child(line(name).flex_1().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM))
-                        .when_some(right, |el, r| el.child(div().flex_none().text_size(px(11.5)).text_color(t.text3).child(r))),
+                        .child(line(name).flex_1().text_size(px(14.)).line_height(px(first)).font_weight(FontWeight::MEDIUM))
+                        .when_some(right, |el, r| el.child(when(r, t.text3))),
                 )
                 .when_some(below, |el, b| {
-                    el.child(row().gap(px(4.)).text_size(px(13.)).line_height(px(18.)).text_color(t.text2).child(b))
+                    el.child(row().h(px(second)).gap(px(4.)).text_size(px(13.)).line_height(px(second)).text_color(t.text2).child(b))
                 }),
         );
         frame(&look, selected, self.at == Some(i), "chat", inner)
@@ -392,11 +395,11 @@ impl Sidebar {
                     _ => phone_or_group(c),
                 };
                 let selected = self.current.as_deref() == Some(c.jid.as_str());
-                let when = fmt::row(c.last_ts, now(), cx.settings().clock_24h);
+                let time = fmt::row(c.last_ts, now(), cx.settings().clock_24h);
                 let menu = c.clone();
                 let name = mark(&c.name, cx);
                 Some(
-                    self.result(i, face, name, Some(when), Some(line(about).into_any_element()), selected, cx)
+                    self.result(i, face, name, Some(time), Some(line(about).into_any_element()), selected, cx)
                         .aria_label(private(&c.name, cx))
                         .on_mouse_down(MouseButton::Right, move |e: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
@@ -466,10 +469,10 @@ impl Sidebar {
                     .when_some(m.kind.icon(), |el, g| el.child(icon(g, 14., t.text3)))
                     .child(line(mark(&text, cx)))
                     .into_any_element();
-                let when = fmt::row(m.ts, now(), cx.settings().clock_24h);
+                let time = fmt::row(m.ts, now(), cx.settings().clock_24h);
                 let title = private(&name, cx);
                 Some(
-                    self.result(i, face, SharedString::from(title.clone()).into_any_element(), Some(when), Some(below), false, cx)
+                    self.result(i, face, SharedString::from(title.clone()).into_any_element(), Some(time), Some(below), false, cx)
                         .aria_label(format!("Message in {title}"))
                         .into_any_element(),
                 )
@@ -505,7 +508,7 @@ impl Sidebar {
             };
             if last != Some(label) {
                 last = Some(label);
-                out.push(heading(label, cx).flex_none().px(px(18.)).pt(px(if i == 0 { 4. } else { 12. })).pb(px(5.)).into_any_element());
+                out.push(heading(label, cx).flex_none().px(px(GUTTER)).pt(px(if i == 0 { 4. } else { 12. })).pb(px(4.)).into_any_element());
             }
             out.push(self.hit(i, hit, cx).unwrap_or_else(|| div().into_any_element()));
         }

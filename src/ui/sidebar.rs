@@ -21,7 +21,7 @@ use self::search::Search;
 use crate::hub::{ActiveHub, Hub, HubEvent};
 use crate::model::*;
 use crate::settings::{ActiveSettings, check_code};
-use crate::theme::{ActiveLook, Controls, Effect, ListStyle};
+use crate::theme::{ActiveLook, Controls, Effect};
 use crate::ui::kit::*;
 use crate::ui::nav::{self, ShellGlobal, Toast};
 use crate::ui::shell::{Shell, lights_width};
@@ -430,7 +430,7 @@ impl Sidebar {
         let away = self.place != Place::Main;
         let state = self.state(cx);
         bar()
-            .pl(px(if away { EDGE } else { GUTTER }) + lights_width(false, cx))
+            .pl(px(if away { EDGE } else { GUTTER - BEARING }) + lights_width(false, cx))
             .pr(px(EDGE) + list_end(self.current.is_some(), window, cx))
             .when(away, |el| {
                 el.child(
@@ -471,7 +471,9 @@ impl Sidebar {
             let on = self.filter == filter;
             let el = chip(label, label, on, cx)
                 .when(filter == Filter::Unread && unread > 0, |el| {
-                    el.child(div().text_size(px(11.)).text_color(if on { t.accent_ink } else { t.text3 }).child(unread.to_string()))
+                    el.child(
+                        div().relative().top(drop(12.5, 11.)).text_size(px(11.)).text_color(if on { t.accent_ink } else { t.text3 }).child(unread.to_string()),
+                    )
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     // A second click on the chosen filter goes back to everything.
@@ -510,9 +512,9 @@ impl Sidebar {
             .id("chips")
             .flex_none()
             .w_full()
+            .h(px(BEAT))
             .gap(px(6.))
-            .px(px(12.))
-            .pb(px(8.))
+            .px(px(GUTTER))
             .overflow_x_scroll()
             .track_scroll(&self.chips)
             .children(chips)
@@ -551,21 +553,16 @@ impl Sidebar {
             let look = cx.look().clone();
             let t = look.t.clone();
             let face = f32::from(look.row_avatar());
-            let side = match look.a.list {
-                ListStyle::Inset => 8.,
-                ListStyle::Edge => 5.,
-                ListStyle::Cards => 11.,
-            };
             out.push(
                 div()
                     .flex_none()
-                    .px(px(side))
-                    .pb(px(2.))
+                    .px(px(8.))
+                    .py(px((BEAT - 40.) / 2.))
                     .child(
                         row()
                             .id(label)
-                            .h(px(38.))
-                            .px(px(9.))
+                            .h(px(40.))
+                            .px(px(7.))
                             .gap(px(12.))
                             .rounded(px(10.))
                             .border_1()
@@ -581,7 +578,9 @@ impl Sidebar {
                             .child(grow().font_weight(FontWeight::MEDIUM).text_color(t.text2).child(label))
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .relative()
+                                    .top(drop(13., 11.5))
+                                    .text_size(px(11.5))
                                     .text_color(if unread > 0 { t.accent_ink } else { t.text3 })
                                     .child(if unread > 0 { fmt::badge(unread) } else { n.to_string() }),
                             )
@@ -685,8 +684,8 @@ impl Render for Sidebar {
                 el.child(
                     div()
                         .flex_none()
-                        .px(px(12.))
-                        .pb(px(10.))
+                        .px(px(GUTTER))
+                        .pb(px(GAP))
                         .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
                             cx.stop_propagation();
                             this.step(1, cx)

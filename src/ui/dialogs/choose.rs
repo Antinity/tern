@@ -415,7 +415,7 @@ impl Choose {
             .h(px(ROW))
             .w_full()
             .px(px(8.))
-            .gap(px(11.))
+            .gap(px(12.))
             .rounded(px(10.))
             .cursor_pointer()
             .role(if many { Role::CheckBox } else { Role::ListItem })
@@ -455,7 +455,7 @@ impl Choose {
             .children(self.chosen.iter().enumerate().map(|(i, p)| {
                 let jid = p.jid.clone();
                 chip(("chosen", i), "", true, cx)
-                    .pl(px(3.))
+                    .pl(px(2.))
                     .pr(px(8.))
                     .aria_label(format!("Remove {}", p.name))
                     .child(avatar(&p.jid, &p.name, p.avatar.as_deref(), 22.))

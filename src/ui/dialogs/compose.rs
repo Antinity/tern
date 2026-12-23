@@ -211,8 +211,8 @@ impl Render for Place {
                 d.child(
                     row()
                         .gap(px(10.))
-                        .p(px(12.))
-                        .rounded(px(12.))
+                        .p(px(10.))
+                        .rounded(px(8.))
                         .bg(t.accent.opacity(0.1))
                         .child(icon("map-pin-fill", 20., t.accent_ink))
                         .child(grow().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(format!("{lat:.5}, {lon:.5}")))
