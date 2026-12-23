@@ -619,12 +619,13 @@ impl SettingsPane {
 type Part = fn(&mut Motion) -> &mut Effect;
 
 /// Where movement happens, what it means, and the side it enters from.
-const PARTS: [(&str, &str, f32, Part); 9] = [
+const PARTS: [(&str, &str, f32, Part); 10] = [
     ("Incoming messages", "A message someone sends you", -1., |m| &mut m.incoming),
     ("Outgoing messages", "A message you send", 1., |m| &mut m.outgoing),
     ("Opening a chat", "The conversation as you switch", 1., |m| &mut m.chat_open),
     ("Chat list", "Rows when a list appears", -1., |m| &mut m.chat_list),
     ("Menus and popovers", "Anything that opens beside a button", 1., |m| &mut m.popover),
+    ("Dialogs", "What opens in the middle of the window", 1., |m| &mut m.dialog),
     ("Side panels", "Chat info and message details", 1., |m| &mut m.panel),
     ("Photo viewer", "A picture opened large", 1., |m| &mut m.viewer),
     ("Reactions", "An emoji landing on a message", 1., |m| &mut m.reaction),
@@ -641,6 +642,10 @@ fn effect_tile(row_id: &'static str, i: usize, effect: Effect, on: bool, toward:
     let bubble = div().w(px(26.)).h(px(13.)).rounded(px(6.5)).bg(if on { t.accent } else { t.text3 });
     let shown = if played == 0 {
         bubble.into_any_element()
+    } else if effect == Effect::Grow {
+        let grown = move |el: gpui::Div, p: f32| el.w(px(26. * p)).h(px(13. * p));
+        let ease = look.clone();
+        bubble.with_animation((id.clone(), played), Animation::new(look.duration(320)), move |el, t| grown(el, ease.ease(t).max(0.))).into_any_element()
     } else {
         motion::enter(bubble, (id.clone(), played), effect, toward, 320, &look)
     };
@@ -703,16 +708,19 @@ pub(super) fn effects(room: f32, window: &mut Window, cx: &mut App) -> AnyElemen
     let wide = room >= 570.;
     for (name, about, toward, part) in PARTS {
         let current = *part(&mut now);
+        // Only what is opened from somewhere can come out of that place.
+        let opened = matches!(name, "Menus and popovers" | "Dialogs" | "Photo viewer");
         let tiles: Vec<_> = Effect::ALL
             .iter()
             .enumerate()
+            .filter(|(_, e)| opened || **e != Effect::Grow)
             .map(|(i, &e)| effect_tile(name, i, e, e == current, toward, part, window, cx))
             .collect();
         let tiles = div().grid().grid_cols(Effect::ALL.len() as u16).gap(px(4.)).children(tiles);
         let text = div().child(div().text_size(px(13.)).line_height(px(18.)).child(name)).child(hint(about, cx));
         card = card.row(
             if wide {
-                row().gap(px(14.)).child(text.flex_1().min_w_0()).child(tiles.flex_none().w(px(6. * 62. + 5. * 4.)))
+                row().gap(px(14.)).child(text.flex_1().min_w_0()).child(tiles.flex_none().w(px(7. * 56. + 6. * 4.)))
             } else {
                 col().gap(px(8.)).child(text).child(tiles)
             }

@@ -283,6 +283,7 @@ impl Info {
             None => self.thumb(m, cx).map(Into::into),
         };
         let (chat, id, ring) = (m.chat.clone(), m.id.clone(), t.accent);
+        let (at, track) = anchor();
         let moving = matches!(m.kind, Kind::Video | Kind::Gif);
         let glyph = m.kind.icon().unwrap_or("image");
         div()
@@ -321,7 +322,8 @@ impl Info {
                         .child(label),
                 )
             })
-            .on_click(move |_, window, cx| crate::ui::nav::viewer(chat.clone(), id.clone(), window, cx))
+            .child(track)
+            .on_click(move |_, window, cx| crate::ui::nav::viewer(chat.clone(), id.clone(), Some(at.get()), window, cx))
     }
 
     fn header(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {

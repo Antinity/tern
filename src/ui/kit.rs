@@ -383,7 +383,7 @@ pub fn tip_of(text: impl Fn(&App) -> SharedString + 'static, keys: Option<&str>)
 // ---- buttons ----------------------------------------------------------------------------------
 
 /// Remembers where the element was painted, so a popover can open beside it.
-fn anchor() -> (Rc<Cell<Bounds<Pixels>>>, impl IntoElement) {
+pub fn anchor() -> (Rc<Cell<Bounds<Pixels>>>, impl IntoElement) {
     let at = Rc::new(Cell::new(Bounds::default()));
     let set = at.clone();
     (at, canvas(move |b, _, _| set.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full())

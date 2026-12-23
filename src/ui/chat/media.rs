@@ -217,7 +217,7 @@ fn state_on_picture(m: &Arc<Message>, cx: &App) -> Option<Div> {
     Some(badge(icon(glyph, 22., white)))
 }
 
-fn see(ctx: &Ctx, m: &Arc<Message>) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
+fn see(ctx: &Ctx, m: &Arc<Message>, at: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
     let (m, live) = (m.clone(), ctx.view.is_some());
     move |_, window, cx| {
         if !live || crate::ui::chat::is_choosing(cx) {
@@ -226,7 +226,7 @@ fn see(ctx: &Ctx, m: &Arc<Message>) -> impl Fn(&gpui::ClickEvent, &mut Window, &
         if path_of(&m).is_none() {
             download(&m)(cx)
         } else {
-            nav::viewer(m.chat.clone(), m.id.clone(), window, cx)
+            nav::viewer(m.chat.clone(), m.id.clone(), Some(at.get()), window, cx)
         }
     }
 }
@@ -235,6 +235,7 @@ pub fn visual(ctx: &Ctx, m: &Arc<Message>, radius: f32, hide: bool, cx: &mut App
     let media = m.detail.media.clone().unwrap_or_default();
     let (w, h) = fit(media.width, media.height);
     fetch(ctx, m, cx);
+    let (at, track) = anchor();
     div()
         .id(SharedString::from(format!("pic-{}", m.id)))
         .relative()
@@ -245,12 +246,13 @@ pub fn visual(ctx: &Ctx, m: &Arc<Message>, radius: f32, hide: bool, cx: &mut App
         .aria_label(format!("{} from {}", m.kind.label(), m.sender_name))
         .tab_index(0)
         .child(picture(ctx, m, w, h, radius, hide, cx))
+        .child(track)
         .when(!hide, |el| {
             el.children(state_on_picture(m, cx)).when(m.kind == Kind::Video && media.seconds > 0, |el| {
                 el.child(label_on_picture(clock(media.seconds), "video-camera-fill"))
             })
         })
-        .on_click(see(ctx, m))
+        .on_click(see(ctx, m, at))
         .into_any_element()
 }
 
@@ -265,6 +267,7 @@ pub fn album(ctx: &Ctx, list: &[Arc<Message>], radius: f32, hide: bool, cx: &mut
         fetch(ctx, m, cx);
         // A picture has a menu of its own; the last one, which stands for more, and the frame have that of all.
         let (view, one) = (ctx.view.clone().filter(|_| i < 3 || more == 0), m.clone());
+        let (at, track) = anchor();
         div()
             .id(SharedString::from(format!("pic-{}", m.id)))
             .relative()
@@ -273,6 +276,7 @@ pub fn album(ctx: &Ctx, list: &[Arc<Message>], radius: f32, hide: bool, cx: &mut
             .aria_label(format!("{} {} of {}", m.kind.label(), i + 1, list.len()))
             .tab_index(0)
             .child(picture(ctx, m, w, h, radius.min(8.), hide, cx))
+            .child(track)
             .when(i == 3 && more > 0, |el| {
                 el.child(
                     div()
@@ -290,7 +294,7 @@ pub fn album(ctx: &Ctx, list: &[Arc<Message>], radius: f32, hide: bool, cx: &mut
                 )
             })
             .when(!hide && !(i == 3 && more > 0) && (m.kind != Kind::Image || path_of(m).is_none()), |el| el.children(state_on_picture(m, cx)))
-            .on_click(see(ctx, m))
+            .on_click(see(ctx, m, at))
             .when_some(view, |el, view| {
                 el.on_mouse_down(MouseButton::Right, move |e: &MouseDownEvent, window, cx| {
                     if !crate::ui::chat::is_choosing(cx) {

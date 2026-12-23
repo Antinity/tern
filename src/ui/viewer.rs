@@ -7,10 +7,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, AppContext, Bounds, ClickEvent, ClipboardItem, Context, CursorStyle, DismissEvent, EventEmitter, FocusHandle,
+    Animation, AnimationExt, AnyElement, App, AppContext, Bounds, ClickEvent, ClipboardItem, Context, CursorStyle, DismissEvent, EventEmitter, FocusHandle,
     Focusable, FontWeight, Image, ImageFormat, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, ObjectFit, ParentElement,
     Pixels, Point, Render, RenderImage, Role, ScrollEvent, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledImage,
     Subscription, Task, Window, WindowControlArea, canvas, div, img, linear_color_stop, linear_gradient, point, prelude::FluentBuilder, px,
@@ -19,7 +19,7 @@ use gpui::{
 use crate::hub::{ActiveHub, HubEvent};
 use crate::model::*;
 use crate::settings::ActiveSettings;
-use crate::theme::{ActiveLook, Appearance, Look, Mode, Tokens};
+use crate::theme::{ActiveLook, Appearance, Effect, Look, Mode, Tokens};
 use crate::ui::kit::*;
 use crate::ui::nav::{self, Place, Toast};
 use crate::ui::{dialogs, fmt, shell};
@@ -31,6 +31,8 @@ const STRIP: f32 = 76.;
 /// Pictures on each side of the current one in the strip.
 const AROUND: usize = 14;
 const LARGEST_ZOOM: f32 = 8.;
+/// How long a picture takes from its small place to the large one.
+const FLIGHT: u64 = 240;
 
 enum Stage {
     Loading,
@@ -56,6 +58,11 @@ pub struct Viewer {
     turns: u8,
     drag: Option<(Point<Pixels>, Point<f32>)>,
     room: Rc<Cell<Bounds<Pixels>>>,
+    /// Where the picture was seen small, and what it looked like there, until it has flown to its place.
+    small: Option<(Bounds<Pixels>, gpui::ImageSource)>,
+    /// The bars around the picture wait until it is there; the dark behind it comes with it.
+    arrived: bool,
+    since: Instant,
     reading: bool,
     thumbs: HashMap<String, Option<Arc<Image>>>,
     work: Option<Task<()>>,
@@ -147,7 +154,7 @@ fn format_of(path: &Path) -> ImageFormat {
 }
 
 impl Viewer {
-    pub fn new(chat: String, id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(chat: String, id: String, small: Option<Bounds<Pixels>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = cx.hub().read(cx).store.clone();
         let mut items = store.gallery(&chat, &[Kind::Image, Kind::Video, Kind::Gif], 5000).unwrap_or_default();
         items.reverse();
@@ -156,7 +163,43 @@ impl Viewer {
             items = store.message(&chat, &id).ok().flatten().into_iter().collect();
         }
         let at = items.iter().position(|m| m.id == id).unwrap_or(0);
-        Self::with(chat, items, at, None, window, cx)
+        let mut this = Self::with(chat, items, at, None, window, cx);
+        this.fly(small, cx);
+        this
+    }
+
+    /// Lets the picture come from where it was seen small.
+    fn fly(&mut self, small: Option<Bounds<Pixels>>, cx: &mut Context<Self>) {
+        let look = cx.look().clone();
+        if look.a.motion.viewer != Effect::Grow || look.still || cx.settings().discreet {
+            return;
+        }
+        let Some(small) = small.filter(|b| b.size.width > px(1.)) else { return };
+        let picture = self.now().filter(|m| m.kind == Kind::Image).and(self.path()).filter(|p| p.exists()).map(gpui::ImageSource::from);
+        let Some(picture) = picture.or_else(|| self.thumb(self.at, cx).map(gpui::ImageSource::Image)) else { return };
+        (self.small, self.arrived) = (Some((small, picture)), false);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(look.duration(FLIGHT)).await;
+            this.update(cx, |this, cx| {
+                this.arrived = true;
+                cx.notify()
+            })
+            .ok();
+            // The large picture may still be on its way from the disk; until then the small one stands in.
+            for _ in 0..120 {
+                let ready = this.update(cx, |this, _| !matches!(this.stage, Stage::Loading) && !matches!(&this.stage, Stage::Video(p) if p.shown.is_none()));
+                if !matches!(ready, Ok(false)) {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(16)).await;
+            }
+            this.update(cx, |this, cx| {
+                this.small = None;
+                cx.notify()
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn with(chat: String, items: Vec<Message>, at: usize, loose: Option<SharedString>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -186,6 +229,9 @@ impl Viewer {
             turns: 0,
             drag: None,
             room: Rc::default(),
+            small: None,
+            arrived: true,
+            since: Instant::now(),
             reading: false,
             thumbs: HashMap::new(),
             work: None,
@@ -778,8 +824,35 @@ impl Viewer {
 }
 
 impl Render for Viewer {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = cx.look().clone();
+        // How far it has come, when it comes by itself rather than with an effect of its layer.
+        let whole = look.duration(FLIGHT).as_secs_f32();
+        let come = if look.a.motion.viewer == Effect::Grow && whole > 0. { (self.since.elapsed().as_secs_f32() / whole).min(1.) } else { 1. };
+        if come < 1. {
+            window.request_animation_frame();
+        }
+        let dark = look.ease(come).clamp(0., 1.);
+        let around = gpui_base::transition("around", if self.arrived { 1f32 } else { 0. }, look.transition(140), window, cx).min(dark);
+        let flying = self.small.clone().map(|(from, source)| {
+            let (room, look) = (self.room.clone(), look.clone());
+            let media = self.now().and_then(|m| m.detail.media.clone()).unwrap_or_default();
+            let size = if media.width > 0 { (media.width as f32, media.height as f32) } else { (f32::from(from.size.width), f32::from(from.size.height)) };
+            img(source).absolute().object_fit(ObjectFit::Cover).with_animation("fly", Animation::new(look.duration(FLIGHT)), move |el, t| {
+                let room = room.get();
+                // The room is known from the second frame on; the first is at the beginning anyway.
+                let to = if room.size.width > px(0.) {
+                    let scale = fitting(size, (f32::from(room.size.width), f32::from(room.size.height)));
+                    let size = gpui::size(px(size.0 * scale), px(size.1 * scale));
+                    Bounds::new(point(room.center().x - size.width / 2., room.center().y - size.height / 2.), size)
+                } else {
+                    from
+                };
+                let p = look.ease(t);
+                let now = crate::motion::between(from, to, p);
+                el.left(now.left()).top(now.top()).w(now.size.width).h(now.size.height).rounded(px((8. * (1. - p)).max(0.)))
+            })
+        });
         let t = Look::resolve(&Appearance { mode: Mode::Dark, ..look.a.clone() }, true, look.still).t;
         let caption = self.now().filter(|_| self.loose.is_none()).map(|m| m.text.clone()).filter(|c| !c.trim().is_empty());
         let room = self.room.clone();
@@ -823,13 +896,14 @@ impl Render for Viewer {
         col()
             .id("viewer")
             .track_focus(&self.focus)
+            .relative()
             .size_full()
-            .bg(gpui::black().opacity(0.95))
+            .bg(gpui::black().opacity(0.95 * dark))
             .text_color(t.text)
             .role(Role::Dialog)
             .aria_label("Picture")
             .on_key_down(cx.listener(Self::key))
-            .child(bar)
+            .child(div().w_full().flex_none().opacity(around).child(bar))
             .child(
                 div()
                     .id("stage")
@@ -859,8 +933,8 @@ impl Render for Viewer {
                         .left_0()
                         .size_full(),
                     )
-                    .child(middle)
-                    .children(bottom)
+                    .child(div().absolute().inset_0().opacity(if flying.is_some() { 0. } else { dark }).child(middle))
+                    .children(bottom.map(|b| b.opacity(around)))
                     .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
                         let by = f32::from(e.delta.pixel_delta(px(40.)).y);
                         this.zoom_to(this.scale() * (by * 0.0035).exp(), this.from_middle(e.position), cx)
@@ -903,7 +977,8 @@ impl Render for Viewer {
                         })))
                     }),
             )
-            .children(strip)
+            .children(strip.map(|s| div().w_full().flex_none().opacity(around).child(s)))
+            .children(flying)
     }
 }
 

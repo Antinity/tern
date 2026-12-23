@@ -16,7 +16,7 @@ use gpui_base::{FocusTrapElement, motion::Presence};
 
 use super::kit::*;
 use super::shell::Shell;
-use crate::theme::ActiveLook;
+use crate::theme::{ActiveLook, Effect};
 
 pub(super) struct ShellGlobal(pub WeakEntity<Shell>);
 impl Global for ShellGlobal {}
@@ -42,12 +42,13 @@ pub fn open_message(chat: impl Into<String>, id: impl Into<String>, window: &mut
 pub fn info(page: super::info::Page, window: &mut Window, cx: &mut App) {
     shell(window, cx, move |s, window, cx| s.open_info(page, window, cx));
 }
-/// Shows a photo or video large, with its neighbours from the same chat.
-pub fn viewer(chat: impl Into<String>, id: impl Into<String>, window: &mut Window, cx: &mut App) {
+/// Shows a photo or video large, with its neighbours from the same chat. It flies there from where it
+/// was seen small, when that is known.
+pub fn viewer(chat: impl Into<String>, id: impl Into<String>, small: Option<Bounds<Pixels>>, window: &mut Window, cx: &mut App) {
     let (chat, id) = (chat.into(), id.into());
     shell(window, cx, move |s, window, cx| {
-        let view = cx.new(|cx| super::viewer::Viewer::new(chat, id, window, cx));
-        s.layers.update(cx, |l, cx| l.push(Place::Full, view, window, cx));
+        let view = cx.new(|cx| super::viewer::Viewer::new(chat, id, small, window, cx));
+        s.layers.update(cx, |l, cx| l.push(Place::Flight, view, window, cx));
     });
 }
 
@@ -206,6 +207,8 @@ pub enum Place {
     Centre,
     /// Covers the window.
     Full,
+    /// The same, for something that brings its own way of arriving with [`Effect::Grow`].
+    Flight,
     At(Point<Pixels>),
     Beside(Bounds<Pixels>),
 }
@@ -213,6 +216,8 @@ pub enum Place {
 struct Layer {
     id: u64,
     place: Place,
+    /// Where it was asked for, which is where it comes from.
+    from: Option<Bounds<Pixels>>,
     view: AnyView,
     open: bool,
     /// Where the keyboard goes back to.
@@ -252,9 +257,15 @@ impl Layers {
                 before = l.before.take().or(before);
             }
         }
+        let from = match place {
+            Place::At(p) => Some(Bounds::new(p, gpui::size(px(0.), px(0.)))),
+            Place::Beside(b) => Some(b),
+            // What the pointer was on. The keyboard has no place, and then it comes out of its own middle.
+            _ => (!window.last_input_was_keyboard()).then(|| Bounds::new(window.mouse_position(), gpui::size(px(0.), px(0.)))),
+        };
         let sub = cx.subscribe_in(&view, window, move |this, _, _: &DismissEvent, window, cx| this.close(id, window, cx));
         view.focus_handle(cx).focus(window, cx);
-        self.items.push(Layer { id, place, view: view.into(), open: true, before, trap: cx.focus_handle(), _sub: sub });
+        self.items.push(Layer { id, place, from, view: view.into(), open: true, before, trap: cx.focus_handle(), _sub: sub });
         cx.notify();
     }
 
@@ -277,7 +288,7 @@ impl Layers {
 
     /// Whether something covers the whole window, such as a picture shown large.
     pub fn is_full(&self) -> bool {
-        self.items.iter().any(|l| l.open && matches!(l.place, Place::Full))
+        self.items.iter().any(|l| l.open && matches!(l.place, Place::Full | Place::Flight))
     }
 
     pub fn close_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -339,8 +350,18 @@ impl Render for Layers {
             }
             let p = sample.progress;
             let effect = match l.place {
-                Place::Full => look.a.motion.viewer,
+                Place::Full | Place::Flight => look.a.motion.viewer,
+                Place::Centre => look.a.motion.dialog,
                 _ => look.a.motion.popover,
+            };
+            let from = l.from;
+            let arrive = |content: gpui::AnyElement, radius: f32| {
+                let content = div().child(content);
+                if effect != Effect::Grow || p == 1. {
+                    return look.place(content, effect, p, 1.);
+                }
+                let frame = crate::motion::Frame { radius, ground: t.popover, line: t.line };
+                crate::motion::grow(content.opacity(((p - 0.12) / 0.5).clamp(0., 1.)), from, p, frame).into_any_element()
             };
             let id = l.id;
             let close = cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| this.close(id, window, cx));
@@ -348,7 +369,8 @@ impl Render for Layers {
             let open = l.open;
             let content = div().when(open, |el| el.occlude()).child(Within(l.view.clone().into_any_element())).focus_trap(("trap", l.id), &l.trap);
             let el = match l.place {
-                Place::Full => div().size_full().when(open, |el| el.occlude()).child(look.place(content.size_full(), effect, p, 1.)).into_any_element(),
+                Place::Flight if open && effect == Effect::Grow => div().size_full().occlude().child(content.size_full()).into_any_element(),
+                Place::Full | Place::Flight => div().size_full().when(open, |el| el.occlude()).child(look.place(content.size_full(), effect, p, 1.)).into_any_element(),
                 Place::Centre => div()
                     .size_full()
                     .flex()
@@ -356,12 +378,12 @@ impl Render for Layers {
                     .justify_center()
                     .bg(t.shade.opacity(t.shade.a * p))
                     .when(open, |el| el.occlude().on_mouse_down(MouseButton::Left, close))
-                    .child(look.place(content.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()), effect, p, 1.))
+                    .child(arrive(content.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).into_any_element(), 16.))
                     .into_any_element(),
                 Place::At(at) => div()
                     .size_full()
                     .when(open, |el| el.occlude().on_any_mouse_down(close))
-                    .child(anchored().position(at).snap_to_window_with_margin(px(8.)).child(look.place(content, effect, p, 1.)))
+                    .child(anchored().position(at).snap_to_window_with_margin(px(8.)).child(arrive(content.into_any_element(), 12.)))
                     .into_any_element(),
                 Place::Beside(b) => {
                     let below = b.bottom() < window.viewport_size().height * 0.6;
@@ -380,7 +402,7 @@ impl Render for Layers {
                                 .anchor(corner)
                                 .position(point(x, y))
                                 .snap_to_window_with_margin(px(8.))
-                                .child(look.place(content, effect, p, 1.)),
+                                .child(arrive(content.into_any_element(), 12.)),
                         )
                         .into_any_element()
                 }

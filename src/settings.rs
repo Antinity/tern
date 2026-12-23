@@ -122,6 +122,20 @@ impl Default for Settings {
     }
 }
 
+fn parse(bytes: &[u8]) -> serde_json::Result<Settings> {
+    let mut all: serde_json::Value = serde_json::from_slice(bytes)?;
+    // Until dialogs had an effect of their own, menus rose and pictures faded in for everybody who had
+    // not chosen otherwise. Both come out of the place they are opened from now.
+    if let Some(motion) = all.pointer_mut("/appearance/motion").and_then(|m| m.as_object_mut()).filter(|m| !m.contains_key("dialog")) {
+        for (part, was) in [("popover", "Rise"), ("viewer", "Fade")] {
+            if motion.get(part).is_some_and(|v| v == was) {
+                motion.insert(part.into(), "Grow".into());
+            }
+        }
+    }
+    serde_json::from_value(all)
+}
+
 impl Settings {
     /// Reads the file; one that cannot be read is set aside rather than overwritten.
     pub fn load(path: &Path) -> Self {
@@ -135,7 +149,7 @@ impl Settings {
             read = std::fs::read(path);
         }
         let error = match read {
-            Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(bytes) => match parse(&bytes) {
                 Ok(settings) => return settings,
                 Err(error) => error.to_string(),
             },
@@ -268,6 +282,16 @@ mod tests {
         assert!(!check_code("2469", &h));
         assert!(!check_code("2468", "garbage"));
         assert_ne!(h, hash_code("2468"));
+    }
+
+    #[test]
+    fn menus_of_older_files_grow_unless_something_else_was_chosen() {
+        let motion = |json: &str| parse(format!(r#"{{"appearance":{{"motion":{json}}}}}"#).as_bytes()).unwrap().appearance.motion;
+        use crate::theme::Effect::*;
+        let m = motion(r#"{"popover":"Rise","viewer":"Fade"}"#);
+        assert_eq!((m.popover, m.viewer, m.dialog), (Grow, Grow, Grow));
+        assert_eq!(motion(r#"{"popover":"Spring"}"#).popover, Spring);
+        assert_eq!(motion(r#"{"popover":"Rise","dialog":"Fade"}"#).popover, Rise);
     }
 
     #[test]

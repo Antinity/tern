@@ -9,6 +9,8 @@ use gpui::{
     prelude::FluentBuilder, px,
 };
 
+use gpui_base::motion::Presence;
+
 use super::chat::Conversation;
 use super::info::{Info, Page};
 use super::kit::*;
@@ -22,7 +24,7 @@ use super::*;
 use crate::hub::{ActiveHub, Hub, HubEvent};
 use crate::model::*;
 use crate::settings::{ActiveSettings, change};
-use crate::theme::{ActiveLook, Controls, NavStyle};
+use crate::theme::{ActiveLook, Controls, Effect, NavStyle};
 use crate::wa::Command;
 
 pub use super::kit::BAR;
@@ -49,8 +51,8 @@ pub enum Pane {
 #[derive(Clone, Copy, PartialEq)]
 struct Here {
     pane: Pane,
-    /// A panel is open beside the conversation.
-    panel: bool,
+    /// How much of its width the panel beside the conversation has.
+    panel: f32,
     /// The list is all there is beside the navigation, in a narrow window.
     alone: bool,
 }
@@ -68,6 +70,8 @@ pub struct Shell {
     /// Conversations that were left with files, a recording or a change waiting to be sent.
     aside: Vec<Entity<Conversation>>,
     info: Option<Entity<Info>>,
+    /// The same, or the one that is on its way out.
+    panel: Option<Entity<Info>>,
     /// The panel has the place of the conversation, because both do not fit.
     covered: bool,
     onboarding: Option<Entity<Onboarding>>,
@@ -139,6 +143,7 @@ impl Shell {
             chat: None,
             aside: vec![],
             info: None,
+            panel: None,
             covered: false,
             onboarding: None,
             lock,
@@ -487,7 +492,19 @@ impl Render for Shell {
         let settings = self.pane == Pane::Settings;
         let narrow = is_narrow(window);
         let list_in_front = self.list_in_front || self.chat.is_none();
-        let here = Here { pane: self.pane, panel: self.info.is_some(), alone: narrow && list_in_front };
+        let motion = cx.look().a.motion.panel;
+        let info = self.info.clone().filter(|_| !settings);
+        if info.is_some() {
+            self.panel = info.clone();
+        }
+        // The panel takes its room little by little, and the conversation gives it little by little.
+        let glide = cx.look().transition(if motion == Effect::None { 0 } else { 210 });
+        let sample = Presence::new("info-panel", info.is_some()).transition(glide).sample(window, cx);
+        if !sample.should_render() {
+            self.panel = None;
+        }
+        let panel_width = if settings || narrow || self.panel.is_none() { 0. } else { (PANEL + 1.) * sample.progress.max(0.) };
+        let here = Here { pane: self.pane, panel: panel_width, alone: narrow && list_in_front };
         if cx.try_global::<Here>() != Some(&here) {
             cx.set_global(here);
         }
@@ -526,7 +543,6 @@ impl Render for Shell {
         };
         let room = f32::from(window.viewport_size().width) - rail_width - if show_list { width + 1. } else { 0. };
         // Where both do not fit, the panel takes the place of the conversation until it is closed.
-        let info = self.info.clone().filter(|_| !settings);
         let instead = info.is_some() && room < TALK + PANEL;
         self.covered = instead;
 
@@ -675,12 +691,16 @@ impl Render for Shell {
                         })
                     })
                     .when(show_main, |el| {
-                        el.when(!instead, |el| el.child(div().flex_1().min_w_0().h_full().child(main))).when_some(info, |el, info| {
-                            let panel = div().h_full().bg(t.panel).child(info.clone());
-                            let panel = if instead { panel.flex_1().min_w_0() } else { panel.flex_none().w(px(PANEL)) };
-                            el.when(!instead, |el| el.child(div().flex_none().w(px(1.)).h_full().bg(t.line)))
-                                .child(crate::motion::enter(panel, ("info", info.entity_id()), look.a.motion.panel, 1., 200, &look))
-                        })
+                        if let Some(info) = info.filter(|_| instead) {
+                            let panel = div().flex_1().min_w_0().h_full().bg(t.panel).child(info.clone());
+                            return el.child(crate::motion::enter(panel, ("info", info.entity_id()), motion, 1., 200, &look));
+                        }
+                        let beside = self.panel.clone().filter(|_| panel_width > 0.).map(|panel| {
+                            // Always laid out at its full width, and uncovered from the side.
+                            let whole = div().absolute().top_0().left_0().h_full().w(px(PANEL + 1.)).border_l_1().border_color(t.line).bg(t.panel).child(panel);
+                            div().relative().flex_none().h_full().w(px(panel_width)).overflow_hidden().child(whole)
+                        });
+                        el.child(div().flex_1().min_w_0().h_full().child(main)).children(beside)
                     }),
             )
             .child(self.layers.clone())
@@ -952,7 +972,8 @@ pub fn captions_width(cx: &App) -> Pixels {
 
 /// [`captions_width`] for the conversation, which is not the rightmost column while a panel is open.
 pub fn chat_captions_width(cx: &App) -> Pixels {
-    if cx.try_global::<Here>().is_some_and(|h| h.panel) { px(0.) } else { captions_width(cx) }
+    let panel = cx.try_global::<Here>().map_or(0., |h| h.panel);
+    (captions_width(cx) - px(panel)).max(px(0.))
 }
 
 /// Space the header of the list leaves for the window buttons, when it is the only column.

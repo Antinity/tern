@@ -41,8 +41,8 @@ choice!(NavStyle { #[default] Rail = "Icon rail", Labels = "Labels", Bottom = "B
 choice!(Controls { #[default] Windows = "Windows", Mac = "macOS" });
 choice!(TypingStyle { #[default] Bounce = "Bounce", Pulse = "Pulse", Wave = "Wave", Text = "Text only" });
 choice!(
-    /// How something enters.
-    Effect { None = "None", Fade = "Fade", #[default] Rise = "Rise", Slide = "Slide", Spring = "Spring", Unfold = "Unfold" });
+    /// How something enters. `Grow` is for what is opened from somewhere: it comes out of that place.
+    Effect { None = "None", Fade = "Fade", #[default] Rise = "Rise", Slide = "Slide", Spring = "Spring", Unfold = "Unfold", Grow = "Grow" });
 choice!(
     /// How movement speeds up and settles. The first three are the springs of Apple's own interfaces.
     Easing { #[default] Apple = "Apple", Snappy = "Apple snappy", Bouncy = "Apple bouncy", Soft = "Soft landing",
@@ -61,6 +61,8 @@ pub struct Motion {
     pub chat_open: Effect,
     pub chat_list: Effect,
     pub popover: Effect,
+    /// What opens in the middle of the window.
+    pub dialog: Effect,
     pub panel: Effect,
     pub viewer: Effect,
     pub reaction: Effect,
@@ -84,9 +86,10 @@ impl Default for Motion {
             outgoing: Effect::Spring,
             chat_open: Effect::Fade,
             chat_list: Effect::None,
-            popover: Effect::Rise,
+            popover: Effect::Grow,
+            dialog: Effect::Grow,
             panel: Effect::Slide,
-            viewer: Effect::Fade,
+            viewer: Effect::Grow,
             reaction: Effect::Spring,
             toast: Effect::Slide,
             typing: TypingStyle::Bounce,

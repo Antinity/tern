@@ -5,7 +5,10 @@
 
 use std::time::Duration;
 
-use gpui::{Animation, AnimationExt, AnyElement, ElementId, IntoElement, Styled, px};
+use gpui::{
+    Animation, AnimationExt, AnyElement, App, Bounds, BoxShadow, ContentMask, Corners, Element, ElementId, GlobalElementId, Hsla,
+    InspectorElementId, IntoElement, LayoutId, Pixels, Point, Styled, Window, point, px,
+};
 
 use crate::theme::{Easing, Effect, Look};
 
@@ -112,7 +115,7 @@ impl Look {
         // Half way there it is already solid: what one follows is the movement, not the fade.
         let el = el.opacity((p * 2.).clamp(0., 1.));
         match effect {
-            Effect::None | Effect::Fade | Effect::Unfold => el.into_any_element(),
+            Effect::None | Effect::Fade | Effect::Unfold | Effect::Grow => el.into_any_element(),
             Effect::Rise => el.relative().top(px(10. * (1. - p))).into_any_element(),
             Effect::Slide => el.relative().left(px(28. * toward * (1. - p))).into_any_element(),
             Effect::Spring => el.relative().top(px(18. * (1. - overshoot(p)))).into_any_element(),
@@ -141,7 +144,7 @@ where
         let solid = (out * 2.).clamp(0., 1.);
         match effect {
             Effect::None => el,
-            Effect::Fade => el.opacity(out.clamp(0., 1.)),
+            Effect::Fade | Effect::Grow => el.opacity(out.clamp(0., 1.)),
             Effect::Rise => el.opacity(solid).relative().top(px(14. * (1. - out))),
             Effect::Slide => el.opacity(solid).relative().left(px(28. * toward * (1. - out))),
             Effect::Spring => el.opacity((t * 4.).min(1.)).relative().top(px(22. * (1. - overshoot(t)))),
@@ -149,6 +152,92 @@ where
         }
     })
     .into_any_element()
+}
+
+// ---- growing out of a place ---------------------------------------------------------------------
+
+/// Part of the way from one place and size to another; a little beyond for an easing that overshoots.
+pub fn between(from: Bounds<Pixels>, to: Bounds<Pixels>, p: f32) -> Bounds<Pixels> {
+    let mix = |a: Pixels, b: Pixels| a + (b - a) * p;
+    Bounds::from_corners(
+        point(mix(from.left(), to.left()), mix(from.top(), to.top())),
+        point(mix(from.right(), to.right()), mix(from.bottom(), to.bottom())),
+    )
+}
+
+/// How far what is in the frame has to move so that it stays with the frame: the spot nearest to where it
+/// all began is the one that does not move.
+fn held(from: Bounds<Pixels>, to: Bounds<Pixels>, now: Bounds<Pixels>) -> Point<Pixels> {
+    let along = |at: Pixels, start: Pixels, length: Pixels| if length > px(0.) { ((at - start) / length).clamp(0., 1.) } else { 0.5 };
+    let (x, y) = (along(from.center().x, to.left(), to.size.width), along(from.center().y, to.top(), to.size.height));
+    point(
+        now.left() + now.size.width * x - (to.left() + to.size.width * x),
+        now.top() + now.size.height * y - (to.top() + to.size.height * y),
+    )
+}
+
+/// What the card is drawn with while it is still growing.
+#[derive(Clone, Copy)]
+pub struct Frame {
+    pub radius: f32,
+    pub ground: Hsla,
+    pub line: Hsla,
+}
+
+/// Lets a card grow out of `from`, the place it was asked for, to its own place and size. `p` is 0 when it
+/// is away and 1 when it has arrived. Without a place it comes out of its own middle.
+///
+/// The toolkit cannot draw a part of the window at another scale, so it is the frame that grows, with the
+/// content laid out at full size and uncovered on the way.
+pub fn grow(card: impl IntoElement, from: Option<Bounds<Pixels>>, p: f32, frame: Frame) -> Grow {
+    Grow { card: card.into_any_element(), from, p, frame }
+}
+
+pub struct Grow {
+    card: AnyElement,
+    from: Option<Bounds<Pixels>>,
+    p: f32,
+    frame: Frame,
+}
+
+impl Element for Grow {
+    type RequestLayoutState = ();
+    type PrepaintState = Bounds<Pixels>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        (self.card.request_layout(window, cx), ())
+    }
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, to: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> Bounds<Pixels> {
+        let from = self.from.unwrap_or_else(|| Bounds::new(to.center(), gpui::size(px(0.), px(0.))));
+        let now = between(from, to, self.p);
+        window.with_element_offset(held(from, to, now), |window| self.card.prepaint(window, cx));
+        now
+    }
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), now: &mut Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let solid = (self.p * 3.).clamp(0., 1.);
+        let round = px(self.frame.radius).min(now.size.width / 2.).min(now.size.height / 2.);
+        let shadow = |drop: f32, blur: f32, dark: f32| BoxShadow {
+            color: gpui::black().opacity(dark * solid),
+            offset: point(px(0.), px(drop)),
+            blur_radius: px(blur),
+            spread_radius: px(0.),
+            inset: false,
+        };
+        window.paint_drop_shadows(*now, Corners::all(round), &[shadow(8., 24., 0.14), shadow(2., 6., 0.1)]);
+        let ground = self.frame.ground.opacity(self.frame.ground.a * solid);
+        window.paint_quad(gpui::fill(*now, ground).corner_radii(round).border_widths(px(1.)).border_color(self.frame.line.opacity(self.frame.line.a * solid)));
+        // Far enough inside for the corners of the content, which is cut square, not to show in the round ones.
+        let inside = now.inset(px(1.) + round * 0.3);
+        if inside.size.width > px(0.) && inside.size.height > px(0.) {
+            window.with_content_mask(Some(ContentMask { bounds: inside }), |window| self.card.paint(window, cx));
+        }
+    }
 }
 
 /// Repeating clock for loaders and typing dots; `None` when motion is reduced.
@@ -191,6 +280,24 @@ mod tests {
         assert!((bezier([0., 0., 1., 1.], 0.3) - 0.3).abs() < 1e-3);
         // The value browsers compute for `ease` at 0.5.
         assert!((bezier([0.25, 0.1, 0.25, 1.], 0.5) - 0.8024).abs() < 2e-3);
+    }
+
+    #[test]
+    fn a_card_grows_from_its_button_and_its_content_stays_with_it() {
+        let b = |x: f32, y: f32, w: f32, h: f32| Bounds::new(point(px(x), px(y)), gpui::size(px(w), px(h)));
+        let (button, menu) = (b(100., 40., 32., 32.), b(100., 78., 210., 300.));
+        assert_eq!((between(button, menu, 0.), between(button, menu, 1.)), (button, menu));
+        // It arrives where it belongs, wherever it came from.
+        for from in [button, b(900., 900., 0., 0.), b(150., 200., 0., 0.)] {
+            assert_eq!(held(from, menu, menu), point(px(0.), px(0.)));
+        }
+        // Opened from a spot inside its own bounds, the content under that spot never moves.
+        let inside = b(205., 228., 0., 0.);
+        let moved = held(inside, menu, between(inside, menu, 0.3));
+        assert!(f32::from(moved.x).abs() < 1e-3 && f32::from(moved.y).abs() < 1e-3, "{moved:?}");
+        // From above, the top of the content comes down with the top of the frame.
+        let half = between(button, menu, 0.5);
+        assert_eq!(held(button, menu, half).y, half.top() - menu.top());
     }
 
     #[test]

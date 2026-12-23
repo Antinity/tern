@@ -196,7 +196,7 @@ async fn run(main: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncApp)
                     "media" => nav::info(Page::Media(chat), w, cx),
                     "starred" => nav::info(Page::Starred(chat), w, cx),
                     "message" => nav::info(Page::Message { chat, id: last }, w, cx),
-                    "viewer" => nav::viewer(chat, seen, w, cx),
+                    "viewer" => nav::viewer(chat, seen, None, w, cx),
                     other => log::warn!("no dialog called {other}"),
                 }
             })?,
