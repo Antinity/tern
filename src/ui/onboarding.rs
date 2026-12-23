@@ -5,17 +5,17 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Div, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-    Render, Role, SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, WindowControlArea, canvas, div, fill, img,
+    Render, Role, SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, canvas, div, fill, img,
     point, prelude::FluentBuilder, px, size,
 };
 use gpui_component::input::{InputEvent, InputState};
 
 use super::nav;
-use super::shell::BAR;
+use super::shell::window_buttons;
 use crate::hub::{ActiveHub, HubEvent};
 use crate::model::Connection;
 use crate::motion;
-use crate::theme::{ActiveLook, Controls, Effect};
+use crate::theme::{ActiveLook, Effect};
 use crate::ui::kit::*;
 use crate::wa::Command;
 
@@ -352,7 +352,7 @@ impl Render for Onboarding {
             .child(step(2, path.into_any_element()))
             .child(step(3, last.into_any_element()))
             .child(
-                row().mt(px(4.)).ml(px(24.)).child(
+                row().mt(px(4.)).ml(px(36. - 15.)).child(
                     button("way", if self.by_phone { "Scan a code instead" } else { "Link with a phone number instead" })
                         .quiet()
                         .on_click(cx.listener(|this, _, window, cx| this.switch_way(window, cx))),
@@ -361,7 +361,8 @@ impl Render for Onboarding {
             .child(
                 hint("Tern is an unofficial client, not made or endorsed by WhatsApp or Meta. Using one can put an account at risk.", cx)
                     .text_color(t.text3)
-                    .mt(px(10.)),
+                    .mt(px(10.))
+                    .ml(px(36.)),
             );
         let right = if self.by_phone { self.phone(code, trouble, side + 60., cx) } else { self.scan(side, trouble, cx) };
         window_frame(window, cx).child(
@@ -383,65 +384,10 @@ impl Render for Onboarding {
     }
 }
 
-/// A whole window with nothing of the app in it: a strip that drags it, and its buttons on the
-/// side the look puts them. The shell draws none while linking or locked.
+/// A whole window with nothing of the app in it: a strip that drags it, and its buttons where they are
+/// in the rest of the app, so that they stay put when it opens.
 pub fn window_frame(window: &Window, cx: &App) -> Div {
-    let look = cx.look();
-    let t = &look.t;
-    let mac = look.a.controls == Controls::Mac;
-    let close = |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| crate::ui::shell::close_window(window, cx);
-    let light = |id: &'static str, label: &'static str, color: u32, glyph: &'static str| {
-        div()
-            .id(id)
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(12.))
-            .rounded(px(6.))
-            .bg(gpui::rgb(color))
-            .border_1()
-            .border_color(gpui::black().opacity(0.14))
-            .role(Role::Button)
-            .aria_label(label)
-            .child(div().opacity(0.).group_hover("lights", |s| s.opacity(1.)).child(icon(glyph, 8., gpui::black().opacity(0.62))))
-    };
-    let press = t.press;
-    let caption = |id: &'static str, label: &'static str, glyph: &'static str, area: WindowControlArea| {
-        div()
-            .id(id)
-            .flex()
-            .items_center()
-            .justify_center()
-            .w(px(46.))
-            .h(px(34.))
-            .occlude()
-            .window_control_area(area)
-            .role(Role::Button)
-            .aria_label(label)
-            .hover(move |s| if area == WindowControlArea::Close { s.bg(gpui::rgb(0xc42b1c)) } else { s.bg(press) })
-            .child(icon(glyph, 13., t.text2))
-    };
-    let bar = row().h(px(BAR)).flex_none().window_control_area(WindowControlArea::Drag);
-    let bar = if mac {
-        bar.px(px(20.)).child(
-            row()
-                .group("lights")
-                .gap(px(8.))
-                .occlude()
-                .child(light("close", "Close", 0xff5f57, "x-bold").on_click(close))
-                .child(light("minimise", "Minimise", 0xfebc2e, "minus-bold").on_click(|_, window, _| window.minimize_window()))
-                .child(light("zoom", "Zoom", 0x28c840, "arrows-out-simple-bold").on_click(|_, window, _| window.zoom_window())),
-        )
-    } else {
-        let max = if window.is_maximized() { "copy-simple" } else { "square" };
-        bar.items_start().justify_end().child(
-            row()
-                .child(caption("minimise", "Minimise", "minus", WindowControlArea::Min))
-                .child(caption("maximise", "Maximise", max, WindowControlArea::Max))
-                .child(caption("close", "Close", "x", WindowControlArea::Close)),
-        )
-    };
-    col().size_full().bg(t.window).child(bar)
+    col().size_full().relative().bg(cx.look().t.window).child(bar()).child(window_buttons(window, cx))
 }
 
 #[cfg(test)]

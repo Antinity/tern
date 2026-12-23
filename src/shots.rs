@@ -133,6 +133,7 @@ async fn run(window: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncAp
                     "appearance" => Section::Appearance,
                     "chats" => Section::Chats,
                     "notifications" => Section::Notifications,
+                    "calls" => Section::Calls,
                     "privacy" => Section::Privacy,
                     "storage" => Section::Storage,
                     "shortcuts" => Section::Shortcuts,

@@ -3,6 +3,7 @@
 //! Each section is a file that returns its groups in order; the search index names a setting's
 //! section and group, so a result can scroll to it.
 
+mod calls;
 mod general;
 pub mod looks;
 pub mod motion;
@@ -13,21 +14,22 @@ mod storage;
 mod studio;
 
 use gpui::{
-    AnyElement, App, AppContext, Context, ElementId, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Subscription, Window, WindowControlArea, div, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, Bounds, Context, Div, ElementId, Entity, FocusHandle, Focusable, FontFeatures, FontWeight,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 
 use crate::hub::{ActiveHub, HubEvent};
 use crate::model::*;
-use crate::settings::{ActiveSettings, Settings, change};
+use crate::settings::{ActiveSettings, Settings, SettingsGlobal, change};
 use crate::theme::{ActiveLook, NavStyle};
 use crate::ui::kit::*;
-use crate::ui::shell::{bottom_bar, captions_width, lights_width};
+use crate::ui::nav::{self, Menu};
+use crate::ui::shell::{RAIL, WIDE_RAIL, bottom_bar, captions_width, lights_width};
 use crate::wa::Command;
 
-pub use studio::{accents, documents, file_name, mini_bubble, pick_picture, swatch, wallpaper_tile};
+pub use studio::{HIGH, accents, documents, file_name, mini_bubble, pick_picture, swatch, wallpaper_tile};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
@@ -35,6 +37,7 @@ pub enum Section {
     Appearance,
     Chats,
     Notifications,
+    Calls,
     Privacy,
     Storage,
     Shortcuts,
@@ -42,11 +45,12 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 8] = [
+    pub const ALL: [Section; 9] = [
         Section::Account,
         Section::Appearance,
         Section::Chats,
         Section::Notifications,
+        Section::Calls,
         Section::Privacy,
         Section::Storage,
         Section::Shortcuts,
@@ -58,6 +62,7 @@ impl Section {
             Section::Appearance => "Appearance",
             Section::Chats => "Chats",
             Section::Notifications => "Notifications",
+            Section::Calls => "Calls",
             Section::Privacy => "Privacy",
             Section::Storage => "Storage",
             Section::Shortcuts => "Shortcuts",
@@ -70,6 +75,7 @@ impl Section {
             Section::Appearance => "palette",
             Section::Chats => "chat-circle",
             Section::Notifications => "bell",
+            Section::Calls => "phone",
             Section::Privacy => "lock-key",
             Section::Storage => "hard-drives",
             Section::Shortcuts => "keyboard",
@@ -80,7 +86,16 @@ impl Section {
 
 /// Below this the list of sections keeps only its icons.
 const NARROW: f32 = 900.;
+/// The widest a page gets. Its title, headings and cards share both edges.
 const PAGE: f32 = 760.;
+/// The size of my picture at the top of the list.
+const FACE: f32 = 56.;
+/// What is in a card starts this far from the edge of the card: 14 and its border.
+const INSET: f32 = 15.;
+/// The ring around a chosen tile and the gap inside it. Tiles hang over by this much, so that the
+/// pictures in them, not the rings, are on the edges of the card's content.
+const RING: f32 = 6.;
+const TILE_GAP: f32 = 4.;
 
 /// The one-line fields of all sections. They live as long as the pane, so nothing typed is lost by
 /// looking at another section.
@@ -94,6 +109,8 @@ struct Fields {
     keyword: Entity<InputState>,
     shortcut: Entity<InputState>,
     snippet: Entity<InputState>,
+    /// The four numbers of a curve of one's own.
+    curve: [Entity<InputState>; 4],
 }
 
 pub struct SettingsPane {
@@ -108,8 +125,10 @@ pub struct SettingsPane {
     storage: storage::Usage,
     /// How many times "Replay motion" ran, and the step it is at while it runs.
     replay: (usize, Option<u8>),
+    stage: motion::Stage,
     /// The licence unfolded on the About page.
     licence: Option<usize>,
+    calls: calls::Calls,
     _subs: Vec<Subscription>,
 }
 
@@ -132,6 +151,7 @@ impl SettingsPane {
             keyword: input("Add a word"),
             shortcut: input("hello"),
             snippet: input("The text it stands for"),
+            curve: ["0.32", "0.72", "0", "1"].map(&mut input),
         };
         let hub = cx.hub();
         let enter = |field: &Entity<InputState>, run: fn(&mut Self, &mut Window, &mut Context<Self>), window: &mut Window, cx: &mut Context<Self>| {
@@ -141,7 +161,7 @@ impl SettingsPane {
                 _ => {}
             })
         };
-        let subs = vec![
+        let mut subs = vec![
             enter(&fields.search, Self::open_first_result, window, cx),
             enter(&fields.name, Self::save_name, window, cx),
             enter(&fields.about, Self::save_about, window, cx),
@@ -162,7 +182,18 @@ impl SettingsPane {
                 }
                 _ => {}
             }),
+            // The slash is drawn in front of the field, so one that is typed as well would be there twice.
+            cx.subscribe_in(&fields.shortcut, window, |_, field, event: &InputEvent, window, cx| {
+                let text = field.read(cx).value().to_string();
+                if matches!(event, InputEvent::Change) && text.starts_with('/') {
+                    field.update(cx, |s, cx| s.set_value(text.trim_start_matches('/').to_owned(), window, cx))
+                }
+            }),
+            cx.observe_global_in::<SettingsGlobal>(window, Self::motion_changed),
         ];
+        subs.extend(fields.curve.iter().enumerate().map(|(i, field)| {
+            cx.subscribe_in(field, window, move |this, _, event: &InputEvent, window, cx| this.curve_typed(i, event, window, cx))
+        }));
         let mut this = Self {
             section,
             focus: cx.focus_handle(),
@@ -174,9 +205,13 @@ impl SettingsPane {
             starts_with_windows: false,
             storage: storage::Usage::default(),
             replay: (0, None),
+            stage: motion::Stage::new(cx.settings().appearance.motion.clone()),
             licence: None,
+            calls: calls::Calls::default(),
             _subs: subs,
         };
+        this.show_curve(window, cx);
+        this.load_me(window, cx);
         this.show(section, window, cx);
         this
     }
@@ -193,9 +228,20 @@ impl SettingsPane {
             Section::Chats => self.load_snippets(cx),
             Section::Privacy => cx.hub().read(cx).send(Command::LoadPrivacy),
             Section::Storage => self.measure(cx),
+            Section::Calls => self.find_devices(cx),
             _ => {}
         }
+        if section != Section::Calls {
+            self.calls.hush();
+        }
         cx.notify();
+    }
+
+    /// The Account page at the field that opens another account.
+    pub fn add_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(Section::Account, window, cx);
+        self.scroll.scroll_to_top_of_item(general::ANOTHER);
+        self.fields.profile.read(cx).focus_handle(cx).focus(window, cx);
     }
 
     /// Reads who this is, and fills the fields unless something is being typed into them.
@@ -279,18 +325,54 @@ impl SettingsPane {
         self.show(Section::ALL[to as usize], window, cx);
     }
 
+    /// Me at the top of the list, as on an iPhone. The rail has my picture; the bottom bar does not.
+    fn me_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.look().t.clone();
+        let me = self.me.clone();
+        let (jid, name, about) = me.as_ref().map_or(("", "", ""), |m| (&m.jid, &m.name, &m.about));
+        let face = me.as_ref().and_then(|m| m.avatar.as_deref());
+        let line = || div().overflow_hidden().whitespace_nowrap().text_ellipsis();
+        row()
+            .id("me")
+            .flex_none()
+            // Two rows and the gap between them, so that the sections below stay on the lines.
+            .h(px(2. * 40. + BEAT - 40.))
+            .px(px(7.))
+            .gap(px(12.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .cursor_pointer()
+            .tab_index(0)
+            .focus_visible(move |s| s.border_color(t.accent))
+            .hover(move |s| s.bg(t.hover))
+            .role(Role::Button)
+            .aria_label("Your account")
+            .child(avatar(jid, name, face, FACE))
+            .child(
+                grow()
+                    .child(line().text_size(px(16.)).line_height(px(22.)).font_weight(FontWeight::SEMIBOLD).child(if name.is_empty() { words("You") } else { shown(name, cx) }))
+                    .child(line().text_size(px(12.)).line_height(px(17.)).text_color(t.text2).child(if about.is_empty() { words("Name, photo and account") } else { shown(about, cx) })),
+            )
+            .child(icon("caret-right", 14., t.text3))
+            .on_click(cx.listener(|this, _, window, cx| this.show(Section::Account, window, cx)))
+    }
+
     fn list(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.look().t.clone();
         let searching = !Self::text(&self.fields.search, cx).is_empty();
+        let bottom = cx.look().a.nav == NavStyle::Bottom;
         let rows = Section::ALL.map(|s| {
             let on = s == self.section && !searching;
             let (hover, ring) = (t.hover, t.accent);
+            let glyph = icon(s.icon(), 18., if on { t.accent_ink } else { t.text2 });
             row()
                 .id(s.label())
-                .h(px(36.))
-                .gap(px(10.))
-                .when(narrow, |el| el.w(px(40.)).justify_center())
-                .when(!narrow, |el| el.px(px(10.)))
+                .flex_none()
+                .h(px(40.))
+                .gap(px(12.))
+                .when(narrow, |el| el.justify_center())
+                .when(!narrow, |el| el.px(px(7.)))
                 .rounded(px(10.))
                 .border_1()
                 .border_color(gpui::transparent_black())
@@ -302,7 +384,8 @@ impl SettingsPane {
                 .role(Role::Tab)
                 .aria_selected(on)
                 .aria_label(s.label())
-                .child(icon(s.icon(), 18., if on { t.accent_ink } else { t.text2 }))
+                // Below my picture the icons are centred on it and the labels start where my name does.
+                .child(if bottom { row().flex_none().w(px(FACE)).justify_center().child(glyph).into_any_element() } else { glyph.into_any_element() })
                 .when(!narrow, |el| {
                     el.child(div().font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).child(s.label()))
                 })
@@ -314,16 +397,13 @@ impl SettingsPane {
         });
         col()
             .flex_none()
-            // As wide as the list of chats when it carries the bottom bar, so that the bar stays put.
-            .w(px(if narrow { 64. } else if cx.look().a.nav == NavStyle::Bottom { cx.settings().sidebar_width.clamp(260., 460.) } else { 232. }))
+            .w(px(list_width(narrow, cx)))
             .h_full()
             .bg(t.sidebar)
-            .child(
-                bar()
-                    .when(!narrow, |el| el.pl(px(GUTTER) + lights_width(false, cx)).child(title("Settings", cx)))
-                    .when(narrow, |el| el.justify_center().child(icon("gear-six", 20., t.text2))),
-            )
-            .when(!narrow, |el| el.child(div().flex_none().px(px(12.)).pb(px(10.)).child(field(&self.fields.search, Some("magnifying-glass"), cx))))
+            .when(!narrow, |el| {
+                el.child(bar().pl(px(GUTTER) + lights_width(false, cx)).child(title("Settings", cx)))
+                    .child(div().flex_none().px(px(GUTTER)).occlude().child(entry(&self.fields.search, Some("magnifying-glass"), cx)))
+            })
             .child(
                 col()
                     .id("sections")
@@ -332,14 +412,17 @@ impl SettingsPane {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(px(12.))
-                    .pb(px(12.))
-                    .gap(px(2.))
+                    .px(px(8.))
+                    // The first icon of the narrow list is beside the first of the rail; with the title and
+                    // the search field above it, the first row is on the third line.
+                    .py(px(8.))
+                    .gap(px(BEAT - 40.))
                     .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| match e.keystroke.key.as_str() {
                         "up" => this.step(-1, window, cx),
                         "down" => this.step(1, window, cx),
                         _ => {}
                     }))
+                    .when(bottom, |el| el.child(self.me_row(cx)))
                     .children(rows),
             )
             .children(bottom_bar(cx))
@@ -351,6 +434,7 @@ impl SettingsPane {
             Section::Appearance => self.studio(window, cx),
             Section::Chats => self.chats(cx),
             Section::Notifications => self.notifications(cx),
+            Section::Calls => self.calls_page(cx),
             Section::Privacy => self.privacy(cx),
             Section::Storage => self.storage_page(cx),
             Section::Shortcuts => self.shortcuts(cx),
@@ -369,6 +453,7 @@ impl Render for SettingsPane {
         let query = Self::text(&self.fields.search, cx);
         let groups = if query.is_empty() { self.page(window, cx) } else { self.results(&query, cx) };
         let heading = if query.is_empty() { self.section.label() } else { "Search" };
+        let taken = f32::from(captions_width(cx));
         row()
             .items_start()
             .size_full()
@@ -382,15 +467,13 @@ impl Render for SettingsPane {
                     .h_full()
                     .bg(t.panel)
                     .child(
-                        row()
-                            .h(px(BAR))
-                            .flex_none()
-                            .px(px(24.))
-                            .window_control_area(WindowControlArea::Drag)
-                            .child(row().w_full().max_w(px(PAGE)).mx_auto().child(grow().child(title(heading, cx))).when(narrow, |el| {
-                                el.child(div().w(px(220.)).occlude().child(field(&self.fields.search, Some("magnifying-glass"), cx)))
-                            }))
-                            .child(div().flex_none().w(captions_width(cx))),
+                        bar().child(
+                            row().w_full().max_w(px(PAGE)).mx_auto().gap(px(8.)).child(grow().child(title(heading, cx))).when(narrow, |el| {
+                                let find = (room(window, cx) * 0.36).clamp(140., 220.);
+                                el.child(div().flex_none().w(px(find)).occlude().child(entry(&self.fields.search, Some("magnifying-glass"), cx)))
+                                    .when(taken > 0., |el| el.child(div().flex_none().w(px(taken - GUTTER))))
+                            }),
+                        ),
                     )
                     .child(
                         col()
@@ -399,12 +482,36 @@ impl Render for SettingsPane {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
-                            .px(px(24.))
-                            .pb(px(32.))
-                            .children(groups.into_iter().map(|g| div().flex_none().w_full().max_w(px(PAGE)).mx_auto().pt(px(8.)).pb(px(14.)).child(g))),
+                            .px(px(GUTTER))
+                            .pb(px(24.))
+                            // The first heading is on the line of the search field.
+                            .children(groups.into_iter().map(|g| div().flex_none().w_full().max_w(px(PAGE)).mx_auto().pt(px(8.)).pb(px(16.)).child(g))),
                     ),
             )
     }
+}
+
+/// How wide the list of sections is. With the bottom bar in it, it is as wide as the list of chats, so
+/// that the bar stays where it is.
+fn list_width(narrow: bool, cx: &App) -> f32 {
+    match () {
+        _ if narrow => 64.,
+        _ if cx.look().a.nav == NavStyle::Bottom => cx.settings().sidebar_width.clamp(260., 460.),
+        _ => 232.,
+    }
+}
+
+/// The width inside a card, from where labels start to where controls end.
+fn room(window: &Window, cx: &App) -> f32 {
+    let view = f32::from(window.viewport_size().width);
+    let nav = cx.look().a.nav;
+    let narrow = view < NARROW && nav != NavStyle::Bottom;
+    let rail = match nav {
+        NavStyle::Rail => RAIL,
+        NavStyle::Labels => WIDE_RAIL,
+        NavStyle::Bottom => 0.,
+    };
+    (view - rail - list_width(narrow, cx) - 1. - 2. * GUTTER).min(PAGE) - 2. * INSET
 }
 
 // ---- shared by the sections ----------------------------------------------------------------------
@@ -426,15 +533,37 @@ fn tell_backend(cx: &App) {
     cx.hub().read(cx).sync_policy(cx)
 }
 
+/// Columns of equal width that reach both edges of the content of a card.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cells {
+    count: u16,
+    /// The width left for the picture in a tile.
+    pub picture: f32,
+}
+impl Cells {
+    /// As many as fit into `room` with pictures at least `least` wide.
+    pub fn fit(room: f32, least: f32) -> Self {
+        let count = ((room + 2. * RING + TILE_GAP) / (least + 2. * RING + TILE_GAP)).floor().max(1.);
+        Self::of(room, count as u16)
+    }
+    pub fn of(room: f32, count: u16) -> Self {
+        let n = count as f32;
+        Self { count, picture: ((room + 2. * RING - (n - 1.) * TILE_GAP) / n).floor() - 2. * RING }
+    }
+    pub fn grid(self, tiles: impl IntoIterator<Item = AnyElement>) -> Div {
+        div().mx(px(-RING)).child(div().grid().grid_cols(self.count).gap(px(TILE_GAP)).children(tiles))
+    }
+}
+
 /// A choice drawn as a picture. The caller adds the picture, a label and what happens on a click.
-fn tile(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool, cx: &App) -> Stateful<gpui::Div> {
+pub fn tile(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool, cx: &App) -> Stateful<Div> {
     let t = &cx.look().t;
     let (hover, ring) = (t.hover, t.accent);
     col()
         .id(id)
-        .flex_none()
+        .min_w_0()
         .items_center()
-        .p(px(4.))
+        .p(px(RING - 2.))
         .gap(px(4.))
         .rounded(px(11.))
         .border_2()
@@ -447,7 +576,7 @@ fn tile(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool, cx: 
         .aria_selected(on)
         .aria_label(label.into())
 }
-fn tile_label(text: impl Into<SharedString>, on: bool, cx: &App) -> gpui::Div {
+pub fn tile_label(text: impl Into<SharedString>, on: bool, cx: &App) -> Div {
     let t = &cx.look().t;
     div()
         .text_size(px(11.5))
@@ -458,27 +587,96 @@ fn tile_label(text: impl Into<SharedString>, on: bool, cx: &App) -> gpui::Div {
         .child(text.into())
 }
 
-fn slider_with_value(slider: Slider, value: impl Into<SharedString>, cx: &App) -> gpui::Div {
+/// Digits of one width, so that a number that changes does not push its neighbours about.
+pub fn steady() -> FontFeatures {
+    FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
+}
+
+/// A field as high as the buttons beside it.
+pub fn entry(input: &Entity<InputState>, glyph: Option<&str>, cx: &App) -> Div {
+    field(input, glyph, cx).h(px(STRIP))
+}
+
+/// A small icon button at the end of a row: its glyph, not its frame, is where the other controls end.
+fn flush(button: IconButton) -> Div {
+    div().flex_none().mr(px(-6.)).child(button.size(28., 16.))
+}
+
+fn slider_with_value(slider: Slider, value: impl Into<SharedString>, cx: &App) -> Div {
     row()
         .flex_none()
         .w(px(248.))
         .gap(px(10.))
         .child(div().flex_1().min_w_0().child(slider))
-        .child(div().flex_none().w(px(48.)).text_right().text_size(px(12.)).text_color(cx.look().t.text2).child(value.into()))
+        .child(div().flex_none().w(px(48.)).text_right().text_size(px(12.)).font_features(steady()).text_color(cx.look().t.text2).child(value.into()))
 }
 
-/// Up and down around a value, for numbers too few to need a slider.
-fn stepper(id: &'static str, label: &'static str, value: String, step: impl Fn(i32, &mut Window, &mut App) + 'static, cx: &App) -> AnyElement {
+/// Up and down around a value, for numbers too few to need a slider. `ways` names the two directions.
+fn stepper(id: &'static str, label: &'static str, ways: [&'static str; 2], value: String, step: impl Fn(i32, &mut Window, &mut App) + 'static, cx: &App) -> AnyElement {
     let step = std::rc::Rc::new(step);
     let less = step.clone();
     row()
         .flex_none()
         .gap(px(2.))
         .p(px(2.))
-        .rounded(px(10.))
+        .rounded(px(9.))
         .bg(cx.look().t.field)
-        .child(icon_button((id, 0usize), "minus-bold", format!("{label}: earlier")).size(26., 12.).on_click(move |_, w, cx| less(-1, w, cx)))
-        .child(div().min_w(px(58.)).text_center().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(value))
-        .child(icon_button((id, 1usize), "plus-bold", format!("{label}: later")).size(26., 12.).on_click(move |_, w, cx| step(1, w, cx)))
+        .child(icon_button((id, 0usize), "minus-bold", format!("{label}: {}", ways[0])).size(28., 12.).on_click(move |_, w, cx| less(-1, w, cx)))
+        .child(div().w(px(58.)).text_center().text_size(px(13.)).font_features(steady()).font_weight(FontWeight::MEDIUM).child(value))
+        .child(icon_button((id, 1usize), "plus-bold", format!("{label}: {}", ways[1])).size(28., 12.).on_click(move |_, w, cx| step(1, w, cx)))
         .into_any_element()
+}
+
+/// A button showing the current value, which opens the others.
+fn chooser(id: impl Into<ElementId>, name: &'static str, value: impl Into<SharedString>, menu: impl Fn() -> Menu + 'static, off: bool, cx: &App) -> AnyElement {
+    let t = &cx.look().t;
+    let (hover, press, ring) = (t.press, t.selected, t.accent);
+    let value = value.into();
+    let at = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
+    let set = at.clone();
+    row()
+        .id(id)
+        .relative()
+        .flex_none()
+        .h(px(32.))
+        .max_w(px(260.))
+        .pl(px(13.))
+        .pr(px(9.))
+        .gap(px(8.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .bg(t.field)
+        .font_weight(FontWeight::MEDIUM)
+        .role(Role::Button)
+        .aria_label(format!("{name}: {value}"))
+        .child(gpui::canvas(move |b, _, _| set.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+        .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(value))
+        .child(icon("caret-down-bold", 11., t.text2))
+        .when(off, |el| el.opacity(0.45))
+        .when(!off, |el| {
+            el.tab_index(0)
+                .cursor_pointer()
+                .focus_visible(move |s| s.border_color(ring))
+                .hover(move |s| s.bg(hover))
+                .active(move |s| s.bg(press))
+                .on_click(move |_, window, cx| nav::menu(menu(), at.get(), window, cx))
+        })
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cells_fill_the_card_and_never_vanish() {
+        let six = Cells::fit(730., 104.);
+        assert_eq!(six.count, 6);
+        // Six rings, five gaps and the pictures are the content and the overhang, give or take a pixel each.
+        let all = 6. * (six.picture + 2. * RING) + 5. * TILE_GAP;
+        assert!((730. + 2. * RING - all).abs() < 6., "{all}");
+        assert_eq!(Cells::fit(40., 104.).count, 1);
+        assert_eq!(Cells::of(730., 3).count, 3);
+    }
 }

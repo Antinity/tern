@@ -26,8 +26,8 @@ use crate::theme::{ActiveLook, Controls, NavStyle};
 use crate::wa::Command;
 
 pub use super::kit::BAR;
-const RAIL: f32 = 72.;
-const WIDE_RAIL: f32 = 196.;
+pub const RAIL: f32 = 72.;
+pub const WIDE_RAIL: f32 = 196.;
 /// Close, minimise and zoom of macOS, together.
 const LIGHTS: f32 = 3. * 12. + 2. * 8.;
 /// One of the window buttons of Windows.
@@ -58,7 +58,7 @@ pub struct Shell {
     status: Option<Entity<StatusPane>>,
     calls: Option<Entity<CallsPane>>,
     starred: Option<Entity<StarredPane>>,
-    settings: Option<Entity<SettingsPane>>,
+    pub settings: Option<Entity<SettingsPane>>,
     pub chat: Option<Entity<Conversation>>,
     info: Option<Entity<Info>>,
     onboarding: Option<Entity<Onboarding>>,
@@ -613,7 +613,7 @@ fn for_rail(t: &mut crate::theme::Tokens) {
 // ---- window buttons -------------------------------------------------------------------------------
 
 /// The buttons of the window in the chosen style, in their corner.
-fn window_buttons(window: &Window, cx: &App) -> gpui::Div {
+pub fn window_buttons(window: &Window, cx: &App) -> gpui::Div {
     let look = cx.look();
     match look.a.controls {
         Controls::Windows => div().absolute().top_0().right_0().child(captions(window, cx)),

@@ -6,8 +6,10 @@ use gpui::{
 };
 use gpui::{AppContext, ObjectFit, StyledImage};
 
+use gpui_component::input::{Input, InputState};
+
 use super::studio::pick_picture;
-use super::{SettingsPane, policy_toggle, slider_with_value, stepper, tell_backend, toggle};
+use super::{SettingsPane, entry, flush, policy_toggle, slider_with_value, stepper, tell_backend, toggle};
 use crate::hub::ActiveHub;
 use crate::model::*;
 use crate::settings::{ActiveSettings, DoubleClick, change};
@@ -17,6 +19,9 @@ use crate::ui::nav::{self, Toast};
 use crate::ui::picker::{Picked, Picker};
 use crate::ui::{KEYS, key_label};
 use crate::wa::Command;
+
+/// Which group of the Account page opens another account.
+pub(super) const ANOTHER: usize = 2;
 
 /// WhatsApp cuts longer ones.
 const NAME_LIMIT: usize = 25;
@@ -68,13 +73,15 @@ impl SettingsPane {
         };
         let field_row = |label: &'static str, note: String, input: AnyElement| {
             row()
+                .min_h(px(50.))
                 .px(px(14.))
                 .py(px(9.))
                 .gap(px(16.))
                 .child(
                     div()
                         .flex_none()
-                        .w(px(120.))
+                        // As wide as the photo above, so that the fields start where the name does.
+                        .w(px(72.))
                         .child(label)
                         .when(!note.is_empty(), |el| el.child(hint(note, cx).text_color(t.danger))),
                 )
@@ -84,13 +91,13 @@ impl SettingsPane {
             .flex_1()
             .min_w_0()
             .gap(px(8.))
-            .child(grow().child(field(&self.fields.name, None, cx)))
+            .child(grow().child(entry(&self.fields.name, None, cx)))
             .child(button("save-name", "Save").disabled(!name_ready).on_click(cx.listener(|this, _, window, cx| this.save_name(window, cx))));
         let about_field = row()
             .flex_1()
             .min_w_0()
             .gap(px(8.))
-            .child(grow().child(field(&self.fields.about, None, cx)))
+            .child(grow().child(entry(&self.fields.about, None, cx)))
             .child(button("save-about", "Save").disabled(!about_ready).on_click(cx.listener(|this, _, window, cx| this.save_about(window, cx))));
         let has_photo = photo.is_some();
         let profile = section("Profile", cx)
@@ -126,10 +133,10 @@ impl SettingsPane {
                         pick_picture(send, window, cx)
                     }))
                     .when(has_photo, |el| {
-                        el.child(icon_button("no-photo", "trash", "Remove photo").disabled(!online).on_click(|_, window, cx| {
+                        el.child(flush(icon_button("no-photo", "trash", "Remove photo").disabled(!online).on_click(|_, window, cx| {
                             let remove = |_: &mut Window, cx: &mut App| cx.hub().read(cx).send(Command::SetPhoto(None));
                             nav::confirm("Remove your photo?", "People will see your initials or an empty picture instead.", "Remove photo", remove, window, cx)
-                        }))
+                        })))
                     }),
             )
             .row(field_row("Name", left(&typed_name, NAME_LIMIT), name_field.into_any_element()))
@@ -137,7 +144,7 @@ impl SettingsPane {
             .row(
                 setting("Phone number", "The account this computer is linked to", row().gap(px(6.)).child(div().text_color(t.text2).child(phone)).when(!jid.is_empty(), |el| {
                     let number = format!("+{}", user_of(&jid));
-                    el.child(icon_button("copy-number", "copy", "Copy number").size(28., 16.).on_click(move |_, window, cx| nav::copy(number.clone(), "Number", window, cx)))
+                    el.child(flush(icon_button("copy-number", "copy", "Copy number").on_click(move |_, window, cx| nav::copy(number.clone(), "Number", window, cx))))
                 }), cx),
             );
 
@@ -184,7 +191,7 @@ impl SettingsPane {
                     .px(px(14.))
                     .py(px(10.))
                     .gap(px(8.))
-                    .child(div().flex_1().min_w(px(180.)).child(field(&self.fields.profile, Some("user-plus"), cx)).when(bad, |el| {
+                    .child(div().flex_1().min_w(px(180.)).child(entry(&self.fields.profile, Some("user-plus"), cx)).when(bad, |el| {
                         el.child(hint("Use letters, digits, - and _ only.", cx).text_color(t.danger).pt(px(4.)))
                     }))
                     .child(button("another", "Open account").disabled(typed.is_empty() || bad).on_click(cx.listener(|this, _, window, cx| this.open_profile(window, cx)))),
@@ -229,15 +236,8 @@ impl SettingsPane {
 
     pub(super) fn open_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(name) = profile_name(&Self::text(&self.fields.profile, cx)) else { return };
-        let started = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(["--profile", &name]).spawn());
-        let toast = match started {
-            Ok(_) => {
-                self.fields.profile.update(cx, |s, cx| s.set_value("", window, cx));
-                Toast::new(format!("Opening Tern for {name}")).icon("user-plus")
-            }
-            Err(error) => Toast::error(format!("The second Tern did not start: {error}")),
-        };
-        nav::toast(toast, window, cx);
+        self.fields.profile.update(cx, |s, cx| s.set_value("", window, cx));
+        crate::ui::profile::open_account(&name, window, cx);
     }
 
     // ---- chats ------------------------------------------------------------------------------------
@@ -305,15 +305,15 @@ impl SettingsPane {
                 .role(gpui::Role::Button)
                 .aria_label(format!("Quick reaction {}: {}", i + 1, if blank { "empty" } else { &emoji }))
                 .child(gpui::canvas(move |b, _, _| set.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
-                .map(|el| if blank { el.child(icon("plus", 16., t.text3)) } else { el.child(emoji) })
+                .map(|el| if blank { el.child(icon("plus", 16., t.text3)) } else { el.font_family(EMOJI).child(emoji) })
                 .on_click(move |_, window, cx| choose_reaction(i, at.get(), window, cx))
         });
         let quick = section("Quick reactions", cx)
             .note("The six offered first when you react. Click one to change it.")
-            .row(row().px(px(14.)).py(px(12.)).gap(px(8.)).children(slots).child(div().flex_1()).child(
+            .row(row().px(px(14.)).py(px(12.)).gap(px(8.)).children(slots).child(div().flex_1()).child(flush(
                 icon_button("reset-quick", "arrow-counter-clockwise", "Back to the usual six")
                     .on_click(|_, _, cx| change(cx, |s| s.quick_reactions = crate::settings::Settings::default().quick_reactions)),
-            ));
+            )));
 
         let limit = s.auto_limit_mb;
         let download = section("Automatic download", cx)
@@ -347,19 +347,19 @@ impl SettingsPane {
                     .min_h(px(46.))
                     .px(px(14.))
                     .py(px(8.))
-                    .gap(px(12.))
-                    .child(keycap(format!("/{}", sn.shortcut), cx))
+                    .gap(px(8.))
+                    // As wide as the field it was typed into below.
+                    .child(div().flex_none().w(px(140.)).overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::MEDIUM).text_color(t.accent_ink).child(format!("/{}", sn.shortcut)))
                     .child(grow().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(t.text2).child(sn.text.replace('\n', " ")))
-                    .child(
+                    .child(flush(
                         icon_button(("drop-snippet", id as usize), "trash", format!("Delete /{}", sn.shortcut))
-                            .size(28., 16.)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if let Err(error) = cx.hub().read(cx).store.remove_snippet(id) {
                                     nav::toast(Toast::error(format!("The snippet is still there: {error}")), window, cx)
                                 }
                                 this.load_snippets(cx)
                             })),
-                    ),
+                    )),
             );
         }
         let snippets = snippets.row(
@@ -368,8 +368,8 @@ impl SettingsPane {
                 .px(px(14.))
                 .py(px(10.))
                 .gap(px(8.))
-                .child(div().flex_none().w(px(140.)).child(field(&self.fields.shortcut, None, cx)))
-                .child(div().flex_1().min_w(px(180.)).child(field(&self.fields.snippet, None, cx)))
+                .child(div().flex_none().w(px(140.)).child(slash_field(&self.fields.shortcut, cx)))
+                .child(div().flex_1().min_w(px(180.)).child(entry(&self.fields.snippet, None, cx)))
                 .child(button("add-snippet", if replaces { "Replace" } else { "Add" }).disabled(!ready).on_click(cx.listener(|this, _, window, cx| this.add_snippet(window, cx)))),
         );
         vec![writing.into_any_element(), quick.into_any_element(), download.into_any_element(), snippets.into_any_element()]
@@ -416,10 +416,10 @@ impl SettingsPane {
             .note("Keywords and chats set to always notify still come through.")
             .row(toggle("focus", "Focus hours", "No notifications during these hours, every day", s.focus_hours, |s, on| s.focus_hours = on, cx))
             .when(s.focus_hours, |c| {
-                c.row(setting("From", "", stepper("focus-from", "From", hour(from), move |by, _, cx| change(cx, |s| s.focus_from = turn(from, by)), cx), cx)).row(setting(
+                c.row(setting("From", "", stepper("focus-from", "From", ["earlier", "later"], hour(from), move |by, _, cx| change(cx, |s| s.focus_from = turn(from, by)), cx), cx)).row(setting(
                     "To",
                     if from == to { "The same hour twice means never" } else if from > to { "The next morning" } else { "" },
-                    stepper("focus-to", "To", hour(to), move |by, _, cx| change(cx, |s| s.focus_to = turn(to, by)), cx),
+                    stepper("focus-to", "To", ["earlier", "later"], hour(to), move |by, _, cx| change(cx, |s| s.focus_to = turn(to, by)), cx),
                     cx,
                 ))
             });
@@ -442,7 +442,7 @@ impl SettingsPane {
                     .px(px(14.))
                     .py(px(10.))
                     .gap(px(8.))
-                    .child(grow().child(field(&self.fields.keyword, None, cx)))
+                    .child(grow().child(entry(&self.fields.keyword, None, cx)))
                     .child(button("add-keyword", "Add").disabled(new.is_empty()).on_click(cx.listener(|this, _, window, cx| this.add_keyword(window, cx)))),
             );
         vec![what.into_any_element(), hours.into_any_element(), keywords.into_any_element()]
@@ -590,6 +590,20 @@ const CREDITS: &[(&str, &str, &str, Option<&str>)] = &[
     ("qrcode", "Draws the code you scan", "MIT or Apache 2.0", None),
     ("ring", "Protects the passcode", "Apache 2.0 and ISC", None),
 ];
+
+/// The field for a shortcut, with the slash that calls it always in front.
+fn slash_field(input: &gpui::Entity<InputState>, cx: &App) -> gpui::Div {
+    let t = &cx.look().t;
+    row()
+        .h(px(STRIP))
+        .w_full()
+        .pl(px(10.))
+        .rounded(px(9.))
+        .bg(t.field)
+        .text_size(px(13.))
+        .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_color(t.accent_ink).child("/"))
+        .child(grow().child(Input::new(input).appearance(false).bordered(false).pl(px(1.))))
+}
 
 fn choose_reaction(slot: usize, at: gpui::Bounds<gpui::Pixels>, window: &mut Window, cx: &mut App) {
     let picker = cx.new(|cx| Picker::new(false, window, cx));
