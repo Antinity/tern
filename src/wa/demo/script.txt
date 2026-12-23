@@ -1,0 +1,907 @@
+# The offline account. Format, read by seed.rs:
+#   person  key | name | phone | avatar | about        (no name: not in the address book)
+#   == key | group name                                 starts a chat (a person key is a direct chat)
+#   %option value                                       chat settings
+#   @3 18:20   three days ago at 18:20                  @-40  forty minutes ago
+#   who flags: text                                     flags: id= re= star pin fwd del kept tagme pending failed away broken
+#   who: !kind a ; b | caption                          everything that is not text
+#   + emoji who who                                     reactions to the line above
+#   ? option = who who                                  poll votes
+#   < earlier text                                      what the line above said before it was edited
+
+person lena | Lena Vos | 31600000114 | crab | Runs on coffee and spite
+person tomek | Tomasz Zieliński | 31600000127 | | At work until 17:30
+person aisha | Aisha Rahman | 31600000139 | bar | ✨
+person noor | Noor Haddad | 31600000142 | cat | somewhere between a deadline and a nap
+person mam | Mam | 31600000151 |  | Hey there! I am using WhatsApp.
+person pap | Pap | 31600000152 | | Bellen is sneller
+person joris | Joris | 31600000153 | raccoon | 🚴 Ghent
+person oma | Oma Truus | 31600000154 | | 
+person priya | Priya Raman | 447700900118 | owl | Maps, mostly
+person daniel | Daniel Osei | 447700900131 | astronaut | On a wall somewhere
+person yuki | Yuki Tanaka | 447700900145 | frog | 京都 ⇄ London
+person omar | Omar Khalil | 447700900162 | earthrise | الحمد لله
+person visser | Tandartspraktijk Visser | 31600000171 | | Mon–Fri 08:00–17:00. For emergencies please call.
+person sofia | Sofia Marchetti | 31600000183 | bread | Bakery open Wed–Sun
+person hendrik | Hendrik Bakker (landlord) | 31600000190 | |
+person bike | Fietsenmaker Oost | 31600000196 | | Repairs while you wait, mostly
+person elif | Elif Demir | 447700900177 | | Reading: The Dispossessed
+person desk | | 31600000208 | |
+person caleb | Caleb Brooks | 12125550142 | pug | Brooklyn, dog dad
+person ingrid | Ingrid Solberg | 447700900189 | | Out of office, out of signal
+person mateus | Mateus Carvalho | 31600000215 | | Vizinho do 2º andar
+person grace | Grace Adeyemi | 447700900193 | | Alto, second row
+person bas | Bas de Groot | 31600000222 | | Belay is on
+person chiara | Chiara Lombardi | 31600000229 | berlin | Berlin → Amsterdam
+person kwame | Kwame Mensah | 447700900204 | | Backend. Please send logs.
+person hannah | Hannah Fischer | 447700900211 | | In meetings
+person luca | Luca Moretti | 447700900218 |  | Design, type, cycling
+
+== flat | Kanaalstraat 14 🏠
+%pin 3
+%members lena* tomek aisha me
+%about Rent on the 1st. Bins on Tuesday night. Be kind to the washing machine.
+%avatar engine
+%unread 3
+%folder 1
+%replies on it / haha fair / I can do that after work / sure, thanks 🙏 / who has the spare key though?
+@34 18:02
+lena: !notice Lena Vos created group “Kanaalstraat 14 🏠”
+lena: !notice Lena Vos added you
+lena: ok new group because the old one had three people who moved out in 2023 in it
+tomek: rest in peace old group
+aisha: we never got Jonas to pay the internet did we
+lena: we did not
+me: I still have his rice cooker, I consider us even
++ 😂 lena tomek aisha
+tomek: that rice cooker is better than all of us
+lena pin id=rules: *House basics*\n- Rent on the _1st_\n- Bins out *Tuesday night*, not Wednesday morning\n- Washing machine: `40°`, never more\n- Guests more than two nights? Just say so here
++ 👍 tomek aisha me
+aisha: what happens at 41
+lena: we don't talk about 41
+@32 08:15
+tomek: who is in the shower
+tomek: it has been 25 minutes
+aisha: a queen
+tomek: a queen with a 9 o'clock meeting in my way
+aisha: 2 min!!
+@31 19:40
+me: Pasta for whoever is home, about 20 min
+lena: yes please
+aisha: at my sister's 😭 save me a box
+me: !img venue | Found this place on the way back, two streets from us. Friday?
++ 😍 lena aisha
++ 🔥 tomek
+lena: that sign alone
+tomek: I'm in if they have non-alcoholic beer
+aisha: YES friday
+@29 21:12
+lena: friday it is, table for four at 20:00
+tomek: booked under what name
+lena: "the rice cooker"
+me: Perfect
+@28 23:48
+aisha: home! that was so good
+aisha: !sticker cat
+lena: go to sleep
+tomek: my ears are still ringing
+me: Transfer me 14.50 each when you're up, no rush
++ 👍 lena tomek aisha
+@27 11:20
+tomek: paid
+aisha: paid
+lena: paid, and paid you back for the light bulbs
+me: You legends
+@26 20:31
+lena: bins!!
+tomek: doing it
+tomek: done. someone put a whole lamp in the paper
+aisha: it was a paper lamp
+tomek: aisha
+@24 17:05
+lena id=boiler: The boiler is making the noise again. Like a kettle that hates you
+me: Same as in March?
+lena: worse, there's a second note now
+tomek: !voice 1
+aisha: did you just record the boiler
+tomek: evidence
+me re=boiler: I'll message Hendrik
++ 🙏 lena aisha
+@23 09:14
+me: He's sending someone Thursday between 8 and 12
+lena: I can be home until 11
+tomek: I work from home that day, I'll stay
+@21 12:26
+tomek: boiler guy came. It was a valve. He called it "a classic"
+lena: a classic!
+tomek: he also admired the rice cooker
+@20 18:45
+aisha: is anyone using the big pan tonight
+me: All yours
+aisha: making maqluba, there will be far too much
+lena: there is no such thing
+aisha: !img bread | and bread from Sofia downstairs of my work
++ 🤤 tomek me
+tomek: running home
+@19 07:58
+lena: thank you for dinner aisha, I had the leftovers for breakfast and I regret nothing
+aisha: ❤️
+@18 21:04
+me: Internet is down for everyone or just me?
+tomek: everyone. I restarted the box, give it 3 min
+lena: it's back
+me: Back here too
+tomek: you're welcome, that will be one beer
+@17 16:33
+aisha: package for lena is with the neighbour at 12
+lena: 🙏🙏
+@16 19:00
+lena id=poll: !poll 0 New kitchen table: which one? ; Round oak, €180 ; The long white one, €140 ; Keep the wobbly one
+? Round oak, €180 = lena me aisha
+? Keep the wobbly one = tomek
+tomek: the wobble has character
+lena: the wobble spilled soup on my laptop
+tomek: character
+me: Round oak wins, 3 to 1. Democracy
++ 🎉 lena
++ 😢 tomek
+@15 10:12
+lena: ordered! delivery is two weeks
+aisha: do we have to carry it up ourselves
+lena: ...yes
+aisha: I have a thing that day
+lena: I haven't said what day
+aisha: whichever day
++ 😂 me tomek lena
+@14 22:15
+tomek: whoever comes home last please lock the *top* lock too
+me: That's me, will do
+@13 13:37
+me fwd: Water will be shut off on Kanaalstraat 2–40 this Friday from 09:00 to 13:00 for maintenance. Please fill some bottles in advance.
+lena: of course on my day off
+tomek: filling the rice cooker as we speak
+@12 18:20
+aisha: ok who ate my yoghurt
+aisha: it had my name on it
+aisha: my NAME
+tomek: not me I'm scared of yoghurt
+lena: 👀
+me del: It was me. I owe you two
+aisha: I saw that before you deleted it
+me: Fine. It was me. I owe you two
++ 😂 lena tomek
+@11 08:40
+me: !img frog | Someone is living in the plant pot on the balcony
+lena: HELLO
+aisha: do not let tomek name it
+tomek: his name is Gerrit
++ 🐸 lena aisha me
+aisha: well that's that then
+@10 20:50
+lena: Reminder that my brother stays over Friday and Saturday, he takes the sofa
+tomek: does he play fifa
+lena: badly
+tomek: excellent
+@9 19:22
+tomek id=bill: !doc energy-december.pdf 2 | Energy bill for December, lower than last year
+me: Lower? With that boiler?
+tomek: the valve. a classic.
+lena: so what do we each owe
+tomek: ```\ntotal      186.40\nper person  46.60\nlena        -8.00  (bulbs)\n```
+aisha: I love that you made a table
++ 🤓 lena
+@8 23:10
+lena: whoever is playing the same song for the fifth time
+aisha: it's a good song
+aisha: !audio harbour-lights.ogg
+lena: ok it is a good song
+@7 12:05
+me: At the hardware store, need anything?
+lena: felt pads for the table legs
+tomek: a new personality for the front door, it squeaks
+me: WD-40 it is
+@6 18:30
+tomek: table arrives *tomorrow between 17:00 and 19:00*
+lena: all hands
+aisha: my thing has been cancelled
+aisha: unfortunately
++ 😂 me lena tomek
+@5 18:52
+tomek: !video launch | Us getting the table up the stairs, dramatisation
++ 😂 lena aisha me
+lena: accurate
+aisha: my back filed a complaint
+me: It looks SO good though
+tomek: it does not wobble. I feel nothing
+lena: !gif raccoon
+@5 22:41
+aisha: first dinner on it was perfect, thank you all ❤️
++ ❤️ lena me tomek
+@4 09:30
+lena: ~I'll be home for dinner~ never mind, late shift
+me: I'll keep a plate
+lena: you are the reason I believe in people
+@3 17:48
+tomek id=xmas: Christmas plan: I'm in Kraków from the 27th until the 3rd
+< Christmas plan: I'm in Kraków from the 24th until the 3rd
+aisha: I'm here the whole time!
+lena: Groningen on the 25th, back on the 26th
+me: At my parents' on the 25th, otherwise here
+aisha: so the 26th we have a house again
+lena id=dinner: !event 3 18:30 Second Christmas Day dinner ; Our new table ; Everyone brings one dish. Tomek brings the rice cooker.
++ 🎄 me aisha tomek
+@2 20:15
+aisha: I'm making the lentil soup and the thing with pomegranate
+tomek: rice cooker reporting for duty
+me re=dinner: I'll do dessert. No raisins, I remember
+lena: I have never loved you more
+@2 22:03
+tomek: > Everyone brings one dish\ndoes a crate of beer count as a dish
+lena: it counts as a beverage dish
+tomek: accepted
+@1 08:20
+lena: recycling is full again, how
+me: Table cardboard. I'll take it down tonight
+@1 19:05
+me: Cardboard gone
+me star: The code for the bike shed changed, it's on the fridge now and not in here
+tomek: security 👏
+aisha: 1. go to fridge\n2. read code\n3. forget code\n4. repeat
+@-190
+lena: has anyone seen my grey scarf
+aisha: chair in the hallway?
+lena: YES thank you
+me: Going to the market in a bit, anything?
+aisha: coriander and those small potatoes
+@-26
+tomek: found a parking ticket on the bike. on the BIKE
+lena: how
+tomek: !img engine | Also this is in the window of the shop at number 9. I need it
+
+== noor
+%pin 2
+%fav
+%look Rose Curl Gradient
+%unread 2
+%folder 1
+%replies Haha of course you did / Miss you. Dinner tomorrow? / Okay but only if you bring the good snacks 🙃 / Wait, tell me everything / I'm on the tram, two stops, hold that thought / Love this. Send a photo when you're there
+@40 12:14
+noor: hi it's Noor! new phone, new number, same problems
+me: Saved. Which problems specifically
+noor: the thesis one and the plant one
+me: The plant is still alive?
+noor: define alive
+@39 20:20
+me: Did you eat something today that isn't toast
+noor: toast with *things*
+me: What things
+noor: more toast
++ 😂 me
+@37 09:02
+noor: good morning, the library opens at 9 and I am here at 9, this is my personality now
+me: Proud of you
+noor: there's a man already asleep
+@36 18:44
+me: How many words
+noor: 412
+me: That's 412 more than yesterday
+noor: yesterday I deleted 600
+me: Net progress is a social construct
++ ❤️ noor
+@34 22:10
+noor: are you awake
+me: Yes
+noor: is it "none of them is" or "none of them are"
+me: Both are fine
+noor: that is the worst possible answer
+@33 13:25
+noor: !img spacewalk | me leaving the library after six hours
++ 😂 me
+me: Look at you, touching sky
+@31 23:20
+me: Thought you'd like the place with the neon sign, we're going back soon
+noor: take me take me
+@30 17:15
+noor: my supervisor said "interesting"
+me: Good interesting or academic interesting
+noor: he paused before it
+me: Oh no
+noor: a long pause
+@29 10:40
+me: Coffee at 3? I'm near your building
+noor: yes!! the one with the bad chairs
+me: The bad chairs, 15:00
+@29 16:58
+noor: that helped a lot, thank you for listening to me say "framework" forty times
+me: Forty-three
+noor: 🖤
+@27 21:33
+noor: !voice 2
+me: You sound like someone who found a chapter structure
+noor: I DID
+me: !gif fireworks
+@26 08:12
+noor id=tram: tram is standing still because a swan is on the tracks
+me: Give the swan my regards
+noor: it's looking at me
+noor: the driver got out to negotiate
+me: Updates please
+noor: the swan has won
++ 🦢 me
+@24 19:30
+me: Watching the documentary you sent, it's great
+noor: the part with the lighthouse keeper!
+me: I'm crying a normal amount
+@23 12:00
+noor: lunch: falafel. mood: improved. words: 1,204
+me: Those are three excellent numbers
+noor: only one of them is a number
+me: And yet
+@22 21:48
+noor star id=flight: Booked it! Lisbon, 14 to 19 February ✈️
+me: YES
+me: Is it the flight that leaves at an inhuman hour
+noor: 06:40
+me: So yes
++ 😭 noor
+@22 21:59
+noor: https://example.com/lisbon/miradouros \nstart here, I want to see all of these
+me: That's eleven viewpoints in five days
+noor: my knees are ready
+@21 15:20
+noor: !link https://example.com/stay/alfama-attic ; Attic with a terrace in Alfama ; Two beds, river view, 74 steps and no lift. ; dusk | what about this one https://example.com/stay/alfama-attic
+me: 74 steps
+noor: you climb walls for FUN
+me: Fair. Book it
+noor: booking!!
+@19 09:45
+me: How's the plant
+noor: it has a new leaf
+me: No way
+noor: I told it about Lisbon
+@18 20:02
+noor id=recipe: ok your mother's soup. how long do the onions go
+me re=recipe: Until you think they're done, then ten more minutes
+noor: that is not a time
+me: That's what she told me
+noor: !img bread | soup: 9/10. bread: from a professional
+me: 😍
+@17 22:37
+noor: can't sleep. tell me something boring
+me: The European standard for paper sizes is ISO 216. Each size is the previous one folded in half, and the ratio of the sides is the square root of two, so nothing is ever cropped when you scale it. An A0 sheet is exactly one square metre. That means one A4 sheet of normal 80 gram paper weighs almost exactly five grams, which is why you can weigh a stack of paper to count it. There is also a B series, which sits between the A sizes, and a C series, which exists only so that envelopes fit around the A series. An A4 letter goes into a C4 envelope flat, a C5 envelope folded once, and a C6 envelope folded twice. Some countries still use letter and legal instead, and their sheets don't fold into each other at all, which I think about more often than I should.
+noor: that was so interesting that now I'm awake
+me: Sorry
+noor: tell me about the C series
+@16 11:11
+noor: make a wish
+me: Done
+noor: was it the thesis
+me: It was obviously the thesis
+@15 17:55
+noor: !doc chapter-3-draft.pdf 3 | be honest but be nice about it
+me: Reading tonight
+@15 23:02
+me id=notes: Okay, read it. It's really good. Three notes:\n1. The first page starts on the second page\n2. You use "crucially" nine times\n3. The example about the harbour is the best part, move it up
+noor: NINE
+noor re=notes: 3 is so right. thank you thank you
++ ❤️ me
+@14 09:30
+noor: moved the harbour up. it changed everything
+me: Told you
+noor: insufferable
+@13 18:18
+me: Forgot my charger at yours
+noor: it's keeping mine company
+me: Tomorrow?
+noor: tomorrow
+@12 21:06
+noor: !call Voice call · 34 min
+noor: ok I feel better now
+me: Good. Drink water
+noor: yes mum
+@11 14:40
+me: !loc 52.3702,4.8952 ; Café De Tuin ; Second floor, by the window | 
+me: Upstairs, I have the table by the window
+noor: 4 min!
+noor: ok 9
+@10 08:50
+noor: 🥐
+me: ☕
+noor: 🥐🥐
+me: ❤️
+@9 22:22
+noor: do you think swans remember faces
+me: Yes
+noor: ok good night
+@8 12:45
+me: Got the tickets for Saturday, row F
+noor: you're the best person in this chat
+me: There are two of us
+noor: and I said what I said
+@7 19:15
+noor: !once
+me: Seen. Excellent hat
+noor: nobody else can ever know about the hat
+@6 10:05
+noor: supervisor said "this is good work"
+me: NO PAUSE?
+noor: NO PAUSE
+me: !sticker frog
++ 🎉 noor
+@5 20:49
+me: What are you bringing to your parents
+noor: my laundry
+me: Traditional
+@5 21:30
+noor: my dad asked if you still climb "the plastic mountain"
+me: Tell him the plastic mountain says hello
+noor: he laughed for a full minute
+@4 08:25
+me: Did the train leave on time?
+noor: early. EARLY. I ran
+me: And?
+noor: and now I have a seat and no breath
++ 👏 me
+@4 16:16
+noor: they have those almond things at the market again
+me: How many did you buy
+noor: a responsible number
+noor: twelve
+@3 21:30
+me: Lisbon forecast for February says 16 degrees and sun
+noor: I'm going to be unbearable about this
+me: You already are
++ 💅 noor
+@2 13:08
+noor: submitted. the whole draft. it's gone
+me: NOOR
+me: I'm so proud of you!!
++ 🥹 noor
+noor: I don't know what to do with my hands
+me: Hold a croissant
+@1 18:40
+me: Celebrating tomorrow, you pick
+noor: the place with the neon
+me: Obviously
+noor: 20:00? I want the corner table
+me: Booked
+@-75
+me: Leaving the market, got you something small
+noor: what is it
+me: You'll see at 20:00
+@-12
+noor: that is cruel
+noor: is it the almond things. say yes
+
+== family | Janssen & co
+%pin 1
+%members mam* pap joris oma me
+%about Voor foto's, verjaardagen en wie er wanneer komt eten
+%avatar fireworks
+%fav
+%replies ❤️ / Gezellig! / Goed idee schat / 👍 / Ik zeg het tegen papa
+@12 19:10
+mam: Who is coming home for Christmas and on which day? I need to know for the shopping
+joris: 24th evening until the 26th
+me: The 25th, whole day!
+pap: I live here
++ 😂 me joris mam
+@12 19:32
+oma: Dag allemaal ik heb een nieuwe bril
+mam: Mooi mam! Stuur eens een foto
+oma: Hoe
+@10 14:20
+joris: !img launch | Sunrise ride, this was behind the lighthouse. Something launched??
++ 😮 mam me
+pap: Nice. Were you wearing lights
+joris: yes dad
+@6 11:00
+mam: !doc boodschappen-kerst.csv 0 | The list so far, add what I forgot
+me: Added oat milk and "something green"
+pap: added cheese
+mam: There were already three cheeses
+pap: added a fourth
++ 🧀 joris me
+@3 20:05
+oma: !voice 3
+mam: Lief mam ❤️
+me: Tot vrijdag oma! Ik haal je op om 11 uur
+oma: 👍👍👍👍
+@1 17:25
+joris: train is at 16:12, can someone pick me up
+pap: Yes. Platform side, not the kiosk side
+joris: that was ONE time
+@-150
+mam: Don't forget the folding chairs, we are with nine
+me: Two in my car already
+
+== climb | Thursday Boulderers 🧗
+%members daniel* bas chiara me lena
+%about Thursdays 19:00, hall Oost. Shoes in the bin if you lent them. New people always welcome.
+%avatar dusk
+%unread 4
+%folder 2
+%replies See you at the wall / count me in / fingers still recovering, but yes / 💪
+@20 21:40
+daniel: Good session. The green one on the overhang is a *sandbag* and I will not be taking questions
+bas: it's a 5
+daniel: I said no questions
+chiara: !gif goat
++ 😂 me bas lena
+@13 09:05
+chiara: Weekend outside? Forecast is dry in the Ardennes
+bas: yes
+me: Yes!! I can drive, three seats
+lena: seat 1
+daniel: seat 2, I bring the pads
+@9 18:20
+chiara: !img goat |
+chiara: !img frog |
+chiara: !img raccoon |
+chiara: !img dusk |
+chiara: !img owl |
++ ❤️ me lena bas daniel
+chiara: Number three took our bread
+bas: what a weekend
+me: The raccoon was the strongest climber there
++ 😂 chiara daniel
+lena: my forearms are soup
+@8 12:30
+daniel away id=topo: !doc ardennes-topo.pdf 4 | Topo with the lines we did marked
+bas: !contact Rocher Climbing Shop ; +31 6 0000 0312
+bas: ask for the shoes in the back, 20% off
+@6 20:11
+daniel pin id=next: !poll 1 Next Thursday, which hall? ; Oost, as always ; The new one in Noord ; Rest week 🛌
+? Oost, as always = bas lena
+? The new one in Noord = daniel chiara me
+@5 08:45
+chiara: Noord it is! They open at 10 and it's emptier after 20:00
+@2 21:20
+bas: !notice Bas de Groot changed the group description
+daniel: Bringing two friends from work, both beginners, be nice to them
+bas: I'm always nice
+daniel: you laughed at me for an hour
+bas: nicely
+bas del kept: I brought a cushion for you once
+@-55
+chiara: Doors code tomorrow is on the booking mail
+daniel id=who: Who can belay on the small wall? One of the beginners wants to try a rope
+bas: my shoulder says no
+lena: I'm late, 20:15 or so
+daniel tagme: @me could you do it? You explained it so well last time
+
+== work | Harbour Map · launch
+%members priya* kwame hannah* luca me
+%about Public launch 14 January. Decisions go in the document, not in here.
+%avatar launch
+%mute
+%unread 6
+%alert MentionsOnly
+%folder 2
+%replies Noted, thanks / Can you add it to the doc? / 👀 looking / Works for me
+@16 09:30
+hannah: Morning all. Launch date is fixed: *14 January*, 10:00
+luca: 🎉
+kwame: staging has the new tiles since last night
+@15 14:12
+priya: !img spacewalk | The hero image proposal. Is it too much?
+luca: it's exactly enough
+hannah: Legal says we may use it, public domain
+@13 11:03
+kwame id=bug: Tiles north of 60° load twice. Found it:\n```\nlet key = (z, x, y);\ncache.entry(key).or_insert_with(|| fetch(key));\n```\nthe old code fetched *before* looking in the cache
+me: Nice catch. Does it need a migration?
+kwame re=bug: no, clearing the cache is enough
++ 👏 priya me luca
+@9 16:40
+luca: !link https://example.com/harbour-map/preview ; Harbour Map preview ; Every ship, buoy and ferry in the port, live. ; launch | New preview is up: https://example.com/harbour-map/preview
+priya: The ferry lines are beautiful
+me: On a phone the legend covers the zoom buttons
+luca: ah. fixing
+@7 10:15
+hannah fwd: Press kit: please send your one-line bio before Friday. Two sentences is not one line, Luca.
+luca: noted. and noted.
+@6 15:55
+me: !doc launch-checklist.pdf 3 | Checklist, everything in *bold* is still open
+priya: Took 4 and 7
+kwame: 2, 3, 9
+@2 13:20
+kwame: load test: 1,900 requests per second, 38 ms at the 95th percentile
++ 🚀 me priya hannah luca
+@1 16:48
+priya: Freeze starts tomorrow at noon. Only fixes after that
+@-140
+luca: last icon set is in
+luca: @kwame can you deploy the preview once more?
+kwame: running
+kwame: done, 4 min
+hannah: Great work everyone. Go and have a holiday
+priya: !sticker owl
+
+== priya
+%fav
+%unread 2
+%replies Perfect, thank you! / Let me check and get back to you / Haha, yes. Exactly that / I'll put it in the doc
+@11 09:20
+priya: Do you have ten minutes before the review?
+me: Yes, now is good
+priya: !call Voice call · 11 min
+@4 17:32
+priya: Your legend fix made it into the release notes 🙂
+me: My mother will be thrilled
+@1 12:10
+me: Do you still need the ferry data for 2025?
+priya: Yes please, whenever you have it
+me: !doc ferries-2025.csv 0 |
++ 🙏 priya
+@-48
+priya: Thank you! One question: is the column called "delay" in minutes or seconds?
+priya: Kwame and I have a small bet going
+
+== daniel
+%draft I can bring the second rope, but only if you
+%replies Ha! Bring tape / I'll drive, you do snacks / Deal / My fingers hurt just reading that
+@19 19:22
+daniel: did you take my chalk bag
+me: The blue one? It's in my car
+daniel: traitor
+me: You left it on MY bag
+@8 08:10
+daniel: ow. everything. ow
+me: Same. Stairs are a sport now
+daniel: !voice 1
+@3 20:40
+me: Noord on Thursday, want a lift?
+daniel: yes! 18:30 at the corner?
+me: 18:30
++ 👍 daniel
+@1 21:15
+daniel: do we have a second rope?
+
+== yuki
+%marked
+%replies なるほど! / Okay, that made my morning / Sending you matcha as payment / Let me ask my sister
+@25 08:03
+yuki: Good morning from Kyoto! It is 16:03 here and I just had the best noodles
+me: It's 8 in the morning and I have a banana
+yuki: also valid
+@15 07:40
+yuki: 今日はとても寒いです。Snow on the temple roof!
+me: Photo please!!
+yuki: phone was at home, it only exists in my memory now
+yuki broken: !img venue | but the bar downstairs is warm
+@5 09:18
+yuki: I land on 3 January in the evening. Are you free that weekend?
+me: Completely free. Sofa is yours
+yuki: !sticker astronaut
++ 😂 me
+@1 08:55
+yuki: Do you want anything from here? Knife, tea, strange crisps?
+yuki: The crisps are wasabi and strawberry. Together.
+
+== omar
+%replies إن شاء الله / تمام يا صديقي / Haha, my mother says hello / See you there
+@14 18:00
+omar: مساء الخير! كيف حالك؟ اشتقنا لكم كثيراً
+me: مساء النور! أنا بخير، وأنت؟
+omar: الحمد لله. My Dutch teacher says I may only text you in Dutch from now on
+me: Goed idee
+omar: ik begrijp het niet
++ 😂 me
+@7 20:25
+omar: متى نلتقي؟ أمي تريد أن تطبخ لك مقلوبة يوم السبت الساعة 19:00
+me: Saturday 19:00, yes! What can I bring?
+omar: only your stomach
+@4 22:50
+omar: شكراً على الزيارة 🌙
+me: Tell her it was the best meal of the year. I mean it
+omar: she already knows
+
+== caleb
+%ephemeral 604800
+%replies lol / On my way to the park with the beast, talk later / Tell your mom I said hi! / No way
+@6 23:14
+me: !notice You turned on disappearing messages. New messages will disappear from this chat after 7 days.
+caleb: ok so when are you finally visiting
+me: Spring! Tickets are awful right now
+caleb: Biscuit has learned to open the fridge
+me: The pug?? How
+caleb: !img pug | look at this face and tell me it isn't guilty
++ 😂 me
+@2 03:20
+caleb: !call missed Missed voice call
+caleb: ignore that, sat on my phone
+@1 22:40
+me failed: Look what I found in the attic: the postcard you sent from Coney Island in 2009!
+
+== ingrid
+%replies Fjord says hi / Ja! / Pack wool. More wool than that / I'll ask the neighbour about the boat
+@17 16:30
+ingrid: The cabin is free from 6 to 9 March if you want it 🌲
+me: Yes yes yes
+ingrid: !loc 60.8608,7.1118 ; The cabin ; Last house before the lake, the key is under the blue boat |
+ingrid star: The road is closed after 22:00 when it snows, so come early
+@16 09:12
+ingrid: !invite Cabin weekend 🌲 ; Kf8mQ2ZtV0xWc7RbN4yLpA ; For everyone who is coming in March
+me: Joining tonight
+@3 13:44
+ingrid away: !video note | First snow! Well. Weather, at least
+me: What a sound
+ingrid: we call that a light breeze
+
+== sofia
+%replies Saved you one 🍞 / Come before 11, they go fast / Grazie! / The starter is alive and angry
+@10 07:15
+sofia: Good morning! Your order is ready: two sourdough, one focaccia
+me: On my way, thank you!
+@4 16:02
+me: Could I order for the 24th? Three sourdough and the almond biscuits
+sofia: Of course! Pick up between 8 and 12
+me: You're a star
+sofia: !img bread | Practising the big ones for Christmas
++ 😍 me
+
+== mateus
+%replies Boa! / The cat says thanks / Top, obrigado! / I'm home after six
+@9 18:36
+mateus: Hi neighbour! Could you feed Bolota from the 28th to the 30th?
+me: With pleasure. Same amount as last time?
+mateus: Yes. She will tell you it isn't enough. She lies
+mateus: !voice 3
+@8 08:02
+me: Key works, just checked
++ 👍 mateus
+
+== grace
+%replies Lovely, see you Sunday / Bring the blue folder / 🎶 / I'll tell the others
+@8 20:55
+grace: Rehearsal moves to Sunday 15:00, the church is being painted
+me: Thanks! Same songs?
+grace: The same, and the Rutter from the top
+@-5
+me pending: I'll be ten minutes late on Sunday, could you save me a seat in the back?
+
+== hendrik
+%note Rent goes up 2.1% in July, agreed on the phone in November. He prefers calls before 18:00.
+%replies Ok / I will look into it / Call me tomorrow please / Received, thank you
+@23 09:01
+me: Good morning Hendrik, the boiler at number 14 is making a loud noise again. Could someone have a look?
+hendrik: Good morning. I send Mr. Postma on Thursday between 8 and 12
+me: Thank you, someone will be home
+@21 17:10
+hendrik: Postma says it was the valve. Repaired
+@2 10:30
+hendrik: !unsupported
+
+== visser
+@12 10:00
+visser: Dear patient, this is a reminder of your check-up on 12 January at 09:20. Reply YES to confirm.
+me: YES
+visser: Thank you, your appointment is confirmed.
+
+== bike
+%unread 1
+%replies Yes, open until 18:00 / That will be 25 euro / Tomorrow is possible
+@2 11:45
+me: Hi! Is the black Gazelle ready? Name is Janssen
+bike: Tomorrow. Waiting for the chain
+@-240
+bike: It's ready! New chain and brake pads, €48. Open until 18:00
+
+== self
+@13 22:48
+me star: Gift ideas: linen apron (mam), headlamp (Joris), that book about lighthouses (Noor)
+@7 09:15
+me: https://example.com/lighthouses
+@1 23:05
+me: - passport ✅\n- call the insurance\n- return Jonas's rice cooker?? no
+
+== gift | Shhh: Noor turns 30 🎁
+%lock
+%members yuki me* aisha elif
+%about Do not forward. Do not screenshot. Do not tell Noor.
+%replies 🤫 / She suspects nothing / I'm in / Brilliant
+@6 21:00
+me: !notice You created group “Shhh: Noor turns 30 🎁”
+me: Okay. 9 January. The plan is the boat
+aisha: THE BOAT
+elif: How many people fit?
+me: Twelve, and one cake
+yuki: I'm back by then! I'll do the photos
+@4 19:47
+elif: Deposit paid, €60 each covers everything
++ 🙌 me aisha yuki
+
+== elif
+%replies Two chapters left, no spoilers / Agreed / I'll bring the biscuits
+@22 20:10
+elif: Did you get to the part with the letter?
+me: Finished it on the train and missed my stop
+elif: That's the correct way to read it
+
+== book | Slow Readers 📚
+%archive
+%members elif* noor grace me
+%about One book every two months, no guilt
+@38 19:30
+elif: Next up: _The Dispossessed_. We meet the last Sunday of January
+grace: I have read four pages and I love it
+noor: I have bought the book. That's a step
++ 📖 elif me
+
+== desk
+%archive
+@30 15:12
+desk: Hi, is the desk still available?
+me: Yes, €40, pick up in Amsterdam Oost
+desk: Can I come Saturday at 11?
+me: Saturday 11 works. I'll send the address that morning
+@28 12:01
+desk: Very happy with it, thank you!
+
+== status
+@-1230
+ingrid: !img dusk | 16:04 and the sun is already done
+@-960
+yuki: 初雪 ❄️ First snow of the year
+@-700
+sofia: !img bread | Christmas orders are open until tomorrow at noon
+@-420
+daniel: New shoes. Same mistakes.
+@-300
+me: Out of office until 2 January 🎄
+@-210
+daniel: !img goat | Thursday's guest instructor
+@-95
+joris: !img launch |
+
+== older
+a: Did you get home alright?
+b: Yes, just got in. That was a long one
+a: Good. Sleep well!
+b: You too
+a: Morning! Do you still have that ladder?
+b: Yes, it's behind the door in the shed
+a: Can I borrow it on Saturday?
+b: Of course, just text me before
+a: 🙏
+b: How was the concert?
+a: Loud. Wonderful. I lost a glove
+b: One glove is the worst number of gloves
+a: I'm aware
+b: Are you around next week?
+a: Until Wednesday, then I'm away for a few days
+b: Let's do Tuesday then
+a: Tuesday works. Usual place?
+b: Usual place, 19:30
+a: I might be five minutes late
+b: You're always five minutes late
+a: That makes it a schedule
+b: 😂
+a: Did you see the sky just now?
+b: No, what is it?
+a: Completely pink. Go to a window
+b: Oh wow
+a: Told you
+b: I'm at the shop, do you need anything?
+a: Milk and something sweet, please
+b: Define sweet
+a: Surprise me
+b: Got it
+a: You're the best
+b: I know
+a: The train is delayed, start without me
+b: We'll wait, there's bread
+a: Save me a corner piece
+b: No promises
+a: Thanks again for yesterday
+b: Any time. Really
+
+== idle
+yuki: I found the strange crisps in the airport shop. They're real
+mateus: Bolota just stared at your door for ten minutes. She misses you already
+sofia: Your order for the 24th is on the list, see you then!
+omar: أمي تسألك: هل تحب الكنافة؟
+elif: Sunday the 25th of January for the book club, does that still work for you?
+ingrid: Snow up to the window now. The boat has disappeared
+daniel: I found the second rope. It was under the first rope
+priya: It was minutes. Kwame owes me a coffee
