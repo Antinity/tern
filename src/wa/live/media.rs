@@ -368,9 +368,11 @@ impl Live {
             Ok(path) => {
                 self.keep(self.store.update_detail(&chat, &id, |d| {
                     if let Some(media) = &mut d.media {
-                        media.path = Some(path);
+                        media.path = Some(path.clone());
                     }
                 }));
+                // The message may have been deleted meanwhile.
+                self.discard(Ok(vec![path]));
                 self.emit(Out::Messages(chat));
             }
             Err(error) if asked => self.emit(Out::DownloadFailed { chat, id, error: error.to_string() }),

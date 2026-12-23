@@ -192,17 +192,17 @@ impl Live {
             }
             Event::DeleteChatUpdate(u) if !u.from_full_sync => {
                 let chat = self.canonical(&u.jid);
-                self.keep(self.store.delete_chat(&chat));
+                self.discard(self.store.delete_chat(&chat));
                 self.changed(&chat);
             }
             Event::ClearChatUpdate(u) if !u.from_full_sync => {
                 let chat = self.canonical(&u.jid);
-                self.keep(self.store.clear_chat(&chat, !u.delete_starred));
+                self.discard(self.store.clear_chat(&chat, !u.delete_starred));
                 self.changed(&chat);
             }
             Event::DeleteMessageForMeUpdate(u) => {
                 let chat = self.canonical(&u.chat_jid);
-                self.keep(self.store.delete_message(&chat, &u.message_id));
+                self.discard(self.store.delete_message(&chat, &u.message_id));
                 self.changed(&chat);
             }
 
@@ -276,7 +276,7 @@ impl Live {
                 match self.keep(self.store.message(&chat, &id)).flatten().filter(|m| !(keep && waiting(m))) {
                     // In groups admins may delete too; the server checks that they are.
                     Some(message) if message.sender == from.sender || ChatKind::of(&chat) == ChatKind::Group => {
-                        self.keep(self.store.revoke(&chat, &id, keep));
+                        self.discard(self.store.revoke(&chat, &id, keep));
                         self.changed(&chat);
                     }
                     Some(_) => {}

@@ -195,7 +195,7 @@ pub async fn run(
             },
             _ = tick.tick() => {
                 ticks += 1;
-                app.housekeeping(ticks.is_multiple_of(12));
+                app.housekeeping(ticks.is_multiple_of(12)).await;
                 let waiting = bot.is_some() && app.has_session() && !app.is_online() && !app.state.lock().fatal;
                 unreachable = if waiting { unreachable + 1 } else { 0 };
                 if unreachable == 4 {
@@ -470,27 +470,44 @@ impl Live {
         }
     }
 
-    fn housekeeping(&self, each_minute: bool) {
+    async fn housekeeping(self: &Arc<Self>, each_minute: bool) {
         if !self.me.read().jid.is_empty() {
             for due in self.keep(self.store.scheduled()).unwrap_or_default().into_iter().filter(|s| s.at <= now()) {
                 if self.keep(self.store.take_scheduled(due.id)) == Some(true) {
                     let preview = self.policy.read().link_previews;
-                    let _ = self.commands.send(Command::Send {
-                        chat: due.chat,
-                        text: due.text,
-                        quote: due.quote,
-                        mentions: due.mentions,
-                        preview,
-                    });
+                    // Not through the queue, where closing the app could come before it.
+                    self.launch(Command::Send { chat: due.chat, text: due.text, quote: due.quote, mentions: due.mentions, preview }).await;
                 }
             }
         }
-        if each_minute && self.keep(self.store.purge_expired()).unwrap_or(0) > 0 {
-            for chat in self.keep(self.store.chats(&self.me())).unwrap_or_default().into_iter().filter(|c| c.ephemeral > 0) {
-                self.emit(Out::Messages(chat.jid));
+        if each_minute && let Some((chats, files)) = self.keep(self.store.purge_expired()) && !chats.is_empty() {
+            for chat in chats {
+                self.emit(Out::Messages(chat));
             }
             self.emit(Out::Chats);
+            self.discard(Ok(files));
         }
+    }
+
+    /// Deletes files that no message uses any more. Only Tern's own copies: a very large file is
+    /// sent from where it is, and that one is the person's.
+    fn discard(self: &Arc<Self>, files: Result<Vec<String>>) {
+        let files = self.keep(files).unwrap_or_default();
+        if files.is_empty() {
+            return;
+        }
+        let app = self.clone();
+        tokio::task::spawn_blocking(move || {
+            for file in files {
+                let path = std::path::Path::new(&file);
+                if path.starts_with(app.paths.media())
+                    && app.keep(app.store.needs_file(&file)) == Some(false)
+                    && let Err(error) = std::fs::remove_file(path)
+                {
+                    log::debug!("a file could not be deleted: {error}");
+                }
+            }
+        });
     }
 }
 

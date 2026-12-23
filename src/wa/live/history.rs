@@ -62,7 +62,8 @@ pub async fn importer(app: Arc<Live>, mut queue: UnboundedReceiver<Arc<Event>>) 
 struct Batch {
     rows: Vec<NewMessage>,
     edits: Vec<(String, String, i64)>,
-    revoked: Vec<String>,
+    /// Message, and whether what it said may stay on this computer.
+    revoked: Vec<(String, bool)>,
     pinned: Vec<(String, bool)>,
     /// Message, sender, emoji, time.
     reactions: Vec<(String, String, String, i64)>,
@@ -167,8 +168,8 @@ impl Live {
             Ok(new)
         })
         .and_then(|new| {
-            for id in &batch.revoked {
-                self.store.revoke(chat, id, false)?;
+            for (id, keep) in &batch.revoked {
+                self.store.revoke(chat, id, *keep)?;
             }
             for (id, on) in &batch.pinned {
                 self.store.set_message_pinned(chat, id, *on)?;
@@ -207,7 +208,7 @@ impl Live {
                     _ => return,
                 }
             }
-            Parsed::Revoke { id } => return out.revoked.push(id),
+            Parsed::Revoke { id } => return out.revoked.push((id, !mine && self.policy.read().keep_deleted)),
             Parsed::React { id, emoji } => return out.reactions.push((id, sender, emoji, ts)),
             Parsed::Pin { id, on } => return out.pinned.push((id, on)),
             // Votes and timers come decoded, on the poll and on the conversation.

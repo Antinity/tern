@@ -349,28 +349,34 @@ impl Store {
         })
     }
 
-    pub fn clear_chat(&self, chat: &str, keep_starred: bool) -> Result<()> {
+    // Whatever deletes messages returns the files they had. Another message may still use one:
+    // ask [`Self::needs_file`] before deleting it.
+
+    pub fn clear_chat(&self, chat: &str, keep_starred: bool) -> Result<Vec<String>> {
         self.write(|tx| {
-            tx.exec("DELETE FROM messages WHERE chat = ?1 AND (starred = 0 OR ?2 = 0)", params![chat, keep_starred])?;
-            tx.exec("UPDATE chats SET unread = 0, mentions = 0 WHERE jid = ?1", [chat])
+            let files = tx.empty(chat, keep_starred)?;
+            tx.exec("UPDATE chats SET unread = 0, mentions = 0 WHERE jid = ?1", [chat])?;
+            Ok(files)
         })
     }
 
-    pub fn delete_chat(&self, chat: &str) -> Result<()> {
+    pub fn delete_chat(&self, chat: &str) -> Result<Vec<String>> {
         self.write(|tx| {
-            for sql in [
-                "DELETE FROM messages WHERE chat = ?1",
-                "DELETE FROM reactions WHERE chat = ?1",
-                "DELETE FROM votes WHERE chat = ?1",
-                "DELETE FROM receipts WHERE chat = ?1",
-                "DELETE FROM edits WHERE chat = ?1",
-                "DELETE FROM folder_chats WHERE chat = ?1",
-                "DELETE FROM chats WHERE jid = ?1",
-            ] {
-                tx.exec(sql, [chat])?;
-            }
-            Ok(())
+            let files = tx.empty(chat, false)?;
+            tx.exec("DELETE FROM folder_chats WHERE chat = ?1", [chat])?;
+            tx.exec("DELETE FROM chats WHERE jid = ?1", [chat])?;
+            Ok(files)
         })
+    }
+
+    /// Whether a message or the sticker tray uses this file.
+    pub fn needs_file(&self, path: &str) -> Result<bool> {
+        Ok(self.db.lock().query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE json_extract(detail, '$.media.path') IS NOT NULL \
+               AND json_extract(detail, '$.media.path') = ?1) OR EXISTS(SELECT 1 FROM stickers WHERE path = ?1)",
+            [path],
+            |r| r.get(0),
+        )?)
     }
 
     // ---- messages -------------------------------------------------------------------------
@@ -641,12 +647,12 @@ impl Store {
     }
 
     /// Marks a message deleted for everyone. `keep` leaves its content readable on this computer.
-    pub fn revoke(&self, chat: &str, id: &str, keep: bool) -> Result<()> {
+    pub fn revoke(&self, chat: &str, id: &str, keep: bool) -> Result<Vec<String>> {
         self.write(|tx| tx.revoke(chat, id, keep))
     }
 
-    pub fn delete_message(&self, chat: &str, id: &str) -> Result<()> {
-        self.exec("DELETE FROM messages WHERE chat = ?1 AND id = ?2", params![chat, id])
+    pub fn delete_message(&self, chat: &str, id: &str) -> Result<Vec<String>> {
+        self.write(|tx| Ok(tx.remove("chat = ?1 AND id = ?2", [chat, id])?.1))
     }
 
     pub fn update_detail(&self, chat: &str, id: &str, change: impl FnOnce(&mut Detail)) -> Result<()> {
@@ -684,14 +690,24 @@ impl Store {
         )
     }
 
-    /// Messages whose disappearing timer has run out.
-    pub fn purge_expired(&self) -> Result<usize> {
-        Ok(self.db.lock().execute(
-            // Written like the index `messages_expiring`, which this runs on every minute.
-            "DELETE FROM messages WHERE json_extract(detail, '$.ephemeral') IS NOT NULL \
-             AND ts + json_extract(detail, '$.ephemeral') < ?1 AND starred = 0",
-            [now()],
-        )?)
+    /// Deletes messages whose disappearing timer has run out, and status posts after their day.
+    /// Returns the chats that changed and the files.
+    pub fn purge_expired(&self) -> Result<(Vec<String>, Vec<String>)> {
+        let now = now();
+        self.write(|tx| {
+            // Written like the index `messages_expiring`, because this runs every minute.
+            let expired = "json_extract(detail, '$.ephemeral') IS NOT NULL \
+                           AND ts + json_extract(detail, '$.ephemeral') < ?1 AND starred = 0";
+            let (mut chats, mut files) = tx.remove(expired, [now])?;
+            let (statuses, more) = tx.remove("chat = 'status@broadcast' AND ts < ?1", [now - 86_400])?;
+            chats.extend(statuses);
+            files.extend(more);
+            chats.sort();
+            chats.dedup();
+            // An edit whose message never came.
+            tx.exec("DELETE FROM late WHERE ts < ?1", [now - 30 * 86_400])?;
+            Ok((chats, files))
+        })
     }
 
     // ---- people ---------------------------------------------------------------------------
@@ -1036,21 +1052,17 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Forgets downloaded files and returns their paths for deletion.
+    /// Forgets downloaded files and returns their paths for deletion. What still has to be sent
+    /// keeps its file.
     pub fn release_media(&self, chat: Option<&str>) -> Result<Vec<String>> {
+        const FREE: &str = "json_extract(detail, '$.media.path') IS NOT NULL AND (?1 IS NULL OR chat = ?1) \
+                            AND raw IS NOT NULL AND NOT (from_me = 1 AND status < 2)";
         self.write(|tx| {
             let paths = {
-                let mut q = tx.0.prepare(
-                    "SELECT json_extract(detail, '$.media.path') FROM messages \
-                     WHERE json_extract(detail, '$.media.path') IS NOT NULL AND (?1 IS NULL OR chat = ?1) AND raw IS NOT NULL",
-                )?;
+                let mut q = tx.0.prepare(&format!("SELECT json_extract(detail, '$.media.path') FROM messages WHERE {FREE}"))?;
                 q.query_map([chat], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?
             };
-            tx.exec(
-                "UPDATE messages SET detail = json_remove(detail, '$.media.path') \
-                 WHERE json_extract(detail, '$.media.path') IS NOT NULL AND (?1 IS NULL OR chat = ?1) AND raw IS NOT NULL",
-                [chat],
-            )?;
+            tx.exec(&format!("UPDATE messages SET detail = json_remove(detail, '$.media.path') WHERE {FREE}"), [chat])?;
             Ok(paths)
         })
     }
@@ -1138,7 +1150,7 @@ impl Tx<'_> {
         for (sender, ts, text, keep) in held {
             match text {
                 Some(text) if sender == m.sender => self.edit(&m.chat, &m.id, &text, ts)?,
-                None if sender == m.sender || ChatKind::of(&m.chat) == ChatKind::Group => self.revoke(&m.chat, &m.id, keep)?,
+                None if sender == m.sender || ChatKind::of(&m.chat) == ChatKind::Group => _ = self.revoke(&m.chat, &m.id, keep)?,
                 _ => {}
             }
         }
@@ -1154,16 +1166,58 @@ impl Tx<'_> {
         self.exec("UPDATE messages SET text = ?3, edited = 1 WHERE chat = ?1 AND id = ?2 AND deleted = 0", params![chat, id, text])
     }
 
-    pub fn revoke(&self, chat: &str, id: &str, keep: bool) -> Result<()> {
+    pub fn revoke(&self, chat: &str, id: &str, keep: bool) -> Result<Vec<String>> {
         if keep {
-            return self.exec("UPDATE messages SET deleted = 1 WHERE chat = ?1 AND id = ?2", params![chat, id]);
+            self.exec("UPDATE messages SET deleted = 1 WHERE chat = ?1 AND id = ?2", params![chat, id])?;
+            return Ok(vec![]);
         }
+        let file: Option<Option<String>> = self
+            .0
+            .prepare_cached("SELECT json_extract(detail, '$.media.path') FROM messages WHERE chat = ?1 AND id = ?2")?
+            .query_row([chat, id], |r| r.get(0))
+            .optional()?;
         // What it said before it was edited goes too.
         self.exec("DELETE FROM edits WHERE chat = ?1 AND id = ?2", params![chat, id])?;
         self.exec(
             "UPDATE messages SET deleted = 1, text = '', detail = '{}', thumb = NULL, raw = NULL WHERE chat = ?1 AND id = ?2",
             params![chat, id],
-        )
+        )?;
+        Ok(file.flatten().into_iter().collect())
+    }
+
+    /// Deletes the messages that match, with everything that hangs on them. Returns their chats
+    /// and files.
+    fn remove(&self, which: &str, args: impl rusqlite::Params) -> Result<(Vec<String>, Vec<String>)> {
+        let gone: Vec<(String, String, Option<String>)> = self
+            .0
+            .prepare_cached(&format!("DELETE FROM messages WHERE {which} RETURNING chat, id, json_extract(detail, '$.media.path')"))?
+            .query_map(args, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let (mut chats, mut files) = (vec![], vec![]);
+        for (chat, id, file) in gone {
+            for table in ["reactions", "votes", "receipts", "edits"] {
+                self.exec(&format!("DELETE FROM {table} WHERE chat = ?1 AND id = ?2"), [&chat, &id])?;
+            }
+            chats.push(chat);
+            files.extend(file);
+        }
+        Ok((chats, files))
+    }
+
+    /// The same for all messages of a chat, or all without a star.
+    fn empty(&self, chat: &str, keep_starred: bool) -> Result<Vec<String>> {
+        let files: Vec<Option<String>> = self
+            .0
+            .prepare_cached("DELETE FROM messages WHERE chat = ?1 AND (starred = 0 OR ?2 = 0) RETURNING json_extract(detail, '$.media.path')")?
+            .query_map(params![chat, keep_starred], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for table in ["reactions", "votes", "receipts", "edits"] {
+            self.exec(
+                &format!("DELETE FROM {table} WHERE chat = ?1 AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.chat = ?1 AND m.id = {table}.id)"),
+                [chat],
+            )?;
+        }
+        Ok(files.into_iter().flatten().collect())
     }
 
     pub fn react(&self, chat: &str, id: &str, sender: &str, emoji: &str, ts: i64) -> Result<()> {
@@ -1432,6 +1486,45 @@ mod tests {
         s.revoke(A, "2", false).unwrap();
         assert_eq!(s.message(A, "1").unwrap().unwrap().text, "secret");
         assert_eq!(s.message(A, "2").unwrap().unwrap().text, "");
+    }
+
+    #[test]
+    fn deleting_names_the_files_and_leaves_no_trace() {
+        let s = store();
+        let file = |id: &str| -> NewMessage {
+            let media = Media { path: Some(format!("C:/m/{id}.jpg")), ..Default::default() };
+            NewMessage { detail: Detail { media: Some(media), ..Default::default() }, raw: Some(vec![1]), ..msg(A, id, 1, id) }
+        };
+        for id in ["1", "2", "3", "4"] {
+            s.insert(&file(id), false, false).unwrap();
+            s.react(A, id, A, "x", 1).unwrap();
+            s.edit(A, id, "edited", 2).unwrap();
+        }
+        assert!(s.needs_file("C:/m/1.jpg").unwrap());
+        assert_eq!(s.delete_message(A, "1").unwrap(), ["C:/m/1.jpg"]);
+        assert!(!s.needs_file("C:/m/1.jpg").unwrap());
+        assert_eq!(s.revoke(A, "2", false).unwrap(), ["C:/m/2.jpg"]);
+        s.set_starred(A, "3", true).unwrap();
+        assert_eq!(s.clear_chat(A, true).unwrap(), ["C:/m/4.jpg"]);
+        assert_eq!(s.message(A, "3").unwrap().unwrap().reactions.len(), 1);
+        assert!(s.edits(A, "1").unwrap().is_empty() && s.edits(A, "4").unwrap().is_empty() && s.edits(A, "3").unwrap().len() == 1);
+        // A file that still has to go out is not free yet.
+        s.insert(&NewMessage { from_me: true, status: Delivery::Pending, ..file("5") }, false, false).unwrap();
+        assert_eq!(s.release_media(None).unwrap(), ["C:/m/3.jpg"]);
+    }
+
+    #[test]
+    fn expired_messages_and_old_statuses_go() {
+        let s = store();
+        let timed = |id: &str, ts, seconds| NewMessage { detail: Detail { ephemeral: seconds, ..Default::default() }, ..msg(A, id, ts, id) };
+        s.insert(&timed("old", now() - 100, 60), false, false).unwrap();
+        s.insert(&timed("fresh", now() - 100, 600), false, false).unwrap();
+        s.insert(&msg(A, "plain", 5, "stays"), false, false).unwrap();
+        s.insert(&msg(STATUS_CHAT, "yesterday", now() - 90_000, "x"), false, false).unwrap();
+        s.insert(&msg(STATUS_CHAT, "today", now() - 80_000, "x"), false, false).unwrap();
+        assert_eq!(s.purge_expired().unwrap().0, [A, STATUS_CHAT]);
+        assert_eq!(s.page_before(A, None, 9).unwrap().iter().map(|m| m.id.clone()).collect::<Vec<_>>(), ["plain", "fresh"]);
+        assert!(s.message(STATUS_CHAT, "yesterday").unwrap().is_none() && s.message(STATUS_CHAT, "today").unwrap().is_some());
     }
 
     #[test]

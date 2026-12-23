@@ -90,7 +90,7 @@ impl Live {
                 let Some(message) = self.keep(self.store.message(&chat, &id)).flatten() else { return Ok(()) };
                 if message.from_me && message.status <= Delivery::Pending {
                     // It never left this computer.
-                    self.keep(self.store.delete_message(&chat, &id));
+                    self.discard(self.store.delete_message(&chat, &id));
                 } else {
                     let client = self.client()?;
                     let (place, _) = self.locate(&client, &chat, &id).await?;
@@ -98,7 +98,7 @@ impl Live {
                         .revoke_message(&place.reference()?)
                         .await
                         .say("The message could not be deleted for everyone. It may be too old, or you may not be an admin.")?;
-                    self.keep(self.store.revoke(&chat, &id, false));
+                    self.discard(self.store.revoke(&chat, &id, false));
                 }
                 self.changed(&chat);
             }
@@ -107,7 +107,7 @@ impl Live {
                     Ok(client) => self.locate(&client, &chat, &id).await.ok().map(|l| (client, l)),
                     Err(_) => None,
                 };
-                self.keep(self.store.delete_message(&chat, &id));
+                self.discard(self.store.delete_message(&chat, &id));
                 self.changed(&chat);
                 if let Some((client, (place, message))) = located {
                     let when = Some(message.ts);
@@ -192,13 +192,13 @@ impl Live {
                 });
             }
             Command::Clear { chat } => {
-                self.keep(self.store.clear_chat(&chat, true));
+                self.discard(self.store.clear_chat(&chat, true));
                 self.changed(&chat);
                 let Some((client, jid)) = self.phone(&chat) else { return Ok(()) };
                 synced(client.chat_actions().clear_chat_with_options(&jid, ClearChatOptions::default().with_media(MediaDeletion::Delete), None).await);
             }
             Command::DeleteChat { chat } => {
-                self.keep(self.store.delete_chat(&chat));
+                self.discard(self.store.delete_chat(&chat));
                 self.changed(&chat);
                 let Some((client, jid)) = self.phone(&chat) else { return Ok(()) };
                 synced(client.chat_actions().delete_chat(&jid, true, None).await);

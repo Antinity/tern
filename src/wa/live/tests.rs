@@ -289,6 +289,36 @@ async fn attachments_and_forwards_are_filed_with_their_files() {
     assert_eq!(copy.detail.media, Some(media));
 }
 
+#[tokio::test]
+async fn files_go_with_the_last_message_that_uses_them() {
+    let f = fixture("files").await;
+    let source = f.root.join("notes.pdf");
+    std::fs::write(&source, b"%PDF").unwrap();
+    let upload = Upload::File { path: source.clone(), caption: String::new(), as_document: false };
+    f.app.act(Command::SendMedia { chat: MAYA.into(), upload, quote: None }).await.unwrap();
+    let sent = f.app.store.page_before(MAYA, None, 1).unwrap().pop().unwrap();
+    let copy = std::path::PathBuf::from(sent.detail.media.unwrap().path.unwrap());
+    f.app.act(Command::Forward { from: MAYA.into(), ids: vec![sent.id.clone()], to: vec![GROUP.into()] }).await.unwrap();
+    let gone = || async {
+        for _ in 0..40 {
+            if !copy.exists() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        false
+    };
+    f.app.discard(f.app.store.delete_message(MAYA, &sent.id));
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(copy.exists(), "the forwarded copy still uses it");
+    f.app.act(Command::DeleteChat { chat: GROUP.into() }).await.unwrap();
+    assert!(gone().await);
+    // The file that was attached is not Tern's to delete.
+    f.app.discard(Ok(vec![source.to_string_lossy().into_owned()]));
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(source.exists());
+}
+
 /// zlib without compressing: stored blocks between the header and the checksum.
 fn zlib(data: &[u8]) -> Vec<u8> {
     let mut out = vec![0x78, 0x01];
