@@ -1,0 +1,145 @@
+//! Dates, times and counts, the way a person would say them.
+
+use chrono::{DateTime, Datelike, Local, TimeZone, Timelike};
+
+pub fn local(ts: i64) -> DateTime<Local> {
+    Local.timestamp_opt(ts, 0).single().unwrap_or_default()
+}
+
+pub fn time(ts: i64, h24: bool) -> String {
+    let t = local(ts);
+    if h24 { t.format("%H:%M").to_string() } else { t.format("%-I:%M %p").to_string() }
+}
+
+fn days_apart(ts: i64, now: i64) -> i64 {
+    (local(now).date_naive() - local(ts).date_naive()).num_days()
+}
+
+/// The narrow stamp of a list row: a time today, then a weekday, then a date.
+pub fn row(ts: i64, now: i64, h24: bool) -> String {
+    match days_apart(ts, now) {
+        _ if ts <= 0 => String::new(),
+        ..=0 => time(ts, h24),
+        1 => "Yesterday".into(),
+        2..=6 => local(ts).format("%A").to_string(),
+        _ if local(ts).year() == local(now).year() => local(ts).format("%-d %b").to_string(),
+        _ => local(ts).format("%d/%m/%y").to_string(),
+    }
+}
+
+/// The heading above a day's messages.
+pub fn day(ts: i64, now: i64) -> String {
+    match days_apart(ts, now) {
+        ..=0 => "Today".into(),
+        1 => "Yesterday".into(),
+        2..=6 => local(ts).format("%A").to_string(),
+        _ if local(ts).year() == local(now).year() => local(ts).format("%A, %-d %B").to_string(),
+        _ => local(ts).format("%-d %B %Y").to_string(),
+    }
+}
+
+/// A full moment, for details and lists of events: "Yesterday at 14:05".
+pub fn moment(ts: i64, now: i64, h24: bool) -> String {
+    format!("{} at {}", day(ts, now), time(ts, h24))
+}
+
+pub fn last_seen(ts: i64, now: i64, h24: bool) -> String {
+    match now - ts {
+        ..60 => "last seen just now".into(),
+        s @ 60..3600 => format!("last seen {} min ago", s / 60),
+        _ => format!("last seen {}", moment(ts, now, h24).replacen("Today", "today", 1).replacen("Yesterday", "yesterday", 1)),
+    }
+}
+
+/// "in 25 min", "tomorrow at 09:00": when something will happen.
+pub fn ahead(ts: i64, now: i64, h24: bool) -> String {
+    match ts - now {
+        ..60 => "in a moment".into(),
+        s @ 60..3600 => format!("in {} min", s / 60),
+        _ => match -days_apart(ts, now) {
+            0 => format!("today at {}", time(ts, h24)),
+            1 => format!("tomorrow at {}", time(ts, h24)),
+            2..=6 => format!("{} at {}", local(ts).format("%A"), time(ts, h24)),
+            _ => format!("{} at {}", local(ts).format("%-d %b"), time(ts, h24)),
+        },
+    }
+}
+
+/// "8 hours", "1 week": how long a mute or a timer lasts.
+pub fn span(seconds: i64) -> String {
+    let (n, unit) = match seconds {
+        ..3600 => (seconds / 60, "minute"),
+        3600..86_400 => (seconds / 3600, "hour"),
+        86_400..604_800 => (seconds / 86_400, "day"),
+        604_800..2_592_000 => (seconds / 604_800, "week"),
+        2_592_000..31_536_000 => (seconds / 2_592_000, "month"),
+        _ => (seconds / 31_536_000, "year"),
+    };
+    plural(n as usize, unit)
+}
+
+pub fn plural(n: usize, one: &str) -> String {
+    if n == 1 { format!("1 {one}") } else { format!("{} {one}s", thousands(n)) }
+}
+
+pub fn thousands(n: usize) -> String {
+    let s = n.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+pub fn badge(n: u32) -> String {
+    if n > 999 { "999+".into() } else { n.to_string() }
+}
+
+/// The next time the clock shows `hour:minute`, today or tomorrow.
+pub fn next_at(hour: u32, minute: u32, now: i64) -> i64 {
+    let t = local(now);
+    let today = t.with_hour(hour).and_then(|t| t.with_minute(minute)).and_then(|t| t.with_second(0));
+    let at = today.map_or(now, |t| t.timestamp());
+    if at > now { at } else { at + 86_400 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(y: i32, m: u32, d: u32, h: u32, min: u32) -> i64 {
+        Local.with_ymd_and_hms(y, m, d, h, min, 0).unwrap().timestamp()
+    }
+
+    #[test]
+    fn rows_get_shorter_with_distance() {
+        let now = at(2026, 12, 23, 14, 0);
+        assert_eq!(row(at(2026, 12, 23, 9, 5), now, true), "09:05");
+        assert_eq!(row(at(2026, 12, 23, 13, 5), now, false), "1:05 PM");
+        assert_eq!(row(at(2026, 12, 22, 23, 59), now, true), "Yesterday");
+        assert_eq!(row(at(2026, 12, 19, 9, 0), now, true), "Saturday");
+        assert_eq!(row(at(2026, 3, 2, 9, 0), now, true), "2 Mar");
+        assert_eq!(row(at(2025, 3, 2, 9, 0), now, true), "02/03/25");
+        assert_eq!(row(0, now, true), "");
+    }
+
+    #[test]
+    fn moments_ahead() {
+        let now = at(2026, 12, 23, 14, 0);
+        assert_eq!(ahead(now + 1500, now, true), "in 25 min");
+        assert_eq!(ahead(at(2026, 12, 24, 9, 0), now, true), "tomorrow at 09:00");
+        assert_eq!(next_at(9, 0, now), at(2026, 12, 24, 9, 0));
+        assert_eq!(next_at(18, 0, now), at(2026, 12, 23, 18, 0));
+    }
+
+    #[test]
+    fn counts() {
+        assert_eq!(thousands(1234567), "1,234,567");
+        assert_eq!(plural(1, "photo"), "1 photo");
+        assert_eq!(span(28_800), "8 hours");
+        assert_eq!(badge(1200), "999+");
+    }
+}

@@ -1,0 +1,1147 @@
+//! The widgets every screen is built from, so that a button is the same button everywhere.
+//!
+//! Sizes come from docs/DESIGN.md: 13 px interface text, 11 px metadata, controls with an 8 px
+//! radius, rows 10, cards 12, dialogs 16. Every interactive widget has hover, press, keyboard focus
+//! and disabled states and says what it is to a screen reader.
+
+use std::cell::Cell;
+use std::ops::Range;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+use gpui::{
+    AnyElement, AnyView, App, AppContext, Bounds, ClickEvent, Context, Div, ElementId, Entity, FontWeight, Hsla,
+    InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, Render,
+    RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledImage, Svg, Toggled, Window, canvas,
+    div, img, prelude::FluentBuilder, px, svg,
+};
+use gpui_component::input::{Input, InputState};
+
+use crate::settings::ActiveSettings;
+use crate::theme::{ActiveLook, Look};
+
+pub type Click = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+pub type OpenAt = Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)>;
+
+// ---- layout -----------------------------------------------------------------------------------
+
+pub fn row() -> Div {
+    div().flex().flex_row().items_center()
+}
+pub fn col() -> Div {
+    div().flex().flex_col()
+}
+/// Fills what is left of a row and lets text inside be cut short.
+pub fn grow() -> Div {
+    div().flex_1().min_w_0()
+}
+pub fn hairline(cx: &App) -> Div {
+    div().h(px(1.)).w_full().flex_none().bg(cx.look().t.line)
+}
+
+/// A Phosphor icon by name; `-fill` and `-bold` variants exist for most.
+pub fn icon(name: impl AsRef<str>, size: f32, color: Hsla) -> Svg {
+    svg().path(format!("icons/{}.svg", name.as_ref())).size(px(size)).flex_none().text_color(color)
+}
+
+// ---- text -------------------------------------------------------------------------------------
+
+/// The title of a pane.
+pub fn title(text: impl Into<SharedString>, cx: &App) -> Div {
+    div().text_size(px(20.)).line_height(px(26.)).font_weight(FontWeight::BOLD).text_color(cx.look().t.text).child(text.into())
+}
+/// A line of quiet, explanatory text.
+pub fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
+    div().text_size(px(12.)).line_height(px(17.)).text_color(cx.look().t.text2).child(text.into())
+}
+/// The small heading over a group of rows.
+pub fn heading(text: impl Into<SharedString>, cx: &App) -> Div {
+    div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(cx.look().t.text2).child(text.into())
+}
+
+/// In discreet mode private text is replaced by dots of about the same length.
+pub fn private(text: &str, cx: &App) -> String {
+    if cx.settings().discreet { mask(text) } else { text.to_owned() }
+}
+fn mask(text: &str) -> String {
+    text.chars().take(24).map(|c| if c.is_whitespace() { ' ' } else { '•' }).collect()
+}
+
+/// `text` with every occurrence of `query` marked in the accent colour.
+pub fn marked(text: &str, query: &str, cx: &App) -> gpui::StyledText {
+    let look = cx.look();
+    let style = gpui::HighlightStyle {
+        color: Some(look.t.accent_ink),
+        font_weight: Some(FontWeight::SEMIBOLD),
+        ..Default::default()
+    };
+    let ranges: Vec<_> = find_all(text, query).into_iter().map(|r| (r, style)).collect();
+    gpui::StyledText::new(text.to_owned()).with_highlights(ranges)
+}
+
+/// Case-insensitive matches as byte ranges of `text`.
+pub fn find_all(text: &str, query: &str) -> Vec<Range<usize>> {
+    let query: Vec<char> = query.trim().to_lowercase().chars().collect();
+    if query.is_empty() {
+        return vec![];
+    }
+    // Lowercasing can change lengths, so match over characters and keep byte positions.
+    let chars: Vec<(usize, char)> =
+        text.char_indices().map(|(i, c)| (i, c.to_lowercase().next().unwrap_or(c))).collect();
+    let mut out = vec![];
+    let mut i = 0;
+    while i + query.len() <= chars.len() {
+        if chars[i..i + query.len()].iter().map(|c| c.1).eq(query.iter().copied()) {
+            let end = chars.get(i + query.len()).map_or(text.len(), |c| c.0);
+            out.push(chars[i].0..end);
+            i += query.len();
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+// ---- tooltips ---------------------------------------------------------------------------------
+
+struct Tip {
+    text: SharedString,
+    keys: Option<SharedString>,
+}
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.look().t.clone();
+        row()
+            .gap(px(8.))
+            .mt(px(6.))
+            .max_w(px(280.))
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(7.))
+            .bg(t.popover)
+            .border_1()
+            .border_color(t.line)
+            .shadow_md()
+            .text_size(px(12.))
+            .text_color(t.text)
+            .child(self.text.clone())
+            .when_some(self.keys.clone(), |el, k| el.child(div().text_color(t.text3).child(k)))
+    }
+}
+/// For `.tooltip(tip("Search", Some("Ctrl+F")))`.
+pub fn tip(text: impl Into<SharedString>, keys: Option<&str>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let (text, keys) = (text.into(), keys.map(|k| SharedString::from(k.to_owned())));
+    move |_, cx| cx.new(|_| Tip { text: text.clone(), keys: keys.clone() }).into()
+}
+
+// ---- buttons ----------------------------------------------------------------------------------
+
+/// Remembers where the element was painted, so a popover can open beside it.
+fn anchor() -> (Rc<Cell<Bounds<Pixels>>>, impl IntoElement) {
+    let at = Rc::new(Cell::new(Bounds::default()));
+    let set = at.clone();
+    (at, canvas(move |b, _, _| set.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+}
+
+/// A square button with only an icon. The label is its tooltip and its accessible name.
+#[derive(IntoElement)]
+pub struct IconButton {
+    id: ElementId,
+    icon: SharedString,
+    label: SharedString,
+    keys: Option<SharedString>,
+    size: f32,
+    glyph: f32,
+    active: bool,
+    disabled: bool,
+    round: bool,
+    tip: bool,
+    on_bar: bool,
+    color: Option<Hsla>,
+    fill: Option<Hsla>,
+    click: Option<Click>,
+    open: Option<OpenAt>,
+}
+
+pub fn icon_button(id: impl Into<ElementId>, icon: impl Into<SharedString>, label: impl Into<SharedString>) -> IconButton {
+    IconButton {
+        id: id.into(),
+        icon: icon.into(),
+        label: label.into(),
+        keys: None,
+        size: 32.,
+        glyph: 19.,
+        active: false,
+        disabled: false,
+        round: false,
+        tip: true,
+        on_bar: false,
+        color: None,
+        fill: None,
+        click: None,
+        open: None,
+    }
+}
+
+impl IconButton {
+    pub fn keys(mut self, keys: &str) -> Self {
+        self.keys = Some(keys.to_owned().into());
+        self
+    }
+    /// Button and icon size in pixels.
+    pub fn size(mut self, button: f32, glyph: f32) -> Self {
+        (self.size, self.glyph) = (button, glyph);
+        self
+    }
+    /// Shown pressed: a panel it opens is open, a mode it sets is on.
+    pub fn active(mut self, on: bool) -> Self {
+        self.active = on;
+        self
+    }
+    pub fn disabled(mut self, on: bool) -> Self {
+        self.disabled = on;
+        self
+    }
+    pub fn round(mut self) -> Self {
+        self.round = true;
+        self
+    }
+    pub fn no_tip(mut self) -> Self {
+        self.tip = false;
+        self
+    }
+    /// Sits on a part of the window that drags it.
+    pub fn on_bar(mut self) -> Self {
+        self.on_bar = true;
+        self
+    }
+    pub fn color(mut self, color: Hsla) -> Self {
+        self.color = Some(color);
+        self
+    }
+    pub fn fill(mut self, color: Hsla) -> Self {
+        self.fill = Some(color);
+        self
+    }
+    pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.click = Some(Rc::new(f));
+        self
+    }
+    /// Like `on_click`, but told where the button is, to open something beside it.
+    pub fn on_open(mut self, f: impl Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static) -> Self {
+        self.open = Some(Rc::new(f));
+        self
+    }
+}
+
+impl RenderOnce for IconButton {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = &cx.look().t;
+        let color = self.color.unwrap_or(if self.active { t.accent_ink } else { t.text2 });
+        let (hover, press, ring) = (t.hover, t.press, t.accent);
+        let fill = self.fill;
+        let (at, track) = anchor();
+        let (click, open, live) = (self.click, self.open, !self.disabled);
+        div()
+            .id(self.id)
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(self.size))
+            .rounded(px(if self.round { self.size / 2. } else { 8. }))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .when_some(fill, |el, f| el.bg(f))
+            .when(self.active && fill.is_none(), |el| el.bg(t.selected))
+            .role(Role::Button)
+            .aria_label(self.label.clone())
+            .when(self.on_bar, |el| el.occlude())
+            .child(track)
+            .child(icon(&self.icon, self.glyph, color))
+            .when(!live, |el| el.opacity(0.4))
+            .when(live, |el| {
+                el.tab_index(0)
+                    .cursor_pointer()
+                    .focus_visible(move |s| s.border_color(ring))
+                    .hover(move |s| if let Some(f) = fill { s.bg(f.opacity(0.88)) } else { s.bg(hover) })
+                    .active(move |s| if let Some(f) = fill { s.bg(f.opacity(0.75)) } else { s.bg(press) })
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(move |e, window, cx| {
+                        cx.stop_propagation();
+                        if let Some(f) = &click {
+                            f(e, window, cx)
+                        }
+                        if let Some(f) = &open {
+                            f(at.get(), window, cx)
+                        }
+                    })
+            })
+            .when(self.tip, |el| el.tooltip(tip(self.label, self.keys.as_deref())))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tone {
+    /// The one main action of a surface.
+    Primary,
+    #[default]
+    Plain,
+    /// No background until hovered.
+    Quiet,
+    /// Destroys something.
+    Danger,
+}
+
+#[derive(IntoElement)]
+pub struct Button {
+    id: ElementId,
+    label: SharedString,
+    icon: Option<SharedString>,
+    tone: Tone,
+    disabled: bool,
+    busy: bool,
+    wide: bool,
+    small: bool,
+    click: Option<Click>,
+    open: Option<OpenAt>,
+}
+
+pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    Button {
+        id: id.into(),
+        label: label.into(),
+        icon: None,
+        tone: Tone::Plain,
+        disabled: false,
+        busy: false,
+        wide: false,
+        small: false,
+        click: None,
+        open: None,
+    }
+}
+
+impl Button {
+    pub fn tone(mut self, tone: Tone) -> Self {
+        self.tone = tone;
+        self
+    }
+    pub fn primary(self) -> Self {
+        self.tone(Tone::Primary)
+    }
+    pub fn danger(self) -> Self {
+        self.tone(Tone::Danger)
+    }
+    pub fn quiet(self) -> Self {
+        self.tone(Tone::Quiet)
+    }
+    pub fn icon(mut self, icon: impl Into<SharedString>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+    pub fn disabled(mut self, on: bool) -> Self {
+        self.disabled = on;
+        self
+    }
+    /// Shows a spinner and ignores clicks.
+    pub fn busy(mut self, on: bool) -> Self {
+        self.busy = on;
+        self
+    }
+    pub fn wide(mut self) -> Self {
+        self.wide = true;
+        self
+    }
+    pub fn small(mut self) -> Self {
+        self.small = true;
+        self
+    }
+    pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.click = Some(Rc::new(f));
+        self
+    }
+    pub fn on_open(mut self, f: impl Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static) -> Self {
+        self.open = Some(Rc::new(f));
+        self
+    }
+}
+
+impl RenderOnce for Button {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = cx.look();
+        let t = &look.t;
+        let (bg, hover, press, ink) = match self.tone {
+            Tone::Primary => (t.accent, t.accent.opacity(0.9), t.accent.opacity(0.78), t.accent_text),
+            Tone::Plain => (t.field, t.press, t.selected, t.text),
+            Tone::Quiet => (gpui::transparent_black(), t.hover, t.press, t.accent_ink),
+            Tone::Danger => (t.danger.opacity(0.14), t.danger.opacity(0.22), t.danger.opacity(0.3), t.danger),
+        };
+        let ring = t.accent;
+        let live = !self.disabled && !self.busy;
+        let (at, track) = anchor();
+        let (click, open) = (self.click, self.open);
+        div()
+            .id(self.id)
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .gap(px(6.))
+            .h(px(if self.small { 26. } else { 32. }))
+            .px(px(if self.small { 10. } else { 14. }))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .bg(bg)
+            .text_size(px(if self.small { 12. } else { 13. }))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(ink)
+            .whitespace_nowrap()
+            .when(self.wide, |el| el.w_full())
+            .role(Role::Button)
+            .aria_label(self.label.clone())
+            .child(track)
+            .when(self.busy, |el| el.child(spinner(14., ink, cx)))
+            .when_some(self.icon.filter(|_| !self.busy), |el, name| el.child(icon(&name, 16., ink)))
+            .child(self.label)
+            .when(self.disabled, |el| el.opacity(0.45))
+            .when(live, |el| {
+                el.tab_index(0)
+                    .cursor_pointer()
+                    .focus_visible(move |s| s.border_color(ring))
+                    .hover(move |s| s.bg(hover))
+                    .active(move |s| s.bg(press))
+                    .on_click(move |e, window, cx| {
+                        cx.stop_propagation();
+                        if let Some(f) = &click {
+                            f(e, window, cx)
+                        }
+                        if let Some(f) = &open {
+                            f(at.get(), window, cx)
+                        }
+                    })
+            })
+    }
+}
+
+/// A turning arc; it stands still when motion is reduced.
+pub fn spinner(size: f32, color: Hsla, cx: &App) -> AnyElement {
+    use gpui::{Animation, AnimationExt, Transformation, percentage};
+    let glyph = icon("circle-notch", size, color);
+    if cx.look().still {
+        return glyph.into_any_element();
+    }
+    glyph
+        .with_animation("spin", Animation::new(Duration::from_millis(900)).repeat(), |el, t| {
+            el.with_transformation(Transformation::rotate(percentage(t)))
+        })
+        .into_any_element()
+}
+
+// ---- choices ----------------------------------------------------------------------------------
+
+/// A switch. The caller owns the value and is told what it should become.
+#[derive(IntoElement)]
+pub struct Switch {
+    id: ElementId,
+    label: SharedString,
+    on: bool,
+    change: Rc<dyn Fn(bool, &mut Window, &mut App)>,
+}
+pub fn switch(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    on: bool,
+    change: impl Fn(bool, &mut Window, &mut App) + 'static,
+) -> Switch {
+    Switch { id: id.into(), label: label.into(), on, change: Rc::new(change) }
+}
+impl RenderOnce for Switch {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = cx.look().clone();
+        let shift = gpui_base::spring(
+            ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "knob".into()),
+            if self.on { 1. } else { 0. },
+            gpui_base::Spring::new(look.duration(220)).with_damping(0.85),
+            window,
+            cx,
+        );
+        let t = look.t;
+        let (on, change) = (self.on, self.change);
+        div()
+            .id(self.id)
+            .flex_none()
+            .w(px(38.))
+            .h(px(22.))
+            .p(px(2.))
+            .rounded(px(11.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .bg(if on { t.accent } else { t.text.opacity(0.2) })
+            .cursor_pointer()
+            .tab_index(0)
+            .focus_visible(move |s| s.border_color(t.accent))
+            .role(Role::Switch)
+            .aria_label(self.label)
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .child(div().size(px(16.)).rounded(px(8.)).bg(gpui::white()).shadow_sm().ml(px(16. * shift)))
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                change(!on, window, cx)
+            })
+    }
+}
+
+/// A row of mutually exclusive choices with a sliding thumb.
+#[derive(IntoElement)]
+pub struct Segmented {
+    id: ElementId,
+    items: Vec<SharedString>,
+    selected: usize,
+    change: Rc<dyn Fn(usize, &mut Window, &mut App)>,
+}
+pub fn segmented(
+    id: impl Into<ElementId>,
+    items: impl IntoIterator<Item = impl Into<SharedString>>,
+    selected: usize,
+    change: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> Segmented {
+    Segmented { id: id.into(), items: items.into_iter().map(Into::into).collect(), selected, change: Rc::new(change) }
+}
+impl RenderOnce for Segmented {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = cx.look().clone();
+        let n = self.items.len().max(1);
+        let at = gpui_base::spring(
+            ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "thumb".into()),
+            self.selected as f32,
+            gpui_base::Spring::new(look.duration(260)).with_damping(0.9),
+            window,
+            cx,
+        );
+        let t = look.t;
+        let share = 1. / n as f32;
+        div()
+            .id(self.id.clone())
+            .relative()
+            .flex()
+            .flex_none()
+            .h(px(30.))
+            .p(px(2.))
+            .rounded(px(8.))
+            .bg(t.field)
+            .role(Role::RadioGroup)
+            .child(
+                div().absolute().top(px(2.)).bottom(px(2.)).left(px(2.)).right(px(2.)).child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .h_full()
+                        .w(gpui::relative(share))
+                        .left(gpui::relative(share * at))
+                        .rounded(px(6.))
+                        .bg(if look.dark { t.text.opacity(0.18) } else { gpui::white() })
+                        .shadow_sm(),
+                ),
+            )
+            .children(self.items.into_iter().enumerate().map(|(i, label)| {
+                let change = self.change.clone();
+                let on = i == self.selected;
+                div()
+                    .id(("segment", i))
+                    .relative()
+                    .flex_1()
+                    .min_w(px(56.))
+                    .h_full()
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .text_size(px(12.5))
+                    .font_weight(if on { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                    .text_color(if on { t.text } else { t.text2 })
+                    .whitespace_nowrap()
+                    .cursor_pointer()
+                    .tab_index(0)
+                    .focus_visible(move |s| s.border_color(t.accent))
+                    .role(Role::RadioButton)
+                    .aria_selected(on)
+                    .aria_label(label.clone())
+                    .child(label)
+                    .on_click(move |_, window, cx| change(i, window, cx))
+            }))
+    }
+}
+
+/// A horizontal slider over `range`. Dragging calls back continuously.
+#[derive(IntoElement)]
+pub struct Slider {
+    id: ElementId,
+    label: SharedString,
+    value: f32,
+    range: Range<f32>,
+    step: f32,
+    change: Rc<dyn Fn(f32, &mut Window, &mut App)>,
+}
+pub fn slider(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    value: f32,
+    range: Range<f32>,
+    step: f32,
+    change: impl Fn(f32, &mut Window, &mut App) + 'static,
+) -> Slider {
+    Slider { id: id.into(), label: label.into(), value, range, step, change: Rc::new(change) }
+}
+impl RenderOnce for Slider {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = cx.look().t.clone();
+        let held = window.use_keyed_state(ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "held".into()), cx, |_, _| false);
+        let Range { start, end } = self.range.clone();
+        let share = ((self.value - start) / (end - start)).clamp(0., 1.);
+        let (step, change) = (self.step, self.change);
+        let at = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+        let pick = {
+            let at = at.clone();
+            Rc::new(move |x: Pixels, window: &mut Window, cx: &mut App| {
+                let b = at.get();
+                let s = ((x - b.left()) / b.size.width).clamp(0., 1.);
+                let raw = start + s * (end - start);
+                change(((raw / step).round() * step).clamp(start, end), window, cx)
+            })
+        };
+        let (down, keys, value) = (pick.clone(), pick.clone(), self.value);
+        let _ = keys;
+        let drag = held.clone();
+        let nudge = {
+            let pick = pick.clone();
+            let at = at.clone();
+            move |by: f32, window: &mut Window, cx: &mut App| {
+                let b = at.get();
+                let s = ((value + by * step - start) / (end - start)).clamp(0., 1.);
+                pick(b.left() + b.size.width * s, window, cx)
+            }
+        };
+        div()
+            .id(self.id)
+            .relative()
+            .w_full()
+            .min_w(px(120.))
+            .h(px(22.))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .tab_index(0)
+            .rounded(px(6.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .focus_visible(move |s| s.border_color(t.accent))
+            .role(Role::Slider)
+            .aria_label(self.label)
+            .aria_numeric_value(self.value as f64)
+            .child(
+                canvas(
+                    move |b, _, _| at.set(b),
+                    move |_, _, window, cx| {
+                        if !*drag.read(cx) {
+                            return;
+                        }
+                        let (moved, up) = (drag.clone(), drag.clone());
+                        window.on_mouse_event(move |e: &MouseMoveEvent, _, window, cx| {
+                            if *moved.read(cx) {
+                                pick(e.position.x, window, cx)
+                            }
+                        });
+                        window.on_mouse_event(move |_: &MouseUpEvent, _, _, cx| {
+                            up.update(cx, |h, cx| {
+                                *h = false;
+                                cx.notify()
+                            })
+                        });
+                    },
+                )
+                .absolute()
+                .left(px(8.))
+                .right(px(8.))
+                .h_full(),
+            )
+            .child(
+                div().mx(px(8.)).relative().flex_1().h(px(4.)).rounded(px(2.)).bg(t.text.opacity(0.14)).child(
+                    div().absolute().left_0().top_0().h_full().rounded(px(2.)).bg(t.accent).w(gpui::relative(share)),
+                ).child(
+                    div()
+                        .absolute()
+                        .top(px(-6.))
+                        .left(gpui::relative(share))
+                        .ml(px(-8.))
+                        .size(px(16.))
+                        .rounded(px(8.))
+                        .bg(gpui::white())
+                        .border_1()
+                        .border_color(gpui::black().opacity(0.12))
+                        .shadow_sm(),
+                ),
+            )
+            .on_mouse_down(MouseButton::Left, move |e, window, cx| {
+                cx.stop_propagation();
+                held.update(cx, |h, cx| {
+                    *h = true;
+                    cx.notify()
+                });
+                down(e.position.x, window, cx)
+            })
+            .on_key_down(move |e, window, cx| match e.keystroke.key.as_str() {
+                "left" | "down" => nudge(-1., window, cx),
+                "right" | "up" => nudge(1., window, cx),
+                _ => {}
+            })
+    }
+}
+
+/// A small rounded filter, on or off.
+pub fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool, cx: &App) -> Stateful<Div> {
+    let t = &cx.look().t;
+    let (hover, ring) = (t.press, t.accent);
+    let label = label.into();
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(5.))
+        .h(px(28.))
+        .px(px(12.))
+        .rounded(px(14.))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .bg(if on { t.accent.opacity(0.16) } else { t.field })
+        .text_size(px(12.5))
+        .font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+        .text_color(if on { t.accent_ink } else { t.text2 })
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .tab_index(0)
+        .focus_visible(move |s| s.border_color(ring))
+        .role(Role::Button)
+        .aria_selected(on)
+        .aria_label(label.clone())
+        .when(!on, |el| el.hover(move |s| s.bg(hover)))
+        .child(label)
+}
+
+// ---- people -----------------------------------------------------------------------------------
+
+/// A face, or initials on a steady colour when there is no picture.
+#[derive(IntoElement)]
+pub struct Avatar {
+    id: SharedString,
+    name: SharedString,
+    path: Option<PathBuf>,
+    size: f32,
+    group: bool,
+    online: bool,
+    on: Option<Hsla>,
+    ring: Option<(usize, usize)>,
+}
+pub fn avatar(id: &str, name: &str, path: Option<&str>, size: f32) -> Avatar {
+    Avatar {
+        id: id.to_owned().into(),
+        name: name.to_owned().into(),
+        path: path.map(PathBuf::from),
+        size,
+        group: id.ends_with("@g.us"),
+        online: false,
+        on: None,
+        ring: None,
+    }
+}
+impl Avatar {
+    /// A green dot. `on` is the colour behind the avatar, for the gap around the dot.
+    pub fn online(mut self, online: bool, on: Hsla) -> Self {
+        (self.online, self.on) = (online, Some(on));
+        self
+    }
+    /// A ring of status updates: how many there are and how many were seen.
+    pub fn ring(mut self, total: usize, seen: usize) -> Self {
+        self.ring = (total > 0).then_some((total, seen));
+        self
+    }
+}
+
+pub fn initials(name: &str) -> String {
+    let mut words = name.split_whitespace().filter_map(|w| w.chars().find(|c| c.is_alphanumeric()));
+    let first = words.next();
+    let last = words.next_back();
+    if first.is_none_or(|c| c.is_ascii_digit()) {
+        return String::new();
+    }
+    first.into_iter().chain(last.filter(|c| c.is_alphabetic())).flat_map(char::to_uppercase).collect()
+}
+
+impl RenderOnce for Avatar {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = cx.look();
+        let discreet = cx.settings().discreet;
+        let (size, inner) = if self.ring.is_some() { (self.size, self.size - 7.) } else { (self.size, self.size) };
+        let radius = look.avatar_radius(px(inner));
+        let ink = look.person(&self.id, look.t.sidebar);
+        let letters = if discreet { String::new() } else { initials(&self.name) };
+        let fallback = || {
+            div()
+                .size(px(inner))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(radius)
+                .bg(ink.opacity(if look.dark { 0.26 } else { 0.18 }))
+                .text_color(ink)
+                .text_size(px(inner * 0.38))
+                .line_height(px(inner * 0.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .map(|el| match () {
+                    _ if self.group => el.child(icon("users-three-fill", inner * 0.52, ink)),
+                    _ if letters.is_empty() => el.child(icon("user-fill", inner * 0.5, ink)),
+                    _ => el.child(letters.clone()),
+                })
+        };
+        let face = match self.path.as_ref().filter(|_| !discreet) {
+            Some(path) => {
+                let blank = fallback().into_any_element();
+                let blank = Cell::new(Some(blank));
+                img(path.clone())
+                    .size(px(inner))
+                    .rounded(radius)
+                    .object_fit(ObjectFit::Cover)
+                    .with_fallback(move || blank.take().unwrap_or_else(|| div().into_any_element()))
+                    .into_any_element()
+            }
+            None => fallback().into_any_element(),
+        };
+        div()
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(size))
+            .when_some(self.ring, |el, (total, seen)| {
+                let (fresh, old) = (look.t.accent, look.t.text.opacity(0.22));
+                el.child(
+                    canvas(|_, _, _| {}, move |b, _, window, _| paint_ring(b, total, seen, fresh, old, window))
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                )
+            })
+            .child(face)
+            .when(self.online, |el| {
+                let dot = (self.size * 0.26).clamp(8., 13.);
+                el.child(
+                    div()
+                        .absolute()
+                        .right(px(0.))
+                        .bottom(px(0.))
+                        .size(px(dot))
+                        .rounded(px(dot / 2.))
+                        .bg(gpui::rgb(0x25c365))
+                        .border_2()
+                        .border_color(self.on.unwrap_or(look.t.sidebar)),
+                )
+            })
+    }
+}
+
+/// One arc per status update, like the ring around a story.
+fn paint_ring(b: Bounds<Pixels>, total: usize, seen: usize, fresh: Hsla, old: Hsla, window: &mut Window) {
+    use std::f32::consts::TAU;
+    let total = total.min(24);
+    let r = f32::from(b.size.width) / 2. - 1.25;
+    let c = b.center();
+    let gap = if total > 1 { 0.16 } else { 0. };
+    for i in 0..total {
+        let from = TAU * i as f32 / total as f32 - TAU / 4. + gap / 2.;
+        let to = TAU * (i + 1) as f32 / total as f32 - TAU / 4. - gap / 2.;
+        let mut path = gpui::PathBuilder::stroke(px(2.));
+        let steps = (((to - from) * r / 3.) as usize).max(3);
+        for s in 0..=steps {
+            let a = from + (to - from) * s as f32 / steps as f32;
+            let p = gpui::point(c.x + px(r * a.cos()), c.y + px(r * a.sin()));
+            if s == 0 { path.move_to(p) } else { path.line_to(p) }
+        }
+        if let Ok(path) = path.build() {
+            window.paint_path(path, if i < seen { old } else { fresh });
+        }
+    }
+}
+
+// ---- small signs ------------------------------------------------------------------------------
+
+/// The number of unread messages.
+pub fn count(n: u32, quiet: bool, cx: &App) -> Div {
+    let t = &cx.look().t;
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .min_w(px(19.))
+        .h(px(19.))
+        .px(px(5.))
+        .rounded(px(9.5))
+        .bg(if quiet { t.text.opacity(0.28) } else { t.accent })
+        .text_color(if quiet { t.sidebar } else { t.accent_text })
+        .text_size(px(11.))
+        .line_height(px(19.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(super::fmt::badge(n))
+}
+
+/// A key or combination, drawn as a cap.
+pub fn keycap(text: impl Into<SharedString>, cx: &App) -> Div {
+    let t = &cx.look().t;
+    div()
+        .flex_none()
+        .px(px(6.))
+        .h(px(20.))
+        .line_height(px(18.))
+        .rounded(px(5.))
+        .border_1()
+        .border_color(t.line)
+        .bg(t.field)
+        .text_size(px(11.))
+        .text_color(t.text2)
+        .child(text.into())
+}
+
+/// What an empty list says, and how to fill it.
+pub fn empty(glyph: &str, title: impl Into<SharedString>, text: impl Into<SharedString>, cx: &App) -> Div {
+    let t = &cx.look().t;
+    col()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .gap(px(4.))
+        .p(px(24.))
+        .text_center()
+        .child(div().mb(px(8.)).child(icon(glyph, 34., t.text3)))
+        .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(14.)).child(title.into()))
+        .child(hint(text, cx).max_w(px(260.)))
+}
+
+/// Progress as a ring, for downloads; `share` below zero turns without saying how far.
+pub fn progress_ring(share: f32, size: f32, color: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |b, _, window, _| {
+            use std::f32::consts::TAU;
+            let r = f32::from(b.size.width) / 2. - 1.5;
+            let c = b.center();
+            for (part, tint) in [(1., color.opacity(0.25)), (share.clamp(0., 1.), color)] {
+                if part <= 0. {
+                    continue;
+                }
+                let mut path = gpui::PathBuilder::stroke(px(2.));
+                let steps = (40. * part) as usize + 2;
+                for s in 0..=steps {
+                    let a = TAU * part * s as f32 / steps as f32 - TAU / 4.;
+                    let p = gpui::point(c.x + px(r * a.cos()), c.y + px(r * a.sin()));
+                    if s == 0 { path.move_to(p) } else { path.line_to(p) }
+                }
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, tint);
+                }
+            }
+        },
+    )
+    .size(px(size))
+}
+
+// ---- fields, sections, dialogs ----------------------------------------------------------------
+
+/// A single-line text field in Tern's own frame.
+pub fn field(input: &Entity<InputState>, glyph: Option<&str>, cx: &App) -> Div {
+    let t = &cx.look().t;
+    row()
+        .h(px(34.))
+        .w_full()
+        .px(px(10.))
+        .gap(px(7.))
+        .rounded(px(9.))
+        .bg(t.field)
+        .text_size(px(13.))
+        .when_some(glyph, |el, g| el.child(icon(g, 15., t.text3)))
+        .child(grow().child(Input::new(input).appearance(false).bordered(false)))
+}
+
+/// A group of settings rows on one card.
+pub fn section(heading_text: impl Into<SharedString>, cx: &App) -> Section {
+    let _ = cx;
+    Section { heading: heading_text.into(), note: None, rows: vec![] }
+}
+#[derive(IntoElement)]
+pub struct Section {
+    heading: SharedString,
+    note: Option<SharedString>,
+    rows: Vec<AnyElement>,
+}
+impl Section {
+    pub fn note(mut self, text: impl Into<SharedString>) -> Self {
+        self.note = Some(text.into());
+        self
+    }
+    pub fn row(mut self, row: impl IntoElement) -> Self {
+        self.rows.push(row.into_any_element());
+        self
+    }
+    pub fn rows(mut self, rows: impl IntoIterator<Item = AnyElement>) -> Self {
+        self.rows.extend(rows);
+        self
+    }
+}
+impl RenderOnce for Section {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = cx.look();
+        let (line, card) = (look.t.line, if look.dark { look.t.text.opacity(0.04) } else { look.t.text.opacity(0.025) });
+        col()
+            .w_full()
+            .gap(px(7.))
+            .when(!self.heading.is_empty(), |el| el.child(heading(self.heading, cx).px(px(4.))))
+            .child(col().rounded(px(12.)).border_1().border_color(line).bg(card).children(
+                self.rows.into_iter().enumerate().map(|(i, r)| div().when(i > 0, |el| el.border_t_1().border_color(line)).child(r)),
+            ))
+            .when_some(self.note, |el, n| el.child(hint(n, cx).px(px(4.))))
+    }
+}
+
+/// One setting: what it is, what it means, and its control.
+pub fn setting(label: impl Into<SharedString>, about: impl Into<SharedString>, control: impl IntoElement, cx: &App) -> Div {
+    let about: SharedString = about.into();
+    row()
+        .min_h(px(46.))
+        .px(px(14.))
+        .py(px(9.))
+        .gap(px(16.))
+        .child(
+            grow()
+                .child(div().text_size(px(13.)).line_height(px(18.)).child(label.into()))
+                .when(!about.is_empty(), |el| el.child(hint(about, cx))),
+        )
+        .child(control)
+}
+
+/// The frame of a dialog: title, scrolling body, actions at the end.
+pub fn dialog(title_text: impl Into<SharedString>, width: f32, cx: &App) -> Dialog {
+    let _ = cx;
+    Dialog { title: title_text.into(), width, body: vec![], actions: vec![] }
+}
+#[derive(IntoElement)]
+pub struct Dialog {
+    title: SharedString,
+    width: f32,
+    body: Vec<AnyElement>,
+    actions: Vec<AnyElement>,
+}
+impl Dialog {
+    pub fn child(mut self, el: impl IntoElement) -> Self {
+        self.body.push(el.into_any_element());
+        self
+    }
+    pub fn action(mut self, el: impl IntoElement) -> Self {
+        self.actions.push(el.into_any_element());
+        self
+    }
+}
+impl RenderOnce for Dialog {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = &cx.look().t;
+        let limit = window.viewport_size().height - px(80.);
+        col()
+            .id("dialog")
+            .w(px(self.width))
+            .max_h(limit)
+            .rounded(px(16.))
+            .bg(t.popover)
+            .border_1()
+            .border_color(t.line)
+            .shadow_xl()
+            .overflow_hidden()
+            .role(Role::Dialog)
+            .aria_label(self.title.clone())
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(20.))
+                    .pt(px(18.))
+                    .pb(px(10.))
+                    .text_size(px(16.))
+                    .line_height(px(22.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.title),
+            )
+            .child(
+                col()
+                    .id("dialog-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(20.))
+                    .pb(px(16.))
+                    .gap(px(12.))
+                    .children(self.body),
+            )
+            .when(!self.actions.is_empty(), |el| {
+                el.child(
+                    row()
+                        .flex_none()
+                        .justify_end()
+                        .gap(px(8.))
+                        .px(px(20.))
+                        .py(px(14.))
+                        .border_t_1()
+                        .border_color(t.line)
+                        .children(self.actions),
+                )
+            })
+    }
+}
+
+/// The surface of a menu or popover.
+pub fn surface(look: &Look) -> Div {
+    let t = &look.t;
+    col().rounded(px(12.)).bg(t.popover).border_1().border_color(t.line).shadow_lg().text_color(t.text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_across_case_and_multibyte_text() {
+        assert_eq!(find_all("Ägypten ägypten", "äg"), vec![0..3, 9..12]);
+        assert_eq!(find_all("aaa", "aa"), vec![0..2]);
+        assert!(find_all("abc", "  ").is_empty());
+        assert!(find_all("ab", "abc").is_empty());
+    }
+
+    #[test]
+    fn initials_come_from_first_and_last_name() {
+        assert_eq!(initials("Maya de Vries"), "MV");
+        assert_eq!(initials("Tom"), "T");
+        assert_eq!(initials("+31 6 1234"), "");
+        assert_eq!(initials("🏔 Climbing club"), "CC");
+    }
+
+    #[test]
+    fn masked_text_keeps_its_shape_not_its_content() {
+        assert_eq!(mask("see you"), "••• •••");
+        assert_eq!(mask(&"x".repeat(50)).chars().count(), 24);
+    }
+}
