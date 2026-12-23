@@ -245,7 +245,7 @@ impl Composer {
             }
             Choice::Emoji(e) => base
                 .aria_label(e.name())
-                .child(div().w(px(28.)).text_center().text_size(px(20.)).font_family(crate::ui::kit::EMOJI).child(picker::toned(e, cx.settings().skin_tone)))
+                .child(row().w(px(28.)).flex_none().justify_center().child(crate::ui::kit::emoji(picker::toned(e, cx.settings().skin_tone), 22.)))
                 .child(line(format!(":{}:", e.shortcode().map_or_else(|| e.name().replace(' ', "_"), str::to_owned))))
                 .child(quiet(e.name().to_owned()))
                 .into_any_element(),

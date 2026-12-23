@@ -4,6 +4,7 @@
 mod assets;
 mod audio;
 mod call;
+mod emoji;
 mod hub;
 mod model;
 mod motion;

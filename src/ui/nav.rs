@@ -732,13 +732,11 @@ impl Render for MenuView {
                             .justify_center()
                             .rounded(px(18.))
                             .cursor_pointer()
-                            .text_size(px(21.))
-                            .font_family(EMOJI)
                             .when(on, |el| el.bg(t.accent.opacity(0.22)))
                             .hover(move |s| s.bg(t.press))
                             .role(Role::Button)
                             .aria_label(emoji.clone())
-                            .child(emoji.clone())
+                            .child(crate::ui::kit::emoji(emoji.clone(), 24.))
                             .on_click(cx.listener(move |_, _, window, cx| {
                                 cx.emit(DismissEvent);
                                 let (pick, chosen) = (pick.clone(), chosen.clone());

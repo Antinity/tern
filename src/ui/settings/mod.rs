@@ -4,6 +4,7 @@
 //! section and group, so a result can scroll to it.
 
 mod calls;
+mod emoji;
 mod general;
 pub mod looks;
 pub mod motion;

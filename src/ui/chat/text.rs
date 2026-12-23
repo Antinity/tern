@@ -10,12 +10,12 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, Bounds, CursorStyle, DispatchPhase, Element, ElementId, FontStyle, FontWeight, GlobalElementId,
     HighlightStyle, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, SharedString, StrikethroughStyle, Styled, StyledText,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, SharedString, StrikethroughStyle, Styled,
     Subscription, UnderlineStyle, Window, div, point, prelude::FluentBuilder, px, size,
 };
 use gpui_base::{TextSelection, TextSelectionHandle, TextSelectionRegistration, TextSelectionRun};
 
-use crate::ui::kit::{col, find_all, row};
+use crate::ui::kit::{Words, col, find_all, row, styled};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Marks {
@@ -374,7 +374,7 @@ struct Rich {
     id: ElementId,
     /// Without the invisible filler at the end, so that copying never includes it.
     text: SharedString,
-    styled: StyledText,
+    styled: Words,
     links: Vec<(Range<usize>, Target)>,
     follow: Option<Follow>,
 }
@@ -407,7 +407,7 @@ impl Rich {
         Self {
             id: SharedString::from(id).into(),
             text: b.text.clone().into(),
-            styled: crate::ui::kit::styled(shown.into(), styles),
+            styled: styled(shown.into(), styles),
             links: b.spans.iter().filter_map(|s| Some((s.range.clone(), s.link.clone()?))).collect(),
             follow,
         }

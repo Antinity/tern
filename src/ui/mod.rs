@@ -153,6 +153,7 @@ pub fn apply_look(cx: &mut App) {
     let t = look.t.clone();
     let is_dark = look.dark;
     cx.set_global(LookGlobal(look));
+    crate::emoji::follow(cx);
     Theme::update(cx, |theme| {
         theme.mode = if is_dark { ThemeMode::Dark } else { ThemeMode::Light };
         theme.font_family = "Inter".into();
