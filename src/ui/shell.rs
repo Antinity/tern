@@ -709,6 +709,12 @@ impl Render for Shell {
                 }
                 None => this.sidebar.update(cx, |s, cx| s.focus_search(window, cx)),
             }))
+            .on_action(cx.listener(|this, _: &GoToDay, window, cx| {
+                if let Some(c) = this.chat.clone() {
+                    this.uncover(cx);
+                    c.update(cx, |c, cx| c.dates(None, None, window, cx))
+                }
+            }))
             .on_action(cx.listener(|_, _: &NewChat, window, cx| dialogs::new_chat(window, cx)))
             .on_action(cx.listener(|_, _: &NewGroup, window, cx| dialogs::new_group(window, cx)))
             .on_action(cx.listener(|this, _: &NextChat, window, cx| this.step(1, window, cx)))

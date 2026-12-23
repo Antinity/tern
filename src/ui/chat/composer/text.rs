@@ -54,6 +54,59 @@ pub fn query(text: &str, cursor: usize, group: bool) -> Option<Query> {
     is_name.then(|| Query { kind: Trigger::Mention, start: at, text: word.to_owned() })
 }
 
+/// What a snippet can leave open, written in braces, and what is put there when it is used.
+pub const BLANKS: [(&str, &str); 5] = [
+    ("name", "The first name of the person, or the name of the group"),
+    ("time", "What time it is then"),
+    ("date", "The date of that day"),
+    ("clipboard", "The text you copied last"),
+    ("cursor", "Where you go on writing"),
+];
+
+/// Where the blanks of a snippet are, and which ones. Other braces are only braces.
+pub fn blanks(text: &str) -> Vec<(Range<usize>, &'static str)> {
+    let at = |start: usize| {
+        let rest = &text[start + 1..];
+        let close = rest.find('}')?;
+        let (name, _) = BLANKS.iter().find(|(name, _)| rest[..close].eq_ignore_ascii_case(name))?;
+        Some((start..start + close + 2, *name))
+    };
+    text.match_indices('{').filter_map(|(start, _)| at(start)).collect()
+}
+
+/// A snippet with its blanks filled in.
+#[derive(Debug, Default, PartialEq)]
+pub struct Filled {
+    pub text: String,
+    /// Where the cursor goes, if the snippet says so.
+    pub cursor: Option<usize>,
+    /// What was put in.
+    pub put: Vec<Range<usize>>,
+}
+
+/// All at once, so that braces in what is put in stay what they are.
+pub fn fill(text: &str, with: impl Fn(&str) -> String) -> Filled {
+    let (mut out, mut from) = (Filled::default(), 0);
+    for (range, name) in blanks(text) {
+        out.text.push_str(&text[from..range.start]);
+        from = range.end;
+        let start = out.text.len();
+        if name == "cursor" {
+            out.cursor.get_or_insert(start);
+        } else {
+            out.text.push_str(&with(name));
+            out.put.push(start..out.text.len());
+        }
+    }
+    out.text.push_str(&text[from..]);
+    out
+}
+
+/// How somebody is addressed: with the first word of the name that has letters in it. A number is no name.
+pub fn addressed(name: &str) -> &str {
+    name.split_whitespace().find(|word| word.chars().any(char::is_alphabetic)).unwrap_or_default()
+}
+
 /// Replacements, last one first, so that applying them in order keeps the offsets right.
 pub type Edits = Vec<(Range<usize>, String)>;
 
@@ -241,6 +294,32 @@ mod tests {
 
     fn find(text: &str, group: bool) -> Option<(Trigger, usize, String)> {
         query(text, text.len(), group).map(|q| (q.kind, q.start, q.text))
+    }
+
+    #[test]
+    fn blanks_are_filled_once_and_other_braces_stay() {
+        let with = |name: &str| match name {
+            "name" => "Lena".to_owned(),
+            "clipboard" => "{name} {cursor}".into(),
+            other => format!("<{other}>"),
+        };
+        let full = |text: &str| fill(text, with);
+        assert_eq!(full("Hi {name}, it is {TIME}.").text, "Hi Lena, it is <time>.");
+        assert_eq!(full("{clipboard}!").text, "{name} {cursor}!", "what was copied is not a snippet");
+        for plain in ["", "no blanks", "{", "}", "{}", "{ name }", "{names}", "{name", "fn main() { name }", "é{ß}"] {
+            assert_eq!(full(plain), Filled { text: plain.into(), ..Default::default() });
+        }
+        let two = full("Dear {name},\n{cursor}\n{cursor}Bye {{name}}");
+        assert_eq!((two.text.as_str(), two.cursor), ("Dear Lena,\n\nBye {Lena}", Some(11)));
+        assert_eq!(two.put.iter().map(|r| &two.text[r.clone()]).collect::<Vec<_>>(), ["Lena", "Lena"]);
+        assert_eq!(BLANKS.map(|(name, _)| blanks(&format!("{{{name}}}")).len()), [1; 5]);
+    }
+
+    #[test]
+    fn people_are_addressed_by_their_first_name() {
+        for (name, first) in [("Lena Vos", "Lena"), ("🏔 Tomasz Zieliński", "Tomasz"), ("+31 6 1234", ""), ("مريم خليل", "مريم"), ("", "")] {
+            assert_eq!(addressed(name), first);
+        }
     }
 
     #[test]

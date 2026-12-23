@@ -202,6 +202,7 @@ impl SettingsPane {
                 }
                 HubEvent::Chats | HubEvent::Privacy => {
                     this.load_me(window, cx);
+                    this.follow_rounds(cx);
                     cx.notify()
                 }
                 _ => {}

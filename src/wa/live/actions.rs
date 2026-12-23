@@ -55,6 +55,10 @@ impl Live {
             Command::Front(on) => {
                 if self.front.swap(on, Ordering::Relaxed) != on && let Ok(client) = self.client() {
                     self.show_presence(&client).await;
+                    if !on {
+                        // Nobody may say when they leave.
+                        self.state.lock().online.clear();
+                    }
                 }
             }
             Command::MarkRead(chat) => self.mark_read(chat).await?,

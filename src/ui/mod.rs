@@ -33,7 +33,7 @@ use crate::theme::{ActiveLook, Look, LookGlobal};
 actions!(
     tern,
     [
-        OpenPalette, NewChat, NewGroup, SearchAll, SearchChat, NextChat, PreviousChat, NextUnread, ToggleInfo, ArchiveChat,
+        OpenPalette, NewChat, NewGroup, SearchAll, SearchChat, GoToDay, NextChat, PreviousChat, NextUnread, ToggleInfo, ArchiveChat,
         MuteChat, PinChat, MarkUnread, OpenSettings, OpenStudio, OpenShortcuts, LockNow, ToggleDiscreet, ToggleSidebar,
         ZoomIn, ZoomOut, ZoomReset, ShowChats, ShowStatus, ShowCalls, ShowStarred, Bold, Italic, Strike, Code, Close, Quit
     ]

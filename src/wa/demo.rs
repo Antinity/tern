@@ -19,7 +19,7 @@ use parking_lot::Mutex;
 use tokio::time::{Instant, sleep};
 
 use super::convert::first_url;
-use super::{Command, Commands, Event, Events, GroupChange, MemberChange, Upload};
+use super::{Command, Commands, Event, Events, GroupChange, MemberChange, Upload, tidy};
 use crate::model::*;
 use crate::store::{Flag, NewMessage, Store};
 use seed::{ME, MY_NAME, Script};
@@ -66,6 +66,8 @@ struct State {
     links: HashMap<String, String>,
     /// Chats where somebody is already writing an answer.
     answering: HashSet<String>,
+    /// For how many seconds a message has been waiting for these people to come online.
+    awaited: HashMap<String, u32>,
     call: Option<calls::Running>,
 }
 
@@ -333,8 +335,49 @@ impl Demo {
         });
     }
 
+    /// Always the same answer for the same person, so screenshots can be repeated.
+    fn presence(chat: &str) -> Presence {
+        let seed = user_of(chat).bytes().map(u32::from).sum::<u32>();
+        match seed % 4 {
+            0 => Presence::Hidden,
+            1 | 2 => Presence::Online,
+            _ => Presence::LastSeen(now() - 60 * (4 + seed as i64 % 170)),
+        }
+    }
+
+    /// Whether a message that waits for this person can go. Those who were here lately come back after a moment.
+    fn is_there(&self, chat: &str) -> bool {
+        match Self::presence(chat) {
+            Presence::Online => true,
+            Presence::LastSeen(_) if !self.mode.still => {
+                let waited = {
+                    let mut state = self.state.lock();
+                    let waited = state.awaited.entry(chat.to_owned()).or_default();
+                    *waited += 1;
+                    *waited
+                };
+                if waited == 6 {
+                    self.events.emit(Event::Presence { jid: chat.to_owned(), presence: Presence::Online });
+                }
+                waited > 6
+            }
+            _ => false,
+        }
+    }
+
+    /// Removes old files when that has just been asked for, or a day after the last time.
+    fn tidy(&self, days: i64) -> Result<()> {
+        if tidy::is_due(tidy::last(&self.store).as_ref(), days, now()) {
+            // All files of this account were written when it was made.
+            let (_, chats) = tidy::run(&self.store, &self.dir, days, Duration::ZERO, now())?;
+            chats.into_iter().for_each(|chat| self.events.emit(Event::Messages(chat)));
+            self.events.emit(Event::Chats);
+        }
+        Ok(())
+    }
+
     fn send_due(self: &Arc<Self>) -> Result<()> {
-        for due in self.store.scheduled()?.into_iter().filter(|s| s.at <= now()) {
+        for due in self.store.scheduled()?.into_iter().filter(|s| s.at <= now() || (s.online && self.is_there(&s.chat))) {
             if self.store.take_scheduled(due.id)? {
                 self.handle(Command::Send { chat: due.chat, text: due.text, quote: due.quote, mentions: due.mentions, preview: false })?;
             }
@@ -346,7 +389,12 @@ impl Demo {
         let Some(command) = self.handle_channel(command)? else { return Ok(()) };
         let store = &self.store;
         match command {
-            Command::Policy(policy) => crate::call::prefer(policy.calls),
+            Command::Policy(policy) => {
+                crate::call::prefer(policy.calls);
+                if let Some(days) = policy.remove_files {
+                    self.later(0.5, move |demo| demo.tidy(days));
+                }
+            }
             Command::Front(_) | Command::Face(_) | Command::Typing { .. } | Command::Played { .. } | Command::Shutdown => {}
             // Done already, by the way of channels.
             Command::FindChannel(_) | Command::FollowChannel(_) | Command::UnfollowChannel(_) => {}
@@ -604,13 +652,7 @@ impl Demo {
             }
             return;
         }
-        // Always the same answer for the same person, so screenshots can be repeated.
-        let seed = user_of(&chat).bytes().map(u32::from).sum::<u32>();
-        let presence = match seed % 4 {
-            0 => Presence::Hidden,
-            1 | 2 => Presence::Online,
-            _ => Presence::LastSeen(now() - 60 * (4 + seed as i64 % 170)),
-        };
+        let presence = Self::presence(&chat);
         self.later(0.3, move |demo| {
             demo.events.emit(Event::Presence { jid: chat, presence });
             Ok(())
@@ -839,7 +881,9 @@ impl Demo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::{RemoveAfter, Settings};
     use crate::store::SearchFilter;
+    use crate::wa::Policy;
     use tokio::sync::mpsc::unbounded_channel;
 
     fn folder(name: &str) -> PathBuf {
@@ -1000,6 +1044,30 @@ mod tests {
         sleep(seconds(1.6)).await;
         let sent = last(&daniel);
         assert_eq!((sent.detail.quote.unwrap().id, sent.detail.mentions.len()), (answered, 1));
+
+        // One waits for somebody who hides whether he is here, the other for somebody who does not.
+        let there = Script::read(now()).people.values().map(|p| p.jid.clone()).find(|jid| *jid != daniel && Demo::presence(jid) == Presence::Online).unwrap();
+        let hidden = Script::read(now()).people.values().map(|p| p.jid.clone()).find(|jid| Demo::presence(jid) == Presence::Hidden).unwrap();
+        for who in [&there, &hidden] {
+            store.schedule_online(who, "are you there?", &[], None, now() + 3600).unwrap();
+        }
+        sleep(seconds(1.6)).await;
+        assert_eq!(last(&there).text, "are you there?");
+        assert_eq!(store.scheduled().unwrap().into_iter().filter(|s| s.online).map(|s| s.chat).collect::<Vec<_>>(), [hidden]);
+
+        // Old files go once that is wanted, and can be had again.
+        let policy = |after| Policy::of(&Settings { remove_files: after, ..Default::default() });
+        let noor = person("noor");
+        let old = store.gallery(&noor, &[Kind::Image], 99).unwrap().into_iter().find(|m| m.ts < now() - 31 * 86_400).unwrap();
+        tx.send(Command::Policy(policy(RemoveAfter::Never))).unwrap();
+        tx.send(Command::Policy(policy(RemoveAfter::Month))).unwrap();
+        wait(&events, |e| *e == Event::Messages(noor.clone())).await;
+        let here = || store.message(&noor, &old.id).unwrap().unwrap().detail.media.unwrap().path.is_some();
+        let done = tidy::last(&store).unwrap();
+        assert!(!here() && done.files > 0 && done.bytes > 10_000, "{done:?}");
+        tx.send(Command::Download { chat: noor.clone(), id: old.id.clone() }).unwrap();
+        wait(&events, |e| *e == Event::Messages(noor.clone())).await;
+        assert!(here());
 
         tx.send(Command::CreateGroup { subject: "Boat".into(), members: vec![daniel.clone()] }).unwrap();
         let Event::OpenChat(group) = wait(&events, |e| matches!(e, Event::OpenChat(_))).await else { unreachable!() };

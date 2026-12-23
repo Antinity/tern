@@ -18,6 +18,23 @@ choice!(
     /// What rings when somebody calls. `call/tones.rs` makes all of them but the last, which is a file.
     Ringtone { #[default] Marimba = "Marimba", Bells = "Glass bells", Piano = "Electric piano", Tern = "Little tern",
         Telephone = "Telephone", Pulse = "Pulse", Custom = "Your own" });
+choice!(
+    /// How old downloaded files get before they are removed.
+    RemoveAfter { #[default] Never = "Never", Month = "30 days", Quarter = "90 days", HalfYear = "180 days" });
+choice!(
+    /// Where one notification is enough until somebody has looked.
+    Once { #[default] Off = "Off", Groups = "Groups", All = "All chats" });
+
+impl RemoveAfter {
+    pub fn days(self) -> Option<i64> {
+        match self {
+            Self::Never => None,
+            Self::Month => Some(30),
+            Self::Quarter => Some(90),
+            Self::HalfYear => Some(180),
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -55,6 +72,8 @@ pub struct Settings {
     pub notify_reactions: bool,
     pub notify_sound: bool,
     pub notify_preview: bool,
+    #[serde(deserialize_with = "known")]
+    pub notify_once: Once,
     pub keywords: Vec<String>,
     pub focus_hours: bool,
     pub focus_from: u32,
@@ -65,6 +84,8 @@ pub struct Settings {
     pub auto_video: bool,
     pub auto_documents: bool,
     pub auto_limit_mb: u32,
+    #[serde(deserialize_with = "known")]
+    pub remove_files: RemoveAfter,
 
     /// Names of the devices calls use; `None` is whatever Windows uses.
     pub microphone: Option<String>,
@@ -120,6 +141,7 @@ impl Default for Settings {
             notify_reactions: true,
             notify_sound: true,
             notify_preview: true,
+            notify_once: Once::Off,
             keywords: vec![],
             focus_hours: false,
             focus_from: 22,
@@ -129,6 +151,7 @@ impl Default for Settings {
             auto_video: false,
             auto_documents: false,
             auto_limit_mb: 16,
+            remove_files: RemoveAfter::Never,
             microphone: None,
             speaker: None,
             camera: None,
@@ -343,6 +366,21 @@ mod tests {
             let s = Settings { ringtone_sound: *sound, ringtone_file: Some("Morning.mp3".into()), ringtone_volume: 0.35, ..Default::default() };
             assert_eq!(parse(&serde_json::to_vec(&s).unwrap()).unwrap(), s);
         }
+    }
+
+    #[test]
+    fn files_are_only_removed_after_a_time_that_can_be_chosen() {
+        let read = |json: &str| parse(json.as_bytes()).unwrap();
+        for odd in [r#""30""#, "30", "null", r#""Weekly""#, "[]"] {
+            let s = read(&format!(r#"{{"remove_files":{odd},"notify_once":{odd},"undo_send":5}}"#));
+            assert_eq!((s.remove_files, s.notify_once, s.undo_send), (RemoveAfter::Never, Once::Off, 5), "{odd}");
+        }
+        for &after in RemoveAfter::ALL {
+            let s = Settings { remove_files: after, notify_once: Once::Groups, ..Default::default() };
+            assert_eq!(parse(&serde_json::to_vec(&s).unwrap()).unwrap(), s);
+            assert!(after.days().is_none_or(|days| days >= 30), "the last week has to stay");
+        }
+        assert_eq!(read("{}").remove_files.days(), None);
     }
 
     #[test]

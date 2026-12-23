@@ -4,6 +4,7 @@ pub mod composer;
 
 mod bubble;
 mod card;
+mod dates;
 mod delete;
 mod flow;
 pub(crate) mod media;
@@ -41,7 +42,7 @@ use crate::ui::kit::*;
 use crate::ui::nav::{Menu, MenuAt, Toast};
 use crate::ui::picker::{Picked, Picker};
 use crate::ui::shell::{captions_width, chat_captions_width, lights_width};
-use crate::ui::{ArchiveChat, PinChat, SearchChat, ToggleInfo, dialogs, extras, fmt, glass, keys, nav, popout};
+use crate::ui::{ArchiveChat, GoToDay, PinChat, SearchChat, ToggleInfo, dialogs, extras, fmt, glass, keys, nav, popout};
 use crate::wa::Command;
 
 /// How much further out than its content a highlight reaches.
@@ -420,6 +421,8 @@ pub struct Conversation {
     /// The day at the top while scrolling.
     day: Option<i64>,
     unday: Option<Task<()>>,
+    /// The pointer is on it, and it stays.
+    on_day: bool,
     waiting: usize,
     pin: usize,
     pins: Vec<Message>,
@@ -521,6 +524,7 @@ impl Conversation {
             hover: None,
             day: None,
             unday: None,
+            on_day: false,
             waiting: 0,
             pin: 0,
             pins: vec![],
@@ -795,21 +799,23 @@ impl Conversation {
         if self.at_end() && !self.below {
             self.waiting = 0;
         }
-        let day = self.rows.iter().skip(top).find_map(|r| match r {
-            Row::Day(ts) => Some(*ts),
-            Row::Msg { at, .. } | Row::Notice(at) => self.msgs.get(*at).map(|m| m.ts),
-            _ => None,
-        });
-        self.day = day;
+        self.day = self.rows.iter().skip(top).find_map(|r| self.day_of_row(r));
+        self.hide_day(cx);
+        cx.notify();
+    }
+
+    /// Takes the day away that floats over the messages, once nothing has moved for a moment.
+    fn hide_day(&mut self, cx: &mut Context<Self>) {
         self.unday = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(1100)).await;
             this.update(cx, |this, cx| {
-                this.day = None;
-                cx.notify();
+                if !this.on_day {
+                    this.day = None;
+                    cx.notify();
+                }
             })
             .ok();
         }));
-        cx.notify();
     }
 
     fn go_to_end(&mut self, cx: &mut Context<Self>) {
@@ -903,13 +909,13 @@ impl Conversation {
         }
     }
 
-    /// Scrolls to a message, loading history around it when needed, and lights it up.
-    pub fn reveal(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Loads what is around a message, unless it is there already. False when it is not on this computer.
+    fn reach_for(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.row_of(id).is_none() {
             let store = cx.hub().read(cx).store.clone();
             let Some(m) = store.message(&self.jid, id).ok().flatten() else {
                 nav::toast(Toast::new("That message is not on this computer").icon("info"), window, cx);
-                return;
+                return false;
             };
             // Only what is around it: there may be a hundred thousand messages between then and now.
             let mut all = store.page_before(&self.jid, Some((m.ts, id)), PAGE / 2).unwrap_or_default();
@@ -919,9 +925,21 @@ impl Conversation {
             all.extend(after);
             self.show(all.into_iter().map(Arc::new).collect(), cx);
         }
+        true
+    }
+
+    /// Scrolls to a message, loading history around it when needed, and lights it up.
+    pub fn reveal(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.reach_for(id, window, cx) {
+            return;
+        }
         let Some(i) = self.row_of(id) else { return };
         self.list.scroll_to(ListOffset { item_ix: i.saturating_sub(4), offset_in_item: px(0.) });
         self.centre(id.to_owned(), 3, window, cx);
+        self.light(id, cx);
+    }
+
+    fn light(&mut self, id: &str, cx: &mut Context<Self>) {
         self.flash = Some(id.to_owned());
         self.unflash = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(1200)).await;
@@ -1528,6 +1546,7 @@ impl Conversation {
             (_, n) => format!("{} of {n}", s.at + 1),
         };
         let none = s.hits.is_empty();
+        let view = cx.weak_entity();
         let el = row()
             .flex_none()
             .h(px(STRIP))
@@ -1536,6 +1555,9 @@ impl Conversation {
             .gap(px(4.))
             .child(grow().mr(px(4.)).child(field(&s.input, Some("magnifying-glass"), cx)))
             .child(div().flex_none().text_right().mr(px(4.)).text_size(px(12.)).text_color(t.text2).child(count))
+            .child(icon_button("dates", "calendar-blank", "Go to a day").keys(&keys::of::<GoToDay>(cx)).on_open(move |at, window, cx| {
+                view.update(cx, |this, cx| this.dates(Some(at), None, window, cx)).ok();
+            }))
             .child(icon_button("older-hit", "caret-up", "Older match").keys("Enter").disabled(none).on_click(cx.listener(|this, _, window, cx| this.step(1, window, cx))))
             .child(icon_button("newer-hit", "caret-down", "Newer match").keys("Shift+Enter").disabled(none).on_click(cx.listener(|this, _, window, cx| this.step(-1, window, cx))))
             .child(icon_button("end-search", "x", "Close search").keys("Esc").on_click(cx.listener(|this, _, window, cx| this.end_search(window, cx))));
@@ -1560,7 +1582,11 @@ impl Conversation {
                     Past::Beginning => el.text_size(px(12.)).text_color(t.text2).child("That is the beginning").into_any_element(),
                 }
             }
-            Row::Day(ts) => row().w_full().justify_center().pt(px(14.)).pb(px(4.)).child(chip(fmt::day(ts, now()))).into_any_element(),
+            Row::Day(ts) => {
+                let (day, ring) = (chip(fmt::day(ts, now())).px(px(11.)).py(px(3.)).id(("day", ts as u64)), t.accent);
+                let day = self.day_chip(day, ts, cx).tab_index(0).focus_visible(move |s| s.border_color(ring));
+                row().w_full().justify_center().pt(px(14.)).pb(px(4.)).child(day).into_any_element()
+            }
             Row::Unread(n) => {
                 // On a chip like the days, because nobody knows what the wallpaper behind it is like.
                 let ink = crate::theme::readable(t.accent, over(t.other.opacity(0.92), t.chat), 4.5);
@@ -1785,7 +1811,11 @@ impl Render for Conversation {
             .child(motion::enter(div().size_full().child(messages), SharedString::from(format!("open-{}-{}", self.jid, self.opened)), look.a.motion.chat_open, 1., 200, &look))
             .when(!self.msgs.is_empty(), |el| el.child(self.sheet(&look, cx)))
             .when_some(day.filter(|_| away), |el, ts| {
-                let chip = div().px(px(12.)).py(px(4.)).rounded(px(13.)).bg(over(t.other.opacity(0.95), t.chat)).shadow_md().text_size(px(12.)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).text_color(t.text2).child(fmt::day(ts, now()));
+                let chip = div().id("day-now").px(px(11.)).py(px(3.)).rounded(px(13.)).bg(over(t.other.opacity(0.95), t.chat)).shadow_md().text_size(px(12.)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).text_color(t.text2).child(fmt::day(ts, now()));
+                let chip = self.day_chip(chip, ts, cx).occlude().on_hover(cx.listener(|this, on: &bool, _, cx| {
+                    this.on_day = *on;
+                    this.hide_day(cx)
+                }));
                 el.child(row().absolute().top(px(8.)).left_0().w_full().justify_center().child(motion::enter(chip, "day-chip", crate::theme::Effect::Fade, 0., 140, &look)))
             })
             .when(away, |el| {

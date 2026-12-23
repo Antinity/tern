@@ -5,21 +5,24 @@ use std::path::Path;
 
 use gpui::{AnyElement, App, AppContext, Context, IntoElement, ParentElement, Styled, Window, div, prelude::FluentBuilder, px};
 
-use super::SettingsPane;
+use super::{SettingsPane, chooser, tell_backend};
 use crate::hub::{ActiveHub, HubEvent};
 use crate::model::*;
-use crate::settings::ActiveSettings;
+use crate::settings::{ActiveSettings, RemoveAfter, change};
 use crate::store::Store;
 use crate::theme::ActiveLook;
-use crate::ui::fmt::plural;
+use crate::ui::fmt::{moment, plural};
 use crate::ui::kit::*;
 use crate::ui::nav::{self, Toast};
+use crate::wa::tidy::{self, Tidied};
 
 #[derive(Default)]
 pub struct Usage {
     /// `None` until the first count is done.
     chats: Option<Vec<(String, u64, u32)>>,
     archive: u64,
+    /// The last round of removing old files.
+    tidied: Option<Tidied>,
     /// The chat being cleared; an empty name stands for all of them.
     clearing: Option<String>,
     error: Option<String>,
@@ -85,13 +88,31 @@ fn free(store: &Store, chat: Option<&str>, root: &Path) -> anyhow::Result<(usize
     Ok((gone.get(), busy.get()))
 }
 
+/// What the last round came to, in a sentence.
+fn round(last: Option<&Tidied>, now: i64, h24: bool) -> String {
+    let Some(last) = last else { return "The first time is in a moment, and then once a day.".into() };
+    let when = moment(last.at, now, h24).replacen("Today", "today", 1).replacen("Yesterday", "yesterday", 1);
+    match last.files {
+        0 => format!("Last looked through {when}. There was nothing to remove."),
+        n => format!("Last time, {when}: {} removed, {} free again.", plural(n as usize, "file"), human_size(last.bytes)),
+    }
+}
+
 impl SettingsPane {
+    /// Counts again when old files have been removed since.
+    pub(super) fn follow_rounds(&mut self, cx: &mut Context<Self>) {
+        if self.section == super::Section::Storage && tidy::last(&cx.hub().read(cx).store) != self.storage.tidied {
+            self.measure(cx)
+        }
+    }
+
     pub(super) fn measure(&mut self, cx: &mut Context<Self>) {
         let (store, root) = {
             let hub = cx.hub();
             let h = hub.read(cx);
             (h.store.clone(), h.root.clone())
         };
+        self.storage.tidied = tidy::last(&store);
         let count = cx.background_spawn(async move { (store.storage(), archive_size(&root)) });
         cx.spawn(async move |this, cx| {
             let (chats, archive) = count.await;
@@ -198,6 +219,27 @@ impl SettingsPane {
                 cx,
             ));
 
+        let s = cx.settings();
+        let after = s.remove_files;
+        let ages = move || {
+            RemoveAfter::ALL.iter().fold(nav::Menu::new(), |menu, &age| {
+                let choose = move |_: &mut Window, cx: &mut App| {
+                    change(cx, |s| s.remove_files = age);
+                    tell_backend(cx)
+                };
+                menu.item("", age.label(), choose).checked(age == after)
+            })
+        };
+        let said = s.remove_files.days().map(|_| round(self.storage.tidied.as_ref(), now(), s.clock_24h));
+        let itself = section("Cleaning up", cx)
+            .note("Files stay when their message is starred or pinned, when they came in the last week, when you changed them, and when you sent them from this computer. The others show as not downloaded afterwards, and your phone may no longer have all of them.")
+            .row(setting(
+                "Remove downloaded files after",
+                said.unwrap_or_else(|| "Files stay until you clear them".into()),
+                chooser("remove-files", "Remove downloaded files after", after.label(), ages, false, cx),
+                cx,
+            ));
+
         let mut list = section("By chat", cx).note("Clearing removes files from this computer only. Messages stay, and most files can be downloaded again while your phone still has them.");
         if let Some(error) = &self.storage.error {
             list = list.row(
@@ -275,7 +317,7 @@ impl SettingsPane {
                 ));
             }
         }
-        vec![total.into_any_element(), list.into_any_element()]
+        vec![total.into_any_element(), itself.into_any_element(), list.into_any_element()]
     }
 }
 
@@ -315,6 +357,15 @@ mod tests {
         let some = piles(&all, |c| c == "b" || c == "c");
         assert_eq!(some[0], Pile { chats: vec!["b".into(), "c".into()], size: 110, files: 3, locked: true }, "together they are the largest");
         assert_eq!(some[1..].iter().map(|p| p.chats[0].as_str()).collect::<Vec<_>>(), ["a", "d"]);
+    }
+
+    #[test]
+    fn the_last_round_is_told_in_words() {
+        let now = crate::ui::fmt::next_at(12, 0, 1_700_000_000);
+        let done = |files, bytes| Tidied { at: now - 3600, days: 30, files, bytes };
+        assert!(round(None, now, true).contains("in a moment"));
+        assert_eq!(round(Some(&done(12, 214_000_000)), now, true), "Last time, today at 11:00: 12 files removed, 214.0 MB free again.");
+        assert_eq!(round(Some(&done(0, 0)), now + 86_400, true), "Last looked through yesterday at 11:00. There was nothing to remove.");
     }
 
     #[test]

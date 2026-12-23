@@ -75,6 +75,7 @@ pub fn all(cx: &App) -> Vec<Cmd> {
         act("users-three", "New group", "Bring people together", &["create", "team"], NewGroup, cx),
         act("magnifying-glass", "Search all messages", "In every chat", &["find"], SearchAll, cx),
         act("magnifying-glass", "Search in this chat", "In the open chat", &["find"], SearchChat, cx),
+        act("calendar-blank", "Go to a day", "In the open chat", &["calendar", "date", "jump", "month", "year"], GoToDay, cx),
         act("envelope-simple", "Next unread chat", "", &["new messages"], NextUnread, cx),
         act("arrow-down", "Next chat", "", &["down"], NextChat, cx),
         act("arrow-up", "Previous chat", "", &["up"], PreviousChat, cx),

@@ -212,6 +212,15 @@ pub fn chat_menu(chat: &Arc<Chat>, cx: &App) -> Menu {
             leave(&away, w, cx)
         })
     };
+    let menu = menu.when(hub.waiting.contains(&jid), |menu| {
+        let jid = id();
+        menu.item("check-circle", "Nothing to answer", move |w, cx| {
+            cx.hub().update(cx, |h, cx| h.settle(&jid, true, cx));
+            let jid = jid.clone();
+            let back = move |_: &mut Window, cx: &mut App| cx.hub().update(cx, |h, cx| h.settle(&jid, false, cx));
+            nav::toast(Toast::new("Taken out until something new comes").action("Undo", back), w, cx)
+        })
+    });
     let menu = if chat.pinned > 0 {
         menu.item("push-pin-slash", "Unpin", send(Command::PinChat { chat: id(), on: false }))
     } else {
