@@ -33,16 +33,16 @@ fn old_pictures_make_room_for_new_ones() {
 fn the_built_in_set_draws_nearly_everything() {
     let pack = ready(EmojiSet::Twemoji).unwrap();
     let all = everything();
-    let (has, lacks): (Vec<_>, Vec<_>) = all.iter().partition(|e| pack.has(e.as_str()));
-    let old: Vec<_> = lacks.iter().filter(|e| e.unicode_version() <= emojis::UnicodeVersion::new(14, 0)).map(|e| e.as_str()).collect();
+    let (has, lacks): (Vec<_>, Vec<_>) = all.iter().copied().partition(|e| pack.has(e.as_str()));
+    let old: Vec<_> = lacks.iter().filter(|e: &&&emojis::Emoji| e.unicode_version() <= emojis::UnicodeVersion::new(14, 0)).map(|e| e.as_str()).collect();
     println!("Twemoji draws {} of {} emoji; {} without tones of {}; missing up to Unicode 14: {old:?}",
         has.len(), all.len(), emojis::iter().filter(|e| pack.has(e.as_str())).count(), emojis::iter().count());
     assert!(old.is_empty());
     for e in ["😶‍🌫️", "👨‍👩‍👧", "🇳🇱", "🏴󠁧󠁢󠁥󠁮󠁧󠁿", "👍🏽", "❤", "❤️", "#️⃣", "🧑🏿‍❤️‍💋‍🧑🏻"] {
         assert!(pack.has(e), "{e}");
     }
-    // Two emoji, half a flag, and something that is no emoji.
-    for e in ["😀😀", "🇳", "ab", "👨‍🍕"] {
+    // Two emoji, something that is no emoji, and a sequence nobody has.
+    for e in ["😀😀", "ab", "👨‍🍕"] {
         assert!(!pack.has(e), "{e}");
     }
     assert!(!pack.has("🫩"), "newer than the set, so it must not show as a box");

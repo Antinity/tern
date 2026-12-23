@@ -17,7 +17,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use anyhow::Context as _;
-use gpui::{App, Bounds, Pixels, Point, RenderImage, SharedString, TextAlign, TextLayout, TextRun, Window, WrapBoundary, point, px, size};
+use gpui::{App, AppContext as _, Bounds, Pixels, Point, RenderImage, SharedString, TextAlign, TextLayout, TextRun, Window, WrapBoundary, point, px, size};
 use parking_lot::Mutex;
 use sha2::Digest as _;
 

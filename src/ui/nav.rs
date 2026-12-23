@@ -683,7 +683,7 @@ impl Render for MenuView {
                             .hover(move |s| s.bg(t.press))
                             .role(Role::Button)
                             .aria_label(emoji.clone())
-                            .child(kit::emoji(emoji.clone(), 24.))
+                            .child(crate::ui::kit::emoji(emoji.clone(), 24.))
                             .on_click(cx.listener(move |_, _, window, cx| {
                                 cx.emit(DismissEvent);
                                 let (pick, chosen) = (pick.clone(), chosen.clone());

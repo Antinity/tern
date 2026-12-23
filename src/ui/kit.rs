@@ -199,13 +199,6 @@ impl gpui::Element for Words {
     }
 }
 
-impl IntoElement for Words {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 /// In discreet mode private text is replaced by dots of about the same length.
 pub fn private(text: &str, cx: &App) -> String {
     if cx.settings().discreet { mask(text) } else { text.to_owned() }
