@@ -518,9 +518,27 @@ impl Store {
         Ok(list)
     }
 
-    /// Everything from `ts` on, for jumping back to a date or an old message.
+    /// Everything from `ts` on.
     pub fn page_from(&self, chat: &str, ts: i64) -> Result<Vec<Message>> {
-        self.messages("WHERE m.chat = ?1 AND m.ts >= ?2 ORDER BY m.ts, m.rowid LIMIT 5000", &[&chat, &ts])
+        self.page_between(chat, ts, i64::MAX)
+    }
+
+    /// Everything from one moment to another, both included.
+    pub fn page_between(&self, chat: &str, from: i64, to: i64) -> Result<Vec<Message>> {
+        self.messages("WHERE m.chat = ?1 AND m.ts >= ?2 AND m.ts <= ?3 ORDER BY m.ts, m.rowid", &[&chat, &from, &to])
+    }
+
+    /// The oldest `limit` messages newer than `after`, or the first ones of the chat; oldest first.
+    pub fn page_after(&self, chat: &str, after: Option<(i64, &str)>, limit: usize) -> Result<Vec<Message>> {
+        let limit = limit as i64;
+        match after {
+            Some((ts, id)) => self.messages(
+                "WHERE m.chat = ?1 AND (m.ts > ?2 OR (m.ts = ?2 AND m.rowid > \
+                 (SELECT rowid FROM messages WHERE chat = ?1 AND id = ?3))) ORDER BY m.ts, m.rowid LIMIT ?4",
+                &[&chat, &ts, &id, &limit],
+            ),
+            None => self.messages("WHERE m.chat = ?1 ORDER BY m.ts, m.rowid LIMIT ?2", &[&chat, &limit]),
+        }
     }
 
     /// The message after this one.
@@ -1511,6 +1529,12 @@ mod tests {
         assert_eq!(last.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["m7", "m8", "m9"]);
         let prev = s.page_before(A, Some((last[0].ts, &last[0].id)), 3).unwrap();
         assert_eq!(prev.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["m4", "m5", "m6"]);
+        let ids = |list: Vec<Message>| list.into_iter().map(|m| m.id).collect::<Vec<_>>();
+        assert_eq!(ids(s.page_after(A, Some((102, "m4")), 3).unwrap()), ["m5", "m6", "m7"]);
+        assert_eq!(ids(s.page_after(A, Some((104, "m8")), 3).unwrap()), ["m9"]);
+        assert_eq!(ids(s.page_after(A, None, 2).unwrap()), ["m0", "m1"]);
+        assert_eq!(ids(s.page_between(A, 101, 102).unwrap()), ["m2", "m3", "m4", "m5"]);
+        assert_eq!(s.page_from(A, 103).unwrap().len(), 4);
         assert_eq!(s.next_message(A, "m4").unwrap().unwrap().id, "m5");
         assert_eq!(s.next_message(A, "m5").unwrap().unwrap().id, "m6");
         assert!(s.next_message(A, "m9").unwrap().is_none());
@@ -1793,7 +1817,8 @@ mod tests {
             println!("-- {round}");
             time("list chats", &mut || s.chats("").unwrap().len());
             time("open a chat (80 messages)", &mut || s.page_before(&busy, None, 80).unwrap().len());
-            time("jump to an old message (page_from, 5000)", &mut || s.page_from(&busy, 1_700_000_000).unwrap().len());
+            time("jump to an old message", &mut || s.page_after(&busy, Some((1_700_000_000, "")), 80).unwrap().len());
+            time("read a whole chat", &mut || s.page_from(&busy, 0).unwrap().len());
             let everywhere = SearchFilter::default();
             let here = SearchFilter { chat: Some(busy.clone()), ..Default::default() };
             time("search a rare word", &mut || s.search("word1234", &everywhere, 60).unwrap().len());

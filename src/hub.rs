@@ -41,6 +41,8 @@ pub enum HubEvent {
     Voice,
     OpenChat(String),
     DownloadFailed { chat: String, id: String, error: String },
+    /// What was written to change a message in this chat waits in [`Hub::refused`].
+    EditFailed(String),
     /// A message is being held back so it can still be taken back.
     Held(u64),
     Notice(String),
@@ -53,6 +55,13 @@ pub struct Held {
     pub written: Written,
     command: Command,
     _timer: Task<()>,
+}
+
+/// A change to a message that did not go through, to be tried again.
+pub struct Refused {
+    pub id: String,
+    pub text: String,
+    pub mentions: Vec<String>,
 }
 
 /// What is playing, if anything.
@@ -84,6 +93,8 @@ pub struct Hub {
     pub call: Option<Call>,
     downloading: HashSet<(String, String)>,
     pub held: Vec<Held>,
+    /// The last one of every chat, until its composer takes it back.
+    pub refused: HashMap<String, Refused>,
     next_token: u64,
 
     /// The conversation on screen in a focused window; its messages are read and never announced.
@@ -163,6 +174,7 @@ impl Hub {
                 call: None,
                 downloading: HashSet::new(),
                 held: vec![],
+                refused: HashMap::new(),
                 next_token: 1,
                 open: None,
                 player: Player::default(),
@@ -658,6 +670,10 @@ impl Hub {
                         touched.push(chat.clone());
                     }
                     later.push(HubEvent::DownloadFailed { chat, id, error });
+                }
+                Event::EditFailed { chat, id, text, mentions } => {
+                    self.refused.insert(chat.clone(), Refused { id, text, mentions });
+                    later.push(HubEvent::EditFailed(chat));
                 }
                 Event::Notice(text) => later.push(HubEvent::Notice(text)),
                 Event::Error(text) => later.push(HubEvent::Error(text)),

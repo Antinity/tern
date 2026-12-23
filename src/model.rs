@@ -472,6 +472,8 @@ pub struct GroupInfo {
     pub locked: bool,
     pub i_am_admin: bool,
     pub ephemeral: u32,
+    /// I am not in it any more, and nothing else is known about it since.
+    pub left: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -530,6 +532,10 @@ pub fn phone_label(jid: &str) -> String {
     let (country, rest) = user.split_at(cc);
     let mut out = format!("+{country}");
     let mut left = rest;
+    // North America reads its numbers as 3-3-4.
+    if country == "1" && rest.len() == 10 {
+        return format!("+1 {} {} {}", &rest[..3], &rest[3..6], &rest[6..]);
+    }
     while !left.is_empty() {
         let take = if left.len() > 4 && left.len() % 3 != 1 { 3 } else { left.len().min(4) };
         let take = if left.len() == 7 { 3 } else { take };
@@ -579,6 +585,8 @@ mod tests {
             let digits: String = label.chars().filter(char::is_ascii_digit).collect();
             assert_eq!(digits, user);
         }
+        assert_eq!(phone_label("12125550142@s.whatsapp.net"), "+1 212 555 0142");
+        assert_eq!(phone_label("31600000114@s.whatsapp.net"), "+31 600 000 114");
     }
 
     #[test]

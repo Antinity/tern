@@ -10,11 +10,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, AppContext, Bounds, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Global,
-    InteractiveElement, IntoElement, KeyBinding, MouseButton, ObjectFit, ParentElement, PathPromptOptions, Pixels, Point,
+    AnyElement, App, AppContext, Bounds, ClickEvent, Context, Div, Element, ElementId, Entity, EventEmitter, FocusHandle, Focusable, Global,
+    GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, KeyBinding, LayoutId, MouseButton, ObjectFit, ParentElement, PathPromptOptions, Pixels, Point,
     Render, Role, Stateful, StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, Window, actions, div, img,
     prelude::FluentBuilder, px,
 };
+use gpui_base::input::InputEditorStyle;
 use gpui_component::input::{
     Delete, Enter, Escape, IndentInline, InlineToken, InputContent, InputEvent, MoveDown, MoveUp, OutdentInline, Textarea,
     TextareaState,
@@ -24,7 +25,7 @@ use self::popup::Popup;
 use self::tray::Item;
 use self::voice::Voice;
 use crate::hub::{ActiveHub, HubEvent};
-use crate::model::{Activity, ChatKind, Message, Written};
+use crate::model::{Activity, ChatKind, Message, Written, user_of};
 use crate::motion::enter;
 use crate::settings::ActiveSettings;
 use crate::store::name_mentions;
@@ -59,6 +60,14 @@ pub enum ComposerEvent {
 struct Reply {
     message: Message,
     thumb: Option<Arc<gpui::Image>>,
+}
+
+/// Why nothing can be written here.
+struct Closed {
+    glyph: &'static str,
+    text: String,
+    /// Unblocking would change that.
+    blocked: bool,
 }
 
 struct Edit {
@@ -143,11 +152,12 @@ impl Composer {
                 }
                 InputEvent::PressEnter { .. } => {}
             }),
-            cx.subscribe(&hub, |this, _, event: &HubEvent, cx| match event {
+            cx.subscribe_in(&hub, window, |this, _, event: &HubEvent, window, cx| match event {
                 HubEvent::Group(jid) if *jid == this.chat => {
                     this.link_people(cx);
                     cx.notify();
                 }
+                HubEvent::EditFailed(chat) if *chat == this.chat => this.refused(window, cx),
                 HubEvent::Chats => cx.notify(),
                 _ => {}
             }),
@@ -184,7 +194,34 @@ impl Composer {
             this.link_people(cx);
         }
         this.answer(answers.as_deref(), cx);
+        this.reopen(window, cx);
         this
+    }
+
+    /// A change to a message was refused. Its words come back at once if nothing else is being written.
+    fn refused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_blank(cx) && !self.is_busy() {
+            return self.reopen(window, cx);
+        }
+        let this = cx.weak_entity();
+        let again = move |window: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| this.reopen(window, cx)).ok();
+        };
+        let kept = nav::Toast::new("What you changed is still here").icon("pencil-simple").lasts(Duration::from_secs(12));
+        nav::toast(kept.action("Edit again", again), window, cx);
+    }
+
+    /// Goes on with a change that did not go through.
+    fn reopen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hub = cx.hub();
+        if self.is_busy() || !hub.read(cx).refused.contains_key(&self.chat) {
+            return;
+        }
+        let Some(refused) = hub.update(cx, |h, _| h.refused.remove(&self.chat)) else { return };
+        let Some(message) = hub.read(cx).store.message(&self.chat, &refused.id).ok().flatten() else { return };
+        let named: Vec<_> = refused.mentions.iter().map(|jid| (user_of(jid).to_owned(), hub.read(cx).name(jid))).collect();
+        self.edit(message, window, cx);
+        self.set_text(with_people(text::incoming(&refused.text, &named)), window, cx);
     }
 
     /// Something is here that a draft does not keep: files, a recording or a change to a message.
@@ -270,17 +307,17 @@ impl Composer {
     /// Edits a message I sent instead of writing a new one.
     pub fn edit(&mut self, message: Message, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_edit(window, cx);
-        if self.voice.is_some() || !self.tray.is_empty() {
-            return;
+        let first = match () {
+            _ if self.voice.is_some() => "Send or discard your recording first",
+            _ if !self.tray.is_empty() => "Send or remove the files first",
+            _ => "",
+        };
+        if !first.is_empty() {
+            return nav::toast(nav::Toast::new(first).icon("info").slot("edit"), window, cx);
         }
         let aside = self.input.read(cx).content();
         let (text, spans) = text::incoming(&message.text, &message.detail.mentions);
-        let mut content = InputContent::new(text.clone());
-        for (range, user) in spans {
-            let token = InlineToken::new(user, text[range.clone()].to_owned());
-            content = content.clone().with_token(range, token).unwrap_or(content);
-        }
-        self.set_text(content, window, cx);
+        self.set_text(with_people((text.clone(), spans)), window, cx);
         self.reply = None;
         self.edit = Some(Edit { message, before: text, aside });
         self.update_placeholder(window, cx);
@@ -452,7 +489,7 @@ impl Composer {
         self.change_text(|text, sel| text::toggle(text, sel, mark), window, cx);
     }
 
-    fn is_blank(&self, cx: &App) -> bool {
+    pub fn is_blank(&self, cx: &App) -> bool {
         self.input.read(cx).value().trim().is_empty()
     }
 
@@ -483,7 +520,16 @@ impl Composer {
                 return;
             }
             if shown.as_ref() != edit.before {
-                hub.read(cx).send(Command::Edit { chat: self.chat.clone(), id: edit.message.id.clone(), text: out });
+                let h = hub.read(cx);
+                // Who was named before is only known by the user part of a JID.
+                let members = h.groups.get(&self.chat).map(|g| g.members.as_slice()).unwrap_or_default();
+                let whole = |id: String| match members.iter().find(|m| user_of(&m.jid) == id) {
+                    _ if id.contains('@') => id,
+                    Some(member) => member.jid.clone(),
+                    None => format!("{id}@s.whatsapp.net"),
+                };
+                let mentions = mentions.into_iter().map(whole).collect();
+                h.send(Command::Edit { chat: self.chat.clone(), id: edit.message.id.clone(), text: out, mentions });
             }
             self.leave_edit(window, cx);
             self.tell(Activity::Idle, cx);
@@ -638,38 +684,48 @@ impl Composer {
 
     // ---- drawing --------------------------------------------------------------------------------
 
-    /// Why nothing can be written here, and whether unblocking would change that.
-    fn closed(&self, cx: &App) -> Option<(String, bool)> {
-        let hub = cx.hub();
-        let hub = hub.read(cx);
-        match ChatKind::of(&self.chat) {
-            ChatKind::Channel => Some(("Only the admins of this channel can post".into(), false)),
-            ChatKind::Group if hub.groups.get(&self.chat).is_some_and(|g| g.announce && !g.i_am_admin) => {
-                Some(("Only admins can send messages to this group".into(), false))
-            }
-            _ if hub.blocked.contains(&self.chat) => {
-                Some((format!("You blocked {}", private(&hub.name(&self.chat), cx)), true))
-            }
-            _ => None,
-        }
+    pub fn is_closed(&self, cx: &App) -> bool {
+        self.closed(cx).is_some()
     }
 
-    fn render_closed(&self, text: String, blocked: bool, look: &Look) -> Div {
+    fn closed(&self, cx: &App) -> Option<Closed> {
+        let hub = cx.hub();
+        let hub = hub.read(cx);
+        let closed = |glyph, text: &str| Some(Closed { glyph, text: text.to_owned(), blocked: false });
+        match ChatKind::of(&self.chat) {
+            ChatKind::Channel => return closed("megaphone", "Only the admins of this channel can post"),
+            ChatKind::Group => {
+                let Some(g) = hub.groups.get(&self.chat) else { return None };
+                // A list without me says so; an empty one only that it is not known.
+                if g.left || (!g.members.is_empty() && !g.members.iter().any(|m| m.me || hub.is_me(&m.jid))) {
+                    return closed("sign-out", "You left this group");
+                }
+                if g.announce && !g.i_am_admin {
+                    return closed("megaphone", "Only admins can send messages to this group");
+                }
+            }
+            _ => {}
+        }
+        let blocked = hub.blocked.contains(&self.chat);
+        blocked.then(|| Closed { glyph: "prohibit", text: format!("You blocked {}", private(&hub.name(&self.chat), cx)), blocked })
+    }
+
+    fn render_closed(&self, closed: Closed, look: &Look) -> Div {
         let chat = self.chat.clone();
         let t = &look.t;
         row()
             .w_full()
-            .min_h(px(56.))
-            .px(px(16.))
+            .min_h(px(FOOT))
+            .px(px(GUTTER))
             .py(px(10.))
             .gap(px(12.))
             .justify_center()
             .bg(t.panel)
             .border_t_1()
             .border_color(t.line)
-            .child(icon(if blocked { "prohibit" } else { "megaphone" }, 17., t.text2))
-            .child(div().min_w_0().text_size(px(13.)).line_height(px(18.)).text_color(t.text2).child(text))
-            .when(blocked, |el| {
+            .child(icon(closed.glyph, 17., t.text2))
+            .child(div().min_w_0().text_size(px(13.)).line_height(px(18.)).text_color(t.text2).child(words(closed.text)))
+            .when(closed.blocked, |el| {
                 el.child(button("unblock", "Unblock").small().on_click(move |_, _, cx| {
                     cx.hub().read(cx).send(Command::Block { jid: chat.clone(), on: false });
                 }))
@@ -756,8 +812,17 @@ impl Composer {
         let (ink, tint) = (look.t.accent_ink, look.t.accent);
         let this = cx.weak_entity();
         let size = look.a.text_size;
-        grow().text_size(px(size)).line_height(px((size * 1.42).round())).text_color(look.t.text).child(
-            Textarea::new(&self.input)
+        let style = InputEditorStyle {
+            foreground: look.t.text,
+            muted_foreground: look.t.text3,
+            caret: look.t.accent_ink,
+            selection: tint.opacity(if look.dark { 0.42 } else { 0.28 }),
+            ..Default::default()
+        };
+        grow().text_size(px(size)).line_height(px((size * 1.42).round())).text_color(look.t.text).child(Tinted {
+            input: self.input.clone(),
+            style,
+            field: Textarea::new(&self.input)
                 .appearance(false)
                 .bordered(false)
                 .text_size(px(size))
@@ -770,8 +835,9 @@ impl Composer {
                     }
                     piece.rounded(px(4.)).px(px(2.)).bg(tint.opacity(if token.is_selected() { 0.3 } else { 0.12 })).text_color(ink)
                 })
-                .on_paste(move |item, window, cx| this.update(cx, |this, cx| this.paste(item, window, cx)).unwrap_or(false)),
-        )
+                .on_paste(move |item, window, cx| this.update(cx, |this, cx| this.paste(item, window, cx)).unwrap_or(false))
+                .into_any_element(),
+        })
     }
 
     fn plus(&self, look: &Look, cx: &mut Context<Self>) -> IconButton {
@@ -889,6 +955,46 @@ impl Composer {
     }
 }
 
+/// Text with the people in it as tokens, from what [`text::incoming`] found.
+fn with_people((text, spans): (String, Vec<(std::ops::Range<usize>, String)>)) -> InputContent {
+    let mut content = InputContent::new(text.clone());
+    for (range, user) in spans {
+        let token = InlineToken::new(user, text[range.clone()].to_owned());
+        content = content.clone().with_token(range, token).unwrap_or(content);
+    }
+    content
+}
+
+/// The text field takes the colour of its caret and selection from the app. In a chat with a look of its
+/// own it is told those of the chat, after it has made its choice and before it is drawn.
+struct Tinted {
+    field: AnyElement,
+    input: Entity<TextareaState>,
+    style: InputEditorStyle,
+}
+impl Element for Tinted {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        let id = self.field.request_layout(window, cx);
+        let style = self.style.clone();
+        self.input.update(cx, |input, _| input.set_editor_style(style));
+        (id, ())
+    }
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        self.field.prepaint(window, cx);
+    }
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        self.field.paint(window, cx);
+    }
+}
+
 impl Focusable for Composer {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         if self.voice.is_some() { self.bar.clone() } else { self.input.read(cx).focus_handle(cx) }
@@ -900,8 +1006,8 @@ impl Render for Composer {
         let over = cx.hub().read(cx).chat_look(&self.chat);
         let look = cx.look().with_chat(&over);
         let t = look.t.clone();
-        if let Some((text, blocked)) = self.closed(cx) {
-            return self.render_closed(text, blocked, &look).into_any_element();
+        if let Some(closed) = self.closed(cx) {
+            return self.render_closed(closed, &look).into_any_element();
         }
         let recording = self.voice.is_some();
         let above = col()

@@ -407,8 +407,10 @@ impl Demo {
                 self.changed(&chat);
                 self.travel(chat, id);
             }
-            Command::Edit { chat, id, text } => {
+            Command::Edit { chat, id, text, mentions } => {
                 store.edit(&chat, &id, &text, now())?;
+                let named = mentions.iter().map(|jid| (user_of(jid).to_owned(), store.name_of(jid))).collect();
+                store.update_detail(&chat, &id, |d| d.mentions = named)?;
                 self.changed(&chat);
             }
             Command::Revoke { chat, id } => {

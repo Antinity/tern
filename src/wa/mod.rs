@@ -106,7 +106,8 @@ pub enum Command {
     SendContact { chat: String, name: String, phone: String },
     SendLocation { chat: String, lat: f64, lon: f64, name: String },
     Retry { chat: String, id: String },
-    Edit { chat: String, id: String, text: String },
+    /// `mentions` are the JIDs of everybody the new text names.
+    Edit { chat: String, id: String, text: String, mentions: Vec<String> },
     Revoke { chat: String, id: String },
     DeleteForMe { chat: String, id: String },
     React { chat: String, id: String, emoji: String },
@@ -176,6 +177,8 @@ pub enum Event {
     /// This call is gone, and what was said about its end has been read.
     CallGone(String),
     DownloadFailed { chat: String, id: String, error: String },
+    /// A change to a message was refused; this is what it would have said.
+    EditFailed { chat: String, id: String, text: String, mentions: Vec<String> },
     Notice(String),
     Error(String),
 }
