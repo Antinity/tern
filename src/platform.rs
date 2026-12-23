@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use gpui::Window;
-use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, WAIT_ABANDONED, WAIT_OBJECT_0};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
@@ -219,8 +219,13 @@ pub struct Instance {
 unsafe impl Send for Instance {}
 unsafe impl Sync for Instance {}
 
-/// `None` when Tern already runs with this profile; that one is asked to come forward.
+/// `None` when Tern already runs with this profile; that one is asked to come forward. One that is
+/// just closing cannot, so this waits a moment for it to be gone and then takes its place.
 pub fn only_instance(profile: &str) -> Option<Instance> {
+    claim(profile, 5000)
+}
+
+fn claim(profile: &str, wait_ms: u32) -> Option<Instance> {
     let name = |what: &str| HSTRING::from(format!("Local\\Tern-{what}-{profile}"));
     // SAFETY: names are valid strings; a failed call only means we go on without the guard.
     unsafe {
@@ -228,8 +233,10 @@ pub fn only_instance(profile: &str) -> Option<Instance> {
         let mutex = CreateMutexW(None, true, &name("one")).ok()?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             let _ = SetEvent(show);
-            let _ = CloseHandle(mutex);
-            return None;
+            if !matches!(WaitForSingleObject(mutex, wait_ms), WAIT_OBJECT_0 | WAIT_ABANDONED) {
+                let _ = CloseHandle(mutex);
+                return None;
+            }
         }
         Some(Instance { _mutex: mutex, show })
     }
@@ -300,8 +307,18 @@ mod tests {
     #[test]
     fn a_second_instance_steps_aside() {
         let profile = format!("test-{}", std::process::id());
-        let first = only_instance(&profile);
+        let start = |wait_ms| {
+            let profile = profile.clone();
+            std::thread::spawn(move || claim(&profile, wait_ms).is_some())
+        };
+        let first = claim(&profile, 0);
         assert!(first.is_some());
-        assert!(only_instance(&profile).is_none());
+        assert!(!start(50).join().unwrap(), "the first one is still there");
+        // A start while the last Tern is closing: whoever held the place is gone a moment later.
+        let next = start(5000);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        // SAFETY: this thread owns the mutex, as the main thread of a closing Tern does.
+        unsafe { windows::Win32::System::Threading::ReleaseMutex(first.unwrap()._mutex) }.unwrap();
+        assert!(next.join().unwrap());
     }
 }

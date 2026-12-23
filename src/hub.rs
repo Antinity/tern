@@ -13,7 +13,7 @@ use gpui::{App, AppContext, Context, Entity, EventEmitter, Global, Task};
 use crate::audio::{self, Player};
 use crate::model::*;
 use crate::settings::ActiveSettings;
-use crate::store::{Flag, Store};
+use crate::store::{Flag, Store, name_mentions};
 use crate::theme::ChatLook;
 use crate::wa::{Backend, Command, Event, Policy, Upload};
 
@@ -50,8 +50,7 @@ pub enum HubEvent {
 /// A sent message inside its undo window.
 pub struct Held {
     pub token: u64,
-    pub chat: String,
-    pub text: String,
+    pub written: Written,
     command: Command,
     _timer: Task<()>,
 }
@@ -92,6 +91,8 @@ pub struct Hub {
 
     player: Player,
     pub playing: Option<NowPlaying>,
+    /// The note asked for last; reading it from the disk takes a moment.
+    wanted: Option<(String, String)>,
     ticker: Option<Task<()>>,
 
     dirty_since: Option<Instant>,
@@ -166,6 +167,7 @@ impl Hub {
                 open: None,
                 player: Player::default(),
                 playing: None,
+                wanted: None,
                 ticker: None,
                 dirty_since: None,
                 reload: None,
@@ -250,12 +252,13 @@ impl Hub {
     pub fn send_text(&mut self, chat: &str, text: String, quote: Option<String>, mentions: Vec<String>, cx: &mut Context<Self>) {
         let s = cx.settings();
         let (hold, preview) = (s.undo_send, s.link_previews);
-        let command = Command::Send { chat: chat.to_owned(), text: text.clone(), quote, mentions, preview };
-        self.set_draft(chat, "", cx);
+        self.set_draft(chat, "", None, cx);
         if hold == 0 {
-            self.send(command);
+            self.send(Command::Send { chat: chat.to_owned(), text, quote, mentions, preview });
             return;
         }
+        let written = self.written(chat, &text, &mentions, quote.clone());
+        let command = Command::Send { chat: chat.to_owned(), text, quote, mentions, preview };
         let token = self.next_token;
         self.next_token += 1;
         let wait = Duration::from_secs(hold as u64);
@@ -263,8 +266,18 @@ impl Hub {
             cx.background_executor().timer(wait).await;
             this.update(cx, |hub, cx| hub.release(token, cx)).ok();
         });
-        self.held.push(Held { token, chat: chat.to_owned(), text, command, _timer: timer });
+        self.held.push(Held { token, written, command, _timer: timer });
         cx.emit(HubEvent::Held(token));
+    }
+
+    /// The reverse of what a composer does when it sends: people get their names back.
+    fn written(&self, chat: &str, text: &str, mentions: &[String], quote: Option<String>) -> Written {
+        // The composer names people as the list of the group does.
+        let members = self.groups.get(chat).map(|g| g.members.as_slice()).unwrap_or_default();
+        let name = |jid: &String| members.iter().find(|m| m.jid == *jid).map_or_else(|| self.name(jid), |m| m.name.clone());
+        let people: Vec<(String, String)> = mentions.iter().map(|jid| (name(jid), jid.clone())).collect();
+        let named: Vec<_> = people.iter().map(|(name, jid)| (user_of(jid).to_owned(), name.clone())).collect();
+        Written { chat: chat.to_owned(), text: name_mentions(text, &named), people, quote }
     }
 
     fn release(&mut self, token: u64, cx: &mut Context<Self>) {
@@ -275,12 +288,12 @@ impl Hub {
         }
     }
 
-    /// Takes a held message back; returns its chat and text so it can be edited again.
-    pub fn take_back(&mut self, token: u64, cx: &mut Context<Self>) -> Option<(String, String)> {
+    /// Takes a held message back, so it can be written again.
+    pub fn take_back(&mut self, token: u64, cx: &mut Context<Self>) -> Option<Written> {
         let i = self.held.iter().position(|h| h.token == token)?;
         let held = self.held.remove(i);
         cx.notify();
-        Some((held.chat, held.text))
+        Some(held.written)
     }
 
     /// Nothing may be lost because the app is closing.
@@ -338,9 +351,11 @@ impl Hub {
         }
     }
 
-    pub fn set_draft(&mut self, chat: &str, draft: &str, cx: &mut Context<Self>) {
-        if self.chat(chat).is_some_and(|c| c.draft != draft) {
-            let r = self.store.set_draft(chat, draft);
+    /// Keeps what is being written, and the message it answers. [`Chat::draft`] and
+    /// [`Chat::draft_quote`] give both back.
+    pub fn set_draft(&mut self, chat: &str, draft: &str, quote: Option<&str>, cx: &mut Context<Self>) {
+        if self.chat(chat).is_some_and(|c| c.draft != draft || c.draft_quote.as_deref() != quote) {
+            let r = self.store.set_draft(chat, draft, quote);
             self.local(r, cx);
         }
     }
@@ -376,6 +391,15 @@ impl Hub {
         let r = self.store.remove_folder(id);
         self.local(r, cx);
     }
+    pub fn rename_folder(&mut self, id: i64, name: &str, cx: &mut Context<Self>) {
+        let r = self.store.rename_folder(id, name);
+        self.local(r, cx);
+    }
+    /// Puts a folder at `place` in the list, counted from 0.
+    pub fn move_folder(&mut self, id: i64, place: usize, cx: &mut Context<Self>) {
+        let r = self.store.move_folder(id, place);
+        self.local(r, cx);
+    }
     pub fn set_in_folder(&mut self, id: i64, chat: &str, on: bool, cx: &mut Context<Self>) {
         let r = self.store.set_in_folder(id, chat, on);
         self.local(r, cx);
@@ -394,14 +418,23 @@ impl Hub {
             return;
         }
         let (chat, id, path) = (chat.to_owned(), id.to_owned(), path.to_owned());
+        self.wanted = Some((chat.clone(), id.clone()));
         let speed = cx.settings().voice_speed;
-        let decode = cx.background_spawn(async move { audio::decode(&path) });
+        let decode = cx.background_spawn(async move {
+            let samples = audio::decode(&path)?;
+            let stretched = audio::stretch(&samples, speed);
+            anyhow::Ok((samples, stretched))
+        });
         cx.spawn(async move |this, cx| {
             let samples = decode.await;
             this.update(cx, |hub, cx| {
-                let started = samples.and_then(|s| {
+                // Another one was chosen meanwhile, or everything was stopped.
+                if hub.wanted.take_if(|(c, i)| *c == chat && *i == id).is_none() {
+                    return;
+                }
+                let started = samples.and_then(|(s, stretched)| {
                     let seconds = (s.len() as u32).div_ceil(audio::RATE);
-                    hub.player.play(format!("{chat}/{id}"), Arc::new(s), speed)?;
+                    hub.player.play_stretched(format!("{chat}/{id}"), Arc::new(s), stretched, speed)?;
                     Ok(seconds)
                 });
                 match started {
@@ -427,6 +460,7 @@ impl Hub {
     pub fn stop_voice(&mut self, cx: &mut Context<Self>) {
         self.player.stop();
         self.playing = None;
+        self.wanted = None;
         self.ticker = None;
         cx.emit(HubEvent::Voice);
         cx.notify();
@@ -439,9 +473,21 @@ impl Hub {
     }
 
     pub fn set_voice_speed(&mut self, speed: f32, cx: &mut Context<Self>) {
-        self.player.set_speed(speed);
         crate::settings::change(cx, |s| s.voice_speed = speed);
-        cx.emit(HubEvent::Voice);
+        let (key, samples) = (self.player.key.clone(), self.player.original());
+        let stretched = cx.background_spawn(async move { audio::stretch(&samples, speed) });
+        cx.spawn(async move |this, cx| {
+            let stretched = stretched.await;
+            this.update(cx, |hub, cx| {
+                // Another note or another speed may have been chosen meanwhile.
+                if hub.player.key == key && cx.settings().voice_speed == speed {
+                    hub.player.set_speed(stretched, speed);
+                    cx.emit(HubEvent::Voice);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// (share played, whether sound is coming out), for the note with this id.
@@ -482,9 +528,7 @@ impl Hub {
     fn play_next(&mut self, cx: &mut Context<Self>) {
         let Some(done) = self.playing.take() else { return };
         let Ok(Some(last)) = self.store.message(&done.chat, &done.id) else { return };
-        let after = self.store.page_from(&done.chat, last.ts).unwrap_or_default();
-        let next = after.iter().skip_while(|m| m.id != done.id).nth(1);
-        if let Some(m) = next
+        if let Ok(Some(m)) = self.store.next_message(&done.chat, &done.id)
             && m.kind == Kind::Voice
             && m.sender == last.sender
             && let Some(path) = m.detail.media.as_ref().and_then(|m| m.path.clone())
@@ -508,6 +552,11 @@ impl Hub {
         }
         self.folders = self.store.folders().unwrap_or_default();
         self.blocked = self.store.blocked().unwrap_or_default().into_iter().collect();
+        // What came in while the connection was gone is not announced one by one, but it is on
+        // screen now. A chat marked as unread by hand stays that way.
+        if let Some(open) = self.open.as_ref().filter(|open| self.chat(open).is_some_and(|c| c.unread > 0)) {
+            self.send(Command::MarkRead(open.clone()));
+        }
         cx.emit(HubEvent::Chats);
         cx.notify();
     }

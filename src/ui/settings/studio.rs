@@ -14,7 +14,7 @@ use super::{Cells, SettingsPane, entry, flush, room, slider_with_value, stepper,
 use crate::motion;
 use crate::settings::{ActiveSettings, change};
 use crate::theme::*;
-use crate::ui::chat;
+use crate::ui::chat::{self, wallpaper};
 use crate::ui::kit::*;
 use crate::ui::nav::{self, Toast};
 use crate::ui::zoom;
@@ -220,29 +220,18 @@ fn stage(look: &Look, w: f32, h: f32) -> Div {
     col().w(px(w)).h(px(h)).rounded(px(7.)).overflow_hidden().border_1().border_color(look.t.line).bg(ground(look)).p(px(6.)).gap(px(4.)).justify_center()
 }
 
-/// A wallpaper's pattern, for a tile.
+/// A wallpaper at half its size, for a tile.
 pub fn wallpaper_tile(kind: Wallpaper, look: &Look, image: Option<&str>, w: f32, h: f32) -> Div {
     let mut shown = look.clone();
     shown.a.wallpaper = kind;
+    // Turned down to nothing in the conversation, a pattern can still be told from the others here.
+    shown.a.wallpaper_strength = shown.a.wallpaper_strength.max(0.4);
     let t = &look.t;
     let base = div().relative().flex_none().w(px(w)).h(px(h)).rounded(px(7.)).overflow_hidden().border_1().border_color(t.line).bg(ground(&shown));
-    let ink = t.doodle.opacity(0.10 + 0.25 * look.a.wallpaper_strength);
-    match kind {
-        Wallpaper::Plain | Wallpaper::Gradient => base,
-        Wallpaper::Doodle => base.children(
-            [("heart", 0.08, 0.12), ("camera", 0.42, 0.06), ("smiley", 0.74, 0.18), ("music-note", 0.2, 0.55), ("star", 0.55, 0.48), ("phone", 0.8, 0.62)]
-                .map(|(name, x, y)| div().absolute().left(px(x * w)).top(px(y * h)).child(icon(name, 13., ink))),
-        ),
-        Wallpaper::Dots => base.children((0..(h / 11.) as usize).flat_map(|y| (0..(w / 11.) as usize).map(move |x| (x, y))).map(|(x, y)| {
-            div().absolute().left(px(5. + x as f32 * 11.)).top(px(5. + y as f32 * 11.)).size(px(2.)).rounded(px(1.)).bg(ink)
-        })),
-        Wallpaper::Grid => base
-            .children((1..=(w / 11.) as usize).map(|x| div().absolute().top_0().left(px(x as f32 * 11.)).w(px(1.)).h_full().bg(ink.opacity(ink.a * 0.7))))
-            .children((1..=(h / 11.) as usize).map(|y| div().absolute().left_0().top(px(y as f32 * 11.)).h(px(1.)).w_full().bg(ink.opacity(ink.a * 0.7)))),
-        Wallpaper::Image => match image {
-            Some(path) => base.child(img(std::path::PathBuf::from(path)).size_full().object_fit(ObjectFit::Cover)),
-            None => base.child(div().size_full().flex().items_center().justify_center().child(icon("image", 20., t.text3))),
-        },
+    match (kind, image) {
+        (Wallpaper::Image, Some(path)) => base.child(img(std::path::PathBuf::from(path)).size_full().object_fit(ObjectFit::Cover)),
+        (Wallpaper::Image, None) => base.child(div().size_full().flex().items_center().justify_center().child(icon("image", 20., t.text3))),
+        _ => base.children(wallpaper::pattern(&shown, 0.5)),
     }
 }
 
@@ -454,8 +443,7 @@ impl SettingsPane {
             self.colours(cells, cx),
             bubbles(cells, cx),
             details(cells, cx),
-            // The place of the emoji sets, which come with their own part: `self.emoji_section(cx),`
-            div().mb(px(-24.)).into_any_element(),
+            self.emoji_section(cx),
             background(cells, cx),
             layout(cells, cx),
             self.easing(room, window, cx),

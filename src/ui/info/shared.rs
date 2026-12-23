@@ -6,7 +6,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, list, prelude::FluentBuilder, px,
 };
 
-use super::{Info, Page};
+use super::{Info, Page, TILE_GAP, WIDTH};
 use crate::hub::ActiveHub;
 use crate::model::*;
 use crate::settings::ActiveSettings;
@@ -128,7 +128,7 @@ impl Info {
         col()
             .flex_1()
             .min_h_0()
-            .child(div().px(px(14.)).py(px(12.)).child(segmented("shelf", TABS, self.tab, move |i, _, cx| {
+            .child(div().px(px(GUTTER)).pb(px(GAP)).child(segmented("shelf", TABS, self.tab, move |i, _, cx| {
                 entity.update(cx, |this, cx| {
                     this.tab = i;
                     let store = this.store(cx);
@@ -148,14 +148,14 @@ impl Info {
 
     fn shelf_row(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         match self.rows.get(i).cloned() {
-            Some(Row::Month(name)) => div().px(px(17.)).pt(px(12.)).pb(px(7.)).child(heading(name, cx)).into_any_element(),
+            Some(Row::Month(name)) => div().px(px(GUTTER)).pt(px(12.)).pb(px(8.)).child(heading(name, cx)).into_any_element(),
             Some(Row::Tiles(tiles)) => row()
                 .w_full()
-                .px(px(14.))
-                .pb(px(3.))
-                .gap(px(3.))
+                .px(px(GUTTER))
+                .pb(px(TILE_GAP))
+                .gap(px(TILE_GAP))
                 .children((0..COLUMNS).map(|c| {
-                    let cell = div().flex_1().h(px(102.));
+                    let cell = div().flex_1().h(px((WIDTH - 2. * GUTTER - (COLUMNS - 1) as f32 * TILE_GAP) / COLUMNS as f32));
                     match tiles.get(c).and_then(|&n| self.shelf.get(n)) {
                         Some(m) => cell.child(self.tile(m, cx)),
                         None => cell,
@@ -186,9 +186,9 @@ impl Info {
             .id(SharedString::from(format!("shelf-{}", m.id)))
             .min_h(px(54.))
             .mx(px(8.))
-            .px(px(9.))
+            .px(px(7.))
             .py(px(7.))
-            .gap(px(11.))
+            .gap(px(12.))
             .rounded(px(10.))
             .border_1()
             .border_color(gpui::transparent_black())
@@ -212,7 +212,7 @@ impl Info {
 
     fn sign(glyph: &str, cx: &App) -> gpui::Div {
         let t = &cx.look().t;
-        div().size(px(38.)).flex().flex_none().items_center().justify_center().rounded(px(9.)).bg(t.accent.opacity(0.13)).child(icon(glyph, 20., t.accent_ink))
+        div().size(px(38.)).flex().flex_none().items_center().justify_center().rounded(px(8.)).bg(t.accent.opacity(0.13)).child(icon(glyph, 20., t.accent_ink))
     }
 
     fn file_row(&self, m: &Message, cx: &mut Context<Self>) -> AnyElement {
@@ -271,7 +271,7 @@ impl Info {
             .when(busy, |el| el.child(spinner(16., t.accent_ink, cx)))
             .child(div().text_size(px(12.)).text_color(t.text2).child(clock(media.seconds)))
             .when(voice.is_some(), |el| {
-                el.child(div().absolute().left(px(58.)).right(px(9.)).bottom(px(2.)).h(px(2.)).rounded(px(1.)).bg(t.line).child(
+                el.child(div().absolute().left(px(57.)).right(px(7.)).bottom(px(2.)).h(px(2.)).rounded(px(1.)).bg(t.line).child(
                     div().h_full().rounded(px(1.)).bg(t.accent).w(gpui::relative(share)),
                 ))
             })
@@ -296,9 +296,9 @@ impl Info {
             .id(SharedString::from(format!("starred-{}", m.id)))
             .group("starred")
             .mx(px(8.))
-            .px(px(9.))
+            .px(px(7.))
             .py(px(9.))
-            .gap(px(10.))
+            .gap(px(12.))
             .items_start()
             .rounded(px(10.))
             .border_1()
@@ -320,9 +320,10 @@ impl Info {
                     .child(div().mt(px(2.)).max_h(px(76.)).overflow_hidden().text_size(px(13.)).line_height(px(19.)).child(text)),
             )
             .children(picture)
-            .child(icon_button("unstar", "star-fill", "Remove star").size(26., 14.).on_click(move |_, _, cx| {
+            // On the line of the name, with the star on the gutter.
+            .child(div().flex_none().mt(px(-4.)).mr(px(-6.)).child(icon_button("unstar", "star-fill", "Remove star").size(26., 14.).on_click(move |_, _, cx| {
                 cx.hub().read(cx).send(crate::wa::Command::Star { chat: c2.clone(), id: i2.clone(), on: false })
-            }))
+            })))
             .on_click(move |_, window, cx| nav::open_message(chat.clone(), id.clone(), window, cx))
             .into_any_element()
     }

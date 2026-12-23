@@ -135,7 +135,8 @@ impl StarredPane {
         let (open, star) = ((m.chat.clone(), m.id.clone()), (m.chat.clone(), m.id.clone()));
         div()
             .w_full()
-            .px(px(12.))
+            // The cards have the edges of the search field above them.
+            .px(px(GUTTER))
             .pb(px(8.))
             .child(
                 col()
@@ -161,16 +162,25 @@ impl StarredPane {
                             .child(avatar(&m.chat, chat, face.as_deref(), 22.))
                             .child(line(mark(chat, cx)).flex_1().font_weight(FontWeight::SEMIBOLD))
                             .child(
-                                div().flex_none().text_size(px(11.5)).text_color(t.text3).child(fmt::row(m.ts, now(), cx.settings().clock_24h)),
+                                div()
+                                    .relative()
+                                    .top(drop(13., 11.5))
+                                    .flex_none()
+                                    .text_size(px(11.5))
+                                    .text_color(t.text3)
+                                    .child(fmt::row(m.ts, now(), cx.settings().clock_24h)),
                             )
+                            // The star, not its button, ends where the text below ends.
                             .child(
-                                icon_button("unstar", "star-fill", "Remove star")
-                                    .size(24., 14.)
-                                    .color(t.warning)
-                                    .on_click(move |_, _, cx| {
-                                        let (chat, id) = star.clone();
-                                        cx.hub().read(cx).send(Command::Star { chat, id, on: false })
-                                    }),
+                                div().mr(px(-5.)).ml(px(-3.)).child(
+                                    icon_button("unstar", "star-fill", "Remove star")
+                                        .size(24., 14.)
+                                        .color(t.warning)
+                                        .on_click(move |_, _, cx| {
+                                            let (chat, id) = star.clone();
+                                            cx.hub().read(cx).send(Command::Star { chat, id, on: false })
+                                        }),
+                                ),
                             ),
                     )
                     .child(
@@ -207,11 +217,11 @@ impl Render for StarredPane {
             list(self.state.clone(), cx.processor(|this, i: usize, _, cx| this.card(i, cx))).flex_1().min_h_0().w_full().into_any_element()
         };
         let searching = !self.query.is_empty();
-        col().size_full().child(header("Starred", div(), window, cx)).when(!self.all.is_empty(), |el| {
+        col().size_full().child(header("Starred", div(), cx)).when(!self.all.is_empty(), |el| {
             el.child(
                 div()
                     .flex_none()
-                    .px(px(12.))
+                    .px(px(GUTTER))
                     .pb(px(12.))
                     .when(searching, |el| {
                         el.capture_action(cx.listener(|this, _: &Escape, window, cx| {

@@ -1,4 +1,4 @@
-//! Icons and fonts, built into the executable.
+//! Icons, fonts and wallpapers, built into the executable.
 
 use std::borrow::Cow;
 
@@ -10,6 +10,7 @@ use rust_embed::RustEmbed;
 #[include = "icons/*.svg"]
 #[include = "fonts/*.ttf"]
 #[include = "app/*.png"]
+#[include = "wallpaper/*.svg"]
 pub struct Assets;
 
 impl AssetSource for Assets {

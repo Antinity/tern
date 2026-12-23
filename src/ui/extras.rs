@@ -441,7 +441,7 @@ impl Render for ExportDialog {
         div()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
-                if e.keystroke.key == "enter" {
+                if e.keystroke.key == "enter" && this.focus.is_focused(window) {
                     this.go(window, cx)
                 }
             }))
@@ -611,7 +611,7 @@ impl Render for StatsDialog {
                         .gap(px(6.))
                         .rounded(px(16.))
                         .bg(t.field)
-                        .child(div().text_size(px(17.)).line_height(px(22.)).font_family(EMOJI).child(e.clone()))
+                        .child(crate::ui::kit::emoji(e.clone(), 20.))
                         .child(div().text_size(px(12.)).text_color(t.text2).child(thousands(*n as usize)))
                 }));
                 frame

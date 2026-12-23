@@ -41,12 +41,18 @@ impl Live {
             // The loop handles these, because they replace the connection.
             Command::PairWithPhone(_) | Command::Reconnect | Command::Logout | Command::Shutdown => {}
             Command::Policy(policy) => {
+                crate::call::prefer(policy.calls.clone());
                 let before = std::mem::replace(&mut *self.policy.write(), policy.clone());
                 if before.appear_online != policy.appear_online && let Ok(client) = self.client() {
                     self.show_presence(&client).await;
                 }
             }
             Command::Open(chat) => self.open(chat).await?,
+            Command::Front(on) => {
+                if self.front.swap(on, Ordering::Relaxed) != on && let Ok(client) = self.client() {
+                    self.show_presence(&client).await;
+                }
+            }
             Command::MarkRead(chat) => self.mark_read(chat).await?,
             Command::MarkUnread(chat) => {
                 self.keep(self.store.set_flag(&chat, Flag::MarkedUnread, true));
@@ -90,7 +96,7 @@ impl Live {
                 let Some(message) = self.keep(self.store.message(&chat, &id)).flatten() else { return Ok(()) };
                 if message.from_me && message.status <= Delivery::Pending {
                     // It never left this computer.
-                    self.keep(self.store.delete_message(&chat, &id));
+                    self.discard(self.store.delete_message(&chat, &id));
                 } else {
                     let client = self.client()?;
                     let (place, _) = self.locate(&client, &chat, &id).await?;
@@ -98,7 +104,7 @@ impl Live {
                         .revoke_message(&place.reference()?)
                         .await
                         .say("The message could not be deleted for everyone. It may be too old, or you may not be an admin.")?;
-                    self.keep(self.store.revoke(&chat, &id, false));
+                    self.discard(self.store.revoke(&chat, &id, false));
                 }
                 self.changed(&chat);
             }
@@ -107,7 +113,7 @@ impl Live {
                     Ok(client) => self.locate(&client, &chat, &id).await.ok().map(|l| (client, l)),
                     Err(_) => None,
                 };
-                self.keep(self.store.delete_message(&chat, &id));
+                self.discard(self.store.delete_message(&chat, &id));
                 self.changed(&chat);
                 if let Some((client, (place, message))) = located {
                     let when = Some(message.ts);
@@ -192,13 +198,13 @@ impl Live {
                 });
             }
             Command::Clear { chat } => {
-                self.keep(self.store.clear_chat(&chat, true));
+                self.discard(self.store.clear_chat(&chat, true));
                 self.changed(&chat);
                 let Some((client, jid)) = self.phone(&chat) else { return Ok(()) };
                 synced(client.chat_actions().clear_chat_with_options(&jid, ClearChatOptions::default().with_media(MediaDeletion::Delete), None).await);
             }
             Command::DeleteChat { chat } => {
-                self.keep(self.store.delete_chat(&chat));
+                self.discard(self.store.delete_chat(&chat));
                 self.changed(&chat);
                 let Some((client, jid)) = self.phone(&chat) else { return Ok(()) };
                 synced(client.chat_actions().delete_chat(&jid, true, None).await);
@@ -317,19 +323,11 @@ impl Live {
                     .say("The privacy setting could not be changed. Try again in a moment.")?;
                 Box::pin(self.act(Command::LoadPrivacy)).await?;
             }
-            Command::Call { .. } | Command::AnswerCall { .. } | Command::HangUp(_) | Command::MuteCall { .. } | Command::CameraCall { .. } => {}
-            Command::RejectCall(id) => {
-                let ring = self.state.lock().calls.remove(&id);
-                self.emit(Out::CallGone(id.clone()));
-                if let Some(ring) = ring {
-                    self.keep(self.store.log_call(&CallEntry { missed: false, ..ring.entry }));
-                    self.client()?
-                        .voip()
-                        .reject_call(&id, &ring.from, &ring.creator)
-                        .await
-                        .say("The call could not be declined. It may already have ended.")?;
-                }
-            }
+            Command::Call { chat, video } => self.place_call(chat, video).await?,
+            Command::AnswerCall { id, video } => self.answer_call(id, video).await?,
+            Command::RejectCall(id) | Command::HangUp(id) => self.end_call(id).await?,
+            Command::MuteCall { id, on } => self.mute_call(id, on).await?,
+            Command::CameraCall { id, on } => self.camera_call(id, on).await?,
         }
         Ok(())
     }
@@ -353,6 +351,7 @@ impl Live {
     // ---- reading --------------------------------------------------------------------------
 
     async fn open(self: &Arc<Self>, chat: String) -> Result<()> {
+        self.state.lock().open = Some(chat.clone());
         let Ok(client) = self.client() else { return Ok(()) };
         let jid = parse_jid(&chat)?;
         let stale = self.store.avatar_checked(&chat).unwrap_or(0) < now() - 86_400;
@@ -439,6 +438,13 @@ impl Live {
     async fn older(self: &Arc<Self>, chat: String) {
         let nothing = Out::Older { chat: chat.clone(), found: false };
         let Some((id, from_me, ts)) = self.keep(self.store.oldest(&chat)).flatten() else { return self.emit(nothing) };
+        // A chat opened right after the start asks before there is a connection.
+        for _ in 0..30 {
+            if self.is_online() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
         let (Ok(client), Ok(jid)) = (self.client(), parse_jid(&chat)) else { return self.emit(nothing) };
         let serial = {
             let mut state = self.state.lock();
@@ -504,6 +510,7 @@ impl Live {
                 // The stored text is the edited one, the raw message is not.
                 (Kind::Text, None) => Some(wa::Message::text(source.text.clone())),
                 (Kind::Text, Some(_)) if source.edited => Some(wa::Message::text(source.text.clone())),
+                (_, Some(raw)) if source.edited => raw.media_with_caption(&source.text),
                 (_, raw) => raw,
             };
             let Some(message) = message else {
@@ -521,7 +528,7 @@ impl Live {
     }
 
     /// The secret that locks a poll's votes, from the message that created it.
-    fn poll_secret(&self, chat: &str, id: &str) -> Option<MessageSecret> {
+    pub(super) fn poll_secret(&self, chat: &str, id: &str) -> Option<MessageSecret> {
         let message = convert::decode(&self.keep(self.store.raw(chat, id)).flatten()?)?;
         let own = |m: &wa::Message| m.message_context_info.as_option().and_then(|c| c.message_secret.clone());
         MessageSecret::try_from(own(&message).or_else(|| own(message.get_base_message()))?).ok()

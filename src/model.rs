@@ -43,6 +43,8 @@ pub struct Chat {
     pub favorite: bool,
     pub avatar: Option<String>,
     pub draft: String,
+    /// The message the draft answers.
+    pub draft_quote: Option<String>,
     pub note: String,
     pub folders: Vec<i64>,
     pub ephemeral: u32,
@@ -348,8 +350,25 @@ pub struct Snippet {
 pub struct Scheduled {
     pub id: i64,
     pub chat: String,
+    /// As it is sent: a person is `@` and the user part of their JID.
     pub text: String,
+    /// JIDs of the people in it.
+    pub mentions: Vec<String>,
+    /// The message it answers.
+    pub quote: Option<String>,
     pub at: i64,
+}
+
+/// What stands in a composer, to put it back there or into the schedule dialog.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Written {
+    pub chat: String,
+    /// As it is shown: a person is `@` and their name.
+    pub text: String,
+    /// (name, JID) of the people in it.
+    pub people: Vec<(String, String)>,
+    /// The message it answers.
+    pub quote: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

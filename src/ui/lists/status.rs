@@ -17,7 +17,7 @@ use crate::settings::ActiveSettings;
 use crate::theme::ActiveLook;
 use crate::ui::kit::*;
 use crate::ui::nav::{self, Place};
-use crate::ui::sidebar::row::{frame, line, words};
+use crate::ui::sidebar::row::{frame, line, lines, when, words};
 use crate::ui::{dialogs, fmt};
 
 /// Where the ids of updates already looked at are remembered.
@@ -159,8 +159,9 @@ impl StatusPane {
         let (total, seen) = (p.updates.len(), p.seen(&self.seen));
         let Some(last) = p.updates.last() else { return div().into_any_element() };
         let name = if p.mine { p.name.clone() } else { private(&p.name, cx) };
-        let size = f32::from(look.row_avatar()) + 2.;
-        let when = fmt::row(last.ts, now(), cx.settings().clock_24h);
+        let size = f32::from(look.row_avatar());
+        let time = fmt::row(last.ts, now(), cx.settings().clock_24h);
+        let (first, second, between) = lines(&look);
         let what = private(&words(last.kind, &last.text), cx);
         let inner = row()
             .size_full()
@@ -171,19 +172,25 @@ impl StatusPane {
                 col()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(1.))
-                    .child(line(name.clone()).text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM))
+                    .gap(px(between))
                     .child(
                         row()
+                            .h(px(first))
+                            .gap(px(8.))
+                            .child(line(name.clone()).flex_1().text_size(px(14.)).line_height(px(first)).font_weight(FontWeight::MEDIUM))
+                            .child(when(time, t.text3)),
+                    )
+                    .child(
+                        row()
+                            .h(px(second))
                             .gap(px(4.))
-                            .text_size(px(12.5))
-                            .line_height(px(18.))
+                            .text_size(px(13.))
+                            .line_height(px(second))
                             .text_color(t.text2)
                             .when_some(last.kind.icon(), |el, g| el.child(icon(g, 14., t.text3)))
                             .child(line(what)),
                     ),
-            )
-            .child(div().flex_none().text_size(px(11.5)).text_color(t.text3).child(when));
+            );
         let jid = p.jid.clone();
         frame(&look, false, false, "status", inner)
             .id(SharedString::from(format!("status-{}", p.jid)))
@@ -205,6 +212,7 @@ impl StatusPane {
         let hub = hub.read(cx);
         let face = hub.store.contact(&hub.me.jid).ok().flatten().and_then(|c| c.avatar);
         let size = f32::from(look.row_avatar());
+        let (first, second, between) = lines(&look);
         let inner = row()
             .size_full()
             .min_w_0()
@@ -228,8 +236,11 @@ impl StatusPane {
             )
             .child(
                 grow()
-                    .child(div().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).child("My status"))
-                    .child(line("Share something for a day").text_size(px(12.5)).text_color(t.text2)),
+                    .flex()
+                    .flex_col()
+                    .gap(px(between))
+                    .child(div().text_size(px(14.)).line_height(px(first)).font_weight(FontWeight::MEDIUM).child("My status"))
+                    .child(line("Share something for a day").text_size(px(13.)).line_height(px(second)).text_color(t.text2)),
             );
         frame(&look, false, false, "status", inner)
             .id("post")
@@ -257,9 +268,9 @@ impl Render for StatusPane {
         let add = icon_button("new-status", "pencil-simple-line", "New status")
             .on_bar()
             .on_click(|_, window, cx| dialogs::new_status(window, cx));
-        let label = |text: &'static str| heading(text, cx).px(px(18.)).pt(px(16.)).pb(px(6.));
+        let label = |text: &'static str| heading(text, cx).px(px(GUTTER)).pt(px(16.)).pb(px(4.));
         let none = old.is_empty() && new.is_empty();
-        col().size_full().child(header("Status", add, window, cx)).child(
+        col().size_full().child(header("Status", add, cx)).child(
             col()
                 .id("statuses")
                 .flex_1()

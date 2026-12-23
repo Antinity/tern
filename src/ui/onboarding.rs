@@ -398,7 +398,7 @@ impl Render for Onboarding {
 /// A whole window with nothing of the app in it: a strip that drags it, and its buttons where they are
 /// in the rest of the app, so that they stay put when it opens.
 pub fn window_frame(window: &Window, cx: &App) -> Div {
-    col().size_full().relative().bg(cx.look().t.window).child(bar()).child(window_buttons(window, cx))
+    col().size_full().relative().bg(cx.look().t.window).child(bar()).child(window_buttons(false, window, cx))
 }
 
 #[cfg(test)]

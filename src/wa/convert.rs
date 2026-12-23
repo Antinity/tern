@@ -26,6 +26,9 @@ pub struct Body {
     pub thumb: Option<Vec<u8>>,
 }
 
+/// Stands for the name in [`Detail::mentions`] when the person is known only by a hidden id.
+pub const HIDDEN: &str = "@lid";
+
 fn s(v: &Option<String>) -> String {
     v.clone().unwrap_or_default()
 }
@@ -248,7 +251,9 @@ fn context(m: &wa::Message, b: &mut Body) {
     let Some(c) = m.context_info() else { return };
     b.detail.forwarded = c.is_forwarded == Some(true);
     b.detail.ephemeral = c.expiration.unwrap_or(0);
-    b.detail.mentions = c.mentioned_jid.iter().map(|j| (user_of(j).to_owned(), String::new())).collect();
+    // Names are filled in later; until then this says which kind of id it is.
+    let kind = |j: &String| if j.ends_with("@lid") { HIDDEN.to_owned() } else { String::new() };
+    b.detail.mentions = c.mentioned_jid.iter().map(|j| (user_of(j).to_owned(), kind(j))).collect();
     if let Some(id) = c.stanza_id.as_ref().filter(|i| !i.is_empty()) {
         let quoted = c.quoted_message.as_option().map(parse);
         let (kind, text) = match quoted {

@@ -46,7 +46,7 @@ pub const INDEX: &[Entry] = &[
     e(Appearance, 4, "Reactions", "emoji place"),
     e(Appearance, 4, "Coloured names", "group sender color"),
     e(Appearance, 4, "Big emoji", "large"),
-    e(Appearance, 5, "Emoji", "set twemoji apple noto openmoji windows font custom"),
+    e(Appearance, 5, "Emoji", "twemoji noto openmoji windows apple meta samsung font folder set custom"),
     e(Appearance, 6, "Wallpaper", "background picture doodle"),
     e(Appearance, 6, "Wallpaper strength", "background contrast"),
     e(Appearance, 7, "Interface size", "zoom scale larger smaller everything"),
