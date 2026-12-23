@@ -388,6 +388,15 @@ impl Hub {
         let r = self.store.remove_folder(id);
         self.local(r, cx);
     }
+    pub fn rename_folder(&mut self, id: i64, name: &str, cx: &mut Context<Self>) {
+        let r = self.store.rename_folder(id, name);
+        self.local(r, cx);
+    }
+    /// Puts a folder at `place` in the list, counted from 0.
+    pub fn move_folder(&mut self, id: i64, place: usize, cx: &mut Context<Self>) {
+        let r = self.store.move_folder(id, place);
+        self.local(r, cx);
+    }
     pub fn set_in_folder(&mut self, id: i64, chat: &str, on: bool, cx: &mut Context<Self>) {
         let r = self.store.set_in_folder(id, chat, on);
         self.local(r, cx);

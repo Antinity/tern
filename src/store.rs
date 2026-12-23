@@ -825,6 +825,25 @@ impl Store {
         })
     }
 
+    pub fn rename_folder(&self, id: i64, name: &str) -> Result<()> {
+        self.exec("UPDATE folders SET name = ?2 WHERE id = ?1", params![id, name])
+    }
+
+    /// Puts a folder at `place` in the list, counted from 0.
+    pub fn move_folder(&self, id: i64, place: usize) -> Result<()> {
+        self.write(|tx| {
+            let mut order: Vec<i64> = {
+                let mut q = tx.0.prepare_cached("SELECT id FROM folders WHERE id <> ?1 ORDER BY position, id")?;
+                q.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+            };
+            order.insert(place.min(order.len()), id);
+            for (position, id) in order.iter().enumerate() {
+                tx.exec("UPDATE folders SET position = ?2 WHERE id = ?1", params![id, position as i64])?;
+            }
+            Ok(())
+        })
+    }
+
     pub fn set_in_folder(&self, id: i64, chat: &str, on: bool) -> Result<()> {
         if on {
             self.exec("INSERT OR IGNORE INTO folder_chats(folder, chat) VALUES (?1, ?2)", params![id, chat])
@@ -1569,5 +1588,17 @@ mod tests {
             assert_eq!((plan.text.as_str(), plan.mentions, plan.quote, plan.at), ("soon", vec![], None, 5));
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn folders_are_renamed_and_moved() {
+        let s = store();
+        let ids = ["Work", "Home", "Club"].map(|name| s.add_folder(name).unwrap());
+        s.rename_folder(ids[0], "Office").unwrap();
+        let names = || s.folders().unwrap().into_iter().map(|f| f.name).collect::<Vec<_>>();
+        s.move_folder(ids[2], 0).unwrap();
+        assert_eq!(names(), ["Club", "Office", "Home"]);
+        s.move_folder(ids[2], 9).unwrap();
+        assert_eq!(names(), ["Office", "Home", "Club"]);
     }
 }
