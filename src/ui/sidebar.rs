@@ -1,23 +1,758 @@
 //! The list of chats, its filters and the search across everything.
 
-use gpui::{App, Context, IntoElement, Render, Window};
+pub mod row;
+mod search;
 
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Render, Role, ScrollHandle, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled,
+    Task, UniformListScrollHandle, Window, WindowControlArea, div, prelude::FluentBuilder, px, uniform_list,
+};
+use gpui_component::input::{Enter, Escape, InputEvent, InputState, MoveDown, MoveUp};
+
+use self::row::{Dragged, chat_menu};
+use self::search::Search;
+use crate::hub::{ActiveHub, Hub, HubEvent};
+use crate::model::*;
+use crate::settings::{ActiveSettings, check_code};
+use crate::theme::{ActiveLook, Controls, Effect, ListStyle};
 use crate::ui::kit::*;
+use crate::ui::nav::{self, ShellGlobal, Toast};
+use crate::ui::shell::{BAR, Shell};
+use crate::ui::{dialogs, fmt};
+use crate::wa::Command;
 
-pub struct Sidebar {}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Filter {
+    All,
+    Unread,
+    Favourites,
+    Groups,
+    Folder(i64),
+}
 
-impl Sidebar {
-    pub fn new(_: &mut Window, _: &mut Context<Self>) -> Self {
-        Self {}
+/// Which part of the chats is listed. The archive and the locked chats are places of their own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Place {
+    Main,
+    Archived,
+    Locked,
+}
+
+/// Whether a chat is listed. `kept` is the chat being read: it stays under "Unread" until it is left,
+/// so the list does not jump at the moment it is opened.
+fn listed(c: &Chat, place: Place, filter: Filter, kept: Option<&str>) -> bool {
+    match place {
+        Place::Locked => return c.locked,
+        Place::Archived => return c.archived && !c.locked,
+        Place::Main if c.locked => return false,
+        Place::Main => {}
     }
-    pub fn focus_search(&mut self, _: &mut Window, _: &mut Context<Self>) {}
-    /// The chats listed now, top to bottom, for moving with the keyboard.
-    pub fn visible(&self, _: &App) -> Vec<String> {
-        vec![]
+    match filter {
+        // A folder is a deliberate choice, so it also shows what was archived.
+        Filter::Folder(id) => c.folders.contains(&id),
+        _ if c.archived => false,
+        Filter::All => true,
+        Filter::Unread => c.unread > 0 || c.marked_unread || kept == Some(c.jid.as_str()),
+        Filter::Favourites => c.favorite,
+        Filter::Groups => c.is_group(),
     }
 }
-impl Render for Sidebar {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+
+/// The passcode question in front of the locked chats.
+struct Gate {
+    input: Entity<InputState>,
+    checking: bool,
+    wrong: bool,
+    task: Option<Task<()>>,
+}
+
+pub struct Sidebar {
+    input: Entity<InputState>,
+    focus: FocusHandle,
+    filter: Filter,
+    place: Place,
+    gate: Option<Gate>,
+    rows: Vec<Arc<Chat>>,
+    /// The chat on screen, as the shell had it when this was last drawn.
+    current: Option<String>,
+    /// The row the keyboard is on.
+    at: Option<usize>,
+    search: Search,
+    scroll: UniformListScrollHandle,
+    chips: ScrollHandle,
+    known: HashSet<String>,
+    fresh: Vec<(String, Instant)>,
+}
+
+/// How long a chat counts as having just appeared.
+const FRESH: Duration = Duration::from_millis(900);
+
+impl Focusable for Sidebar {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.input.read(cx).focus_handle(cx)
+    }
+}
+
+impl Sidebar {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let hub = cx.hub();
+        cx.subscribe_in(&hub, window, Self::on_hub).detach();
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.on_query(window, cx)
+            }
+        })
+        .detach();
+        let mut this = Self {
+            input,
+            focus: cx.focus_handle(),
+            filter: Filter::All,
+            place: Place::Main,
+            gate: None,
+            rows: vec![],
+            current: None,
+            at: None,
+            search: Search::default(),
+            scroll: UniformListScrollHandle::new(),
+            chips: ScrollHandle::new(),
+            known: HashSet::new(),
+            fresh: vec![],
+        };
+        this.refresh(cx);
+        this
+    }
+
+    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.gate = None;
+        let handle = self.input.read(cx).focus_handle(cx);
+        handle.focus(window, cx);
+        cx.notify();
+    }
+
+    /// The chats listed now, top to bottom, for moving with the keyboard.
+    pub fn visible(&self, _: &App) -> Vec<String> {
+        if self.search.is_on() {
+            return self.search.chats.iter().map(|c| c.jid.clone()).collect();
+        }
+        self.rows.iter().map(|c| c.jid.clone()).collect()
+    }
+
+    fn on_hub(&mut self, _: &Entity<Hub>, event: &HubEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            HubEvent::Chats => {
+                self.refresh(cx);
+                if self.search.is_on() {
+                    self.find_chats(cx);
+                }
+            }
+            HubEvent::Number { query, jid } => self.on_number(query, jid.as_deref(), window, cx),
+            HubEvent::Activity(_) | HubEvent::Presence(_) | HubEvent::Connection => {}
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    /// Lists the chats again after they, or what is asked for, changed.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let hub = cx.hub();
+        let hub = hub.read(cx);
+        if let Filter::Folder(id) = self.filter
+            && !hub.folders.iter().any(|f| f.id == id)
+        {
+            self.filter = Filter::All;
+        }
+        if self.place == Place::Locked && !hub.chats.iter().any(|c| c.locked) {
+            self.place = Place::Main;
+        }
+        let kept = self.current.as_deref();
+        self.rows = hub.chats.iter().filter(|c| listed(c, self.place, self.filter, kept)).cloned().collect();
+        self.at = self.at.filter(|i| *i < self.rows.len());
+
+        let new: Vec<String> = hub.chats.iter().filter(|c| !self.known.contains(&c.jid)).map(|c| c.jid.clone()).collect();
+        // The first list, and a sync that brings dozens at once, simply appear.
+        if !self.known.is_empty() && new.len() <= 3 && cx.look().a.motion.chat_list != Effect::None {
+            self.fresh.extend(new.iter().map(|j| (j.clone(), Instant::now())));
+        }
+        self.fresh.retain(|(_, at)| at.elapsed() < FRESH);
+        self.known.extend(new);
+    }
+
+    fn is_fresh(&self, jid: &str) -> bool {
+        self.fresh.iter().any(|(j, at)| j == jid && at.elapsed() < FRESH)
+    }
+
+    fn choose(&mut self, filter: Filter, cx: &mut Context<Self>) {
+        self.filter = filter;
+        self.at = None;
+        self.refresh(cx);
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    fn go(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        self.gate = None;
+        self.at = None;
+        if place == Place::Locked && cx.settings().lock_code.is_some() {
+            self.ask_code(window, cx);
+            return;
+        }
+        self.place = place;
+        self.filter = Filter::All;
+        self.refresh(cx);
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    // ---- the passcode -------------------------------------------------------------------------
+
+    fn ask_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Passcode").masked(true));
+        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } => this.try_code(window, cx),
+            InputEvent::Change => {
+                if let Some(g) = &mut this.gate {
+                    g.wrong = false;
+                }
+                cx.notify()
+            }
+            _ => {}
+        })
+        .detach();
+        input.read(cx).focus_handle(cx).focus(window, cx);
+        self.gate = Some(Gate { input, checking: false, wrong: false, task: None });
+        cx.notify();
+    }
+
+    /// Checking takes long enough on purpose that it would be felt on the interface thread.
+    fn try_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let stored = cx.settings().lock_code.clone();
+        let Some(gate) = &mut self.gate else { return };
+        let code = gate.input.read(cx).value().to_string();
+        let Some(stored) = stored.filter(|_| !gate.checking && !code.is_empty()) else { return };
+        gate.checking = true;
+        let check = cx.background_spawn(async move { check_code(&code, &stored) });
+        gate.task = Some(cx.spawn_in(window, async move |this, cx| {
+            let right = check.await;
+            this.update_in(cx, |this, window, cx| {
+                if right {
+                    this.gate = None;
+                    this.place = Place::Locked;
+                    this.filter = Filter::All;
+                    this.refresh(cx);
+                    this.focus.focus(window, cx);
+                } else if let Some(g) = &mut this.gate {
+                    (g.checking, g.wrong) = (false, true);
+                    g.input.update(cx, |s, cx| s.set_value("", window, cx));
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    fn gate(&self, gate: &Gate, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.look().t.clone();
         col()
+            .size_full()
+            .items_center()
+            .gap(px(10.))
+            .px(px(28.))
+            .pt(px(56.))
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                cx.stop_propagation();
+                this.go(Place::Main, window, cx)
+            }))
+            .child(icon("lock-key", 34., t.text3))
+            .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child("Locked chats"))
+            .child(hint("Enter your passcode to see them.", cx).text_center())
+            .child(field(&gate.input, Some("lock"), cx).max_w(px(240.)).mt(px(6.)))
+            .child(
+                div()
+                    .h(px(18.))
+                    .text_size(px(12.))
+                    .text_color(t.danger)
+                    .id("gate-error")
+                    .role(Role::Alert)
+                    .when(gate.wrong, |el| el.child("That is not the right passcode.")),
+            )
+            .child(
+                row()
+                    .gap(px(8.))
+                    .child(button("gate-back", "Back").on_click(cx.listener(|this, _, window, cx| this.go(Place::Main, window, cx))))
+                    .child(
+                        button("gate-open", "Open")
+                            .primary()
+                            .busy(gate.checking)
+                            .on_click(cx.listener(|this, _, window, cx| this.try_code(window, cx))),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    // ---- the keyboard ---------------------------------------------------------------------------
+
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let n = if self.search.is_on() { self.search.hits.len() } else { self.rows.len() };
+        if n == 0 {
+            return;
+        }
+        let at = match self.at {
+            None if by > 0 => 0,
+            None => n - 1,
+            Some(i) => (i as isize + by).clamp(0, n as isize - 1) as usize,
+        };
+        self.at = Some(at);
+        if self.search.is_on() {
+            self.search.show(at);
+        } else {
+            self.scroll.scroll_to_item(at, ScrollStrategy::Center);
+        }
+        cx.notify();
+    }
+
+    fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.is_on() {
+            self.open_hit(self.at.unwrap_or(0), window, cx);
+        } else if let Some(chat) = self.at.and_then(|i| self.rows.get(i)) {
+            nav::open_chat(chat.jid.clone(), window, cx);
+        }
+    }
+
+    /// Escape undoes one thing at a time: the search, then the archive, then lets go of the field.
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.search.is_on() || !self.input.read(cx).value().is_empty() {
+            self.clear(window, cx);
+        } else if self.place != Place::Main {
+            self.go(Place::Main, window, cx);
+        } else if self.at.take().is_none() {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
+    fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if e.keystroke.modifiers.modified() && e.keystroke.key != "f10" {
+            return;
+        }
+        match e.keystroke.key.as_str() {
+            "down" => self.step(1, cx),
+            "up" => self.step(-1, cx),
+            "enter" => self.enter(window, cx),
+            "menu" | "f10" => {
+                if let Some(chat) = self.at.and_then(|i| self.rows.get(i)) {
+                    let at = window.mouse_position();
+                    nav::menu(chat_menu(chat, cx), at, window, cx)
+                }
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    // ---- drawing --------------------------------------------------------------------------------
+
+    fn state(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = cx.look().t.clone();
+        let hub = cx.hub();
+        let hub = hub.read(cx);
+        let busy = |text: String| {
+            row()
+                .min_w_0()
+                .gap(px(5.))
+                .text_size(px(12.))
+                .text_color(t.text2)
+                .id("state")
+                .role(Role::Status)
+                .child(spinner(13., t.text2, cx))
+                .child(row::line(text))
+                .into_any_element()
+        };
+        match &hub.connection {
+            Connection::Starting | Connection::Connecting => Some(busy("Connecting…".into())),
+            Connection::Offline(why) => {
+                let why = if why.is_empty() { "No connection".to_owned() } else { why.clone() };
+                Some(
+                    row()
+                        .id("offline")
+                        .occlude()
+                        .gap(px(5.))
+                        .h(px(24.))
+                        .px(px(8.))
+                        .rounded(px(12.))
+                        .bg(t.warning.opacity(0.16))
+                        .text_size(px(12.))
+                        .text_color(t.warning)
+                        .cursor_pointer()
+                        .tab_index(0)
+                        .border_1()
+                        .border_color(gpui::transparent_black())
+                        .focus_visible(move |s| s.border_color(t.accent))
+                        .hover(move |s| s.bg(t.warning.opacity(0.24)))
+                        .role(Role::Button)
+                        .aria_label("Offline. Try again")
+                        .tooltip(tip(format!("{why}. Click to try again."), None))
+                        .child(icon("cloud-slash", 14., t.warning))
+                        .child("Offline")
+                        .on_click(|_, _, cx| cx.hub().read(cx).send(Command::Reconnect))
+                        .into_any_element(),
+                )
+            }
+            _ => hub.syncing.map(|p| busy(format!("Syncing {p}%"))),
+        }
+    }
+
+    fn header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let hub = cx.hub();
+        let name = match (self.place, self.filter) {
+            (Place::Archived, _) => "Archived".to_owned(),
+            (Place::Locked, _) => "Locked chats".to_owned(),
+            (_, Filter::Folder(id)) => {
+                hub.read(cx).folders.iter().find(|f| f.id == id).map_or_else(|| "Chats".into(), |f| f.name.clone())
+            }
+            _ => "Chats".to_owned(),
+        };
+        let away = self.place != Place::Main;
+        let state = self.state(cx);
+        row()
+            .flex_none()
+            .h(px(BAR))
+            .gap(px(8.))
+            .pl(px(if away { 10. } else { 16. }))
+            .pr(px(12.) + list_end(self.current.is_some(), window, cx))
+            .window_control_area(WindowControlArea::Drag)
+            .when(away, |el| {
+                el.child(
+                    icon_button("back", "caret-left", "Back to chats")
+                        .on_bar()
+                        .on_click(cx.listener(|this, _, window, cx| this.go(Place::Main, window, cx))),
+                )
+            })
+            .child(row::line(title(name, cx)).flex_shrink(1.))
+            .child(grow().children(state))
+            .child(
+                row()
+                    .flex_none()
+                    .gap(px(2.))
+                    .child(
+                        icon_button("new-chat", "note-pencil", "New chat")
+                            .keys("Ctrl+N")
+                            .on_bar()
+                            .on_click(|_, window, cx| dialogs::new_chat(window, cx)),
+                    )
+                    .child(icon_button("app-menu", "dots-three-vertical", "Menu").on_bar().on_open(Shell::app_menu)),
+            )
+    }
+
+    fn chips(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let hub = cx.hub();
+        let (folders, unread) = {
+            let h = hub.read(cx);
+            let n = h.chats.iter().filter(|c| !c.archived && !c.locked && (c.unread > 0 || c.marked_unread)).count();
+            (h.folders.clone(), n)
+        };
+        let t = cx.look().t.clone();
+        let over = t.accent;
+        let mut chips: Vec<AnyElement> = vec![];
+        for (label, filter) in
+            [("All", Filter::All), ("Unread", Filter::Unread), ("Favourites", Filter::Favourites), ("Groups", Filter::Groups)]
+        {
+            let on = self.filter == filter;
+            let el = chip(label, label, on, cx)
+                .when(filter == Filter::Unread && unread > 0, |el| {
+                    el.child(div().text_size(px(11.)).text_color(if on { t.accent_ink } else { t.text3 }).child(unread.to_string()))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    // A second click on the chosen filter goes back to everything.
+                    let to = if this.filter == filter { Filter::All } else { filter };
+                    this.choose(to, cx)
+                }));
+            chips.push(if filter == Filter::Favourites {
+                el.drag_over::<Dragged>(move |s, _, _, _| s.border_color(over))
+                    .on_drop(|chat: &Dragged, window, cx| {
+                        cx.hub().update(cx, |h, cx| h.set_favorite(&chat.jid, true, cx));
+                        nav::toast(Toast::new("Added to favourites").icon("heart"), window, cx)
+                    })
+                    .into_any_element()
+            } else {
+                el.into_any_element()
+            });
+        }
+        for f in folders {
+            let filter = Filter::Folder(f.id);
+            let name = f.name.clone();
+            chips.push(
+                chip(SharedString::from(format!("folder-{}", f.id)), f.name.clone(), self.filter == filter, cx)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let to = if this.filter == filter { Filter::All } else { filter };
+                        this.choose(to, cx)
+                    }))
+                    .drag_over::<Dragged>(move |s, _, _, _| s.border_color(over))
+                    .on_drop(move |chat: &Dragged, window, cx| {
+                        cx.hub().update(cx, |h, cx| h.set_in_folder(f.id, &chat.jid, true, cx));
+                        nav::toast(Toast::new(format!("Added to {name}")).icon("folder"), window, cx)
+                    })
+                    .into_any_element(),
+            );
+        }
+        row()
+            .id("chips")
+            .flex_none()
+            .w_full()
+            .gap(px(6.))
+            .px(px(12.))
+            .pb(px(8.))
+            .overflow_x_scroll()
+            .track_scroll(&self.chips)
+            .children(chips)
+            .child(
+                icon_button("folders", "plus", "Folders")
+                    .size(28., 15.)
+                    .round()
+                    .on_click(|_, window, cx| dialogs::folders(None, window, cx)),
+            )
+    }
+
+    /// The doors to the archive and the locked chats, above the list.
+    fn doors(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if self.place != Place::Main || self.filter != Filter::All {
+            return vec![];
+        }
+        let hub = cx.hub();
+        let hub = hub.read(cx);
+        let count_of = |f: &dyn Fn(&Chat) -> bool| {
+            let mut n = (0usize, 0u32);
+            for c in hub.chats.iter().filter(|c| f(c)) {
+                n.0 += 1;
+                n.1 += c.unread.max(c.marked_unread as u32);
+            }
+            n
+        };
+        let archived = count_of(&|c| c.archived && !c.locked);
+        let locked = count_of(&|c| c.locked);
+        let mut out = vec![];
+        for (place, glyph, label, (n, unread)) in
+            [(Place::Archived, "archive", "Archived", archived), (Place::Locked, "lock", "Locked chats", locked)]
+        {
+            if n == 0 {
+                continue;
+            }
+            let look = cx.look().clone();
+            let t = look.t.clone();
+            let face = f32::from(look.row_avatar());
+            let side = match look.a.list {
+                ListStyle::Inset => 8.,
+                ListStyle::Edge => 5.,
+                ListStyle::Cards => 11.,
+            };
+            out.push(
+                div()
+                    .flex_none()
+                    .px(px(side))
+                    .pb(px(2.))
+                    .child(
+                        row()
+                            .id(label)
+                            .h(px(38.))
+                            .px(px(9.))
+                            .gap(px(12.))
+                            .rounded(px(10.))
+                            .border_1()
+                            .border_color(gpui::transparent_black())
+                            .cursor_pointer()
+                            .tab_index(0)
+                            .focus_visible(move |s| s.border_color(t.accent))
+                            .hover(move |s| s.bg(t.hover))
+                            .active(move |s| s.bg(t.press))
+                            .role(Role::Button)
+                            .aria_label(format!("{label}, {}", fmt::plural(n, "chat")))
+                            .child(div().w(px(face)).flex().flex_none().justify_center().child(icon(glyph, 18., t.text2)))
+                            .child(grow().font_weight(FontWeight::MEDIUM).text_color(t.text2).child(label))
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(if unread > 0 { t.accent_ink } else { t.text3 })
+                                    .child(if unread > 0 { fmt::badge(unread) } else { n.to_string() }),
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| this.go(place, window, cx))),
+                    )
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+
+    fn nothing(&self, cx: &App) -> impl IntoElement + use<> {
+        let syncing = cx.hub().read(cx).syncing.is_some();
+        let (glyph, title, text) = match (self.place, self.filter) {
+            (Place::Archived, _) => ("archive", "Nothing archived", "Archive a chat from its menu to keep it out of the way."),
+            (Place::Locked, _) => ("lock", "No locked chats", "Lock a chat from its menu to hide it here."),
+            (_, Filter::Unread) => ("check-circle", "All caught up", "Chats with new messages show up here."),
+            (_, Filter::Favourites) => ("heart", "No favourites yet", "Add a chat from its menu, or drag it onto Favourites."),
+            (_, Filter::Groups) => ("users-three", "No groups yet", "Start one with Ctrl+Shift+N."),
+            (_, Filter::Folder(_)) => ("folder", "This folder is empty", "Drag a chat onto the folder, or use Add to folder in its menu."),
+            _ if syncing => ("arrow-clockwise", "Getting your chats", "Your phone is sending them. This can take a few minutes."),
+            _ => ("chat-circle", "No chats yet", "Press Ctrl+N to start one."),
+        };
+        empty(glyph, title, text, cx)
+    }
+
+    fn list(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.rows.is_empty() {
+            return div().flex_1().min_h_0().child(self.nothing(cx)).into_any_element();
+        }
+        let ring = cx.look().t.accent;
+        div()
+            .id("chat-list")
+            .flex_1()
+            .min_h_0()
+            .track_focus(&self.focus)
+            .tab_index(0)
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .focus_visible(move |s| if self.at.is_none() { s.border_color(ring) } else { s })
+            .on_key_down(cx.listener(Self::on_key))
+            .role(Role::List)
+            .aria_label("Chats")
+            .child(
+                uniform_list(
+                    "rows",
+                    self.rows.len(),
+                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                        range.filter_map(|i| this.rows.get(i).cloned().map(|c| this.chat_row(i, &c, cx))).collect::<Vec<_>>()
+                    }),
+                )
+                .track_scroll(&self.scroll)
+                .size_full(),
+            )
+            .into_any_element()
+    }
+}
+
+/// Room for the window buttons when the list is the only column, in a narrow window.
+pub fn list_end(chat_open: bool, window: &Window, cx: &App) -> gpui::Pixels {
+    let alone = window.viewport_size().width < px(760.) && !chat_open;
+    if alone && cx.look().a.controls == Controls::Windows { crate::ui::shell::captions_width(cx) } else { px(0.) }
+}
+
+/// The chat on screen. Only for use while drawing: the shell must not be in the middle of an update.
+pub fn open_now(cx: &App) -> Option<String> {
+    let shell = cx.try_global::<ShellGlobal>()?.0.upgrade()?;
+    let chat = shell.read(cx).chat.clone()?;
+    Some(chat.read(cx).jid().to_owned())
+}
+
+impl Render for Sidebar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = open_now(cx);
+        if now != self.current {
+            self.current = now;
+            if self.filter == Filter::Unread {
+                self.refresh(cx);
+            }
+        }
+        let searching = self.search.is_on();
+        let body = match &self.gate {
+            Some(gate) => self.gate(gate, cx),
+            None if searching => self.results(window, cx),
+            None => col()
+                .size_full()
+                .children(self.doors(cx))
+                .child(self.list(cx))
+                .into_any_element(),
+        };
+        let gated = self.gate.is_some();
+        col()
+            .size_full()
+            .min_h_0()
+            .child(self.header(window, cx))
+            .when(!gated, |el| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .px(px(12.))
+                        .pb(px(10.))
+                        .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                            cx.stop_propagation();
+                            this.step(1, cx)
+                        }))
+                        .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                            cx.stop_propagation();
+                            this.step(-1, cx)
+                        }))
+                        .capture_action(cx.listener(|this, _: &Enter, window, cx| {
+                            cx.stop_propagation();
+                            this.enter(window, cx)
+                        }))
+                        .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                            cx.stop_propagation();
+                            if !this.escape(window, cx) {
+                                nav::shell(window, cx, |s, window, cx| s.focus_handle(cx).focus(window, cx));
+                            }
+                        }))
+                        .child(self.search_field(cx)),
+                )
+                .child(if searching { self.scopes(cx).into_any_element() } else if self.place == Place::Main { self.chips(cx).into_any_element() } else { div().into_any_element() })
+            })
+            .child(div().flex_1().min_h_0().child(body))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chat(jid: &str) -> Chat {
+        Chat {
+            jid: jid.into(),
+            name: jid.into(),
+            kind: ChatKind::of(jid),
+            last_ts: 0,
+            preview: None,
+            unread: 0,
+            marked_unread: false,
+            mentions: 0,
+            pinned: 0,
+            archived: false,
+            muted_until: 0,
+            locked: false,
+            favorite: false,
+            avatar: None,
+            draft: String::new(),
+            note: String::new(),
+            folders: vec![],
+            ephemeral: 0,
+            appearance: None,
+            alert: AlertRule::Default,
+        }
+    }
+
+    #[test]
+    fn a_locked_chat_shows_nowhere_else() {
+        let c = Chat { locked: true, archived: true, favorite: true, unread: 3, folders: vec![1], ..chat("a@s.whatsapp.net") };
+        for f in [Filter::All, Filter::Unread, Filter::Favourites, Filter::Folder(1)] {
+            assert!(!listed(&c, Place::Main, f, Some("a@s.whatsapp.net")));
+        }
+        assert!(!listed(&c, Place::Archived, Filter::All, None));
+        assert!(listed(&c, Place::Locked, Filter::All, None));
+    }
+
+    #[test]
+    fn filters() {
+        let g = chat("1@g.us");
+        assert!(listed(&g, Place::Main, Filter::Groups, None));
+        assert!(!listed(&g, Place::Main, Filter::Unread, None));
+        assert!(listed(&g, Place::Main, Filter::Unread, Some("1@g.us")));
+        let archived = Chat { archived: true, folders: vec![4], ..chat("b@s.whatsapp.net") };
+        assert!(!listed(&archived, Place::Main, Filter::All, None));
+        assert!(listed(&archived, Place::Main, Filter::Folder(4), None));
+        assert!(listed(&archived, Place::Archived, Filter::All, None));
     }
 }

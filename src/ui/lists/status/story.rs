@@ -1,0 +1,546 @@
+//! Status updates, one at a time over the whole window.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AnyElement, App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, Image,
+    ImageFormat, ImageSource, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ObjectFit, ParentElement, Render, Role,
+    SharedString, StatefulInteractiveElement, Styled, StyledImage, Task, Window, div, img, prelude::FluentBuilder, px, relative,
+};
+use gpui_component::input::{Escape, InputEvent, InputState};
+
+use super::{Person, mark_seen};
+use crate::hub::{ActiveHub, HubEvent};
+use crate::model::*;
+use crate::settings::ActiveSettings;
+use crate::store::name_mentions;
+use crate::theme::ActiveLook;
+use crate::ui::fmt;
+use crate::ui::kit::*;
+use crate::ui::nav::{self, Toast};
+use crate::ui::sidebar::row::{first_name, line};
+use crate::wa::Command;
+
+/// How long an update stays before the next one comes.
+const STAYS: Duration = Duration::from_secs(5);
+const TICK: Duration = Duration::from_millis(33);
+/// A press shorter than this turns the page, a longer one only holds it.
+const TAP: Duration = Duration::from_millis(260);
+
+/// An update was looked at, so rings elsewhere are out of date.
+pub struct Seen;
+
+pub struct Story {
+    people: Vec<Person>,
+    who: usize,
+    at: usize,
+    /// How much of its time the current update has had.
+    spent: Duration,
+    paused: bool,
+    held: Option<Instant>,
+    /// The pointer is on the reply field, or something is being typed.
+    busy: bool,
+    failed: bool,
+    preview: Option<Arc<Image>>,
+    reply: Entity<InputState>,
+    focus: FocusHandle,
+    _clock: Task<()>,
+}
+
+impl EventEmitter<DismissEvent> for Story {}
+impl EventEmitter<Seen> for Story {}
+impl Focusable for Story {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+/// The update `by` steps away, across people; `None` past either end.
+fn turn(sizes: &[usize], who: usize, at: usize, by: isize) -> Option<(usize, usize)> {
+    if by > 0 {
+        return if at + 1 < *sizes.get(who)? { Some((who, at + 1)) } else { (who + 1 < sizes.len()).then_some((who + 1, 0)) };
+    }
+    match (who, at) {
+        (_, at) if at > 0 => Some((who, at - 1)),
+        (0, _) => None,
+        _ => Some((who - 1, sizes.get(who - 1)?.saturating_sub(1))),
+    }
+}
+
+impl Story {
+    pub fn new(people: Vec<Person>, who: usize, at: usize, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let reply = cx.new(|cx| InputState::new(window, cx).placeholder("Reply"));
+        cx.subscribe_in(&reply, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.send(window, cx)
+            }
+        })
+        .detach();
+        let hub = cx.hub();
+        cx.subscribe_in(&hub, window, |this, _, event: &HubEvent, _, cx| match event {
+            HubEvent::Messages(chat) if chat == STATUS_CHAT => this.reread(cx),
+            HubEvent::DownloadFailed { chat, id, .. } if chat == STATUS_CHAT => {
+                if this.update().is_some_and(|m| m.id == *id) {
+                    this.failed = true;
+                    cx.notify()
+                }
+            }
+            _ => {}
+        })
+        .detach();
+        let clock = cx.spawn_in(window, async move |this, cx| {
+            let mut last = Instant::now();
+            loop {
+                cx.background_executor().timer(TICK).await;
+                let passed = last.elapsed();
+                last = Instant::now();
+                if this.update_in(cx, |this, window, cx| this.tick(passed, window, cx)).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut this = Self {
+            people,
+            who,
+            at,
+            spent: Duration::ZERO,
+            paused: false,
+            held: None,
+            busy: false,
+            failed: false,
+            preview: None,
+            reply,
+            focus: cx.focus_handle(),
+            _clock: clock,
+        };
+        this.arrive(cx);
+        this
+    }
+
+    fn person(&self) -> Option<&Person> {
+        self.people.get(self.who)
+    }
+    fn update(&self) -> Option<&Message> {
+        self.person()?.updates.get(self.at)
+    }
+    fn file(&self) -> Option<&str> {
+        self.update()?.detail.media.as_ref()?.path.as_deref()
+    }
+
+    /// Remembers that this update was seen and fetches what it needs.
+    fn arrive(&mut self, cx: &mut Context<Self>) {
+        self.spent = Duration::ZERO;
+        self.failed = false;
+        self.preview = None;
+        let Some(m) = self.update().cloned() else { return };
+        let missing = m.kind.has_media() && self.file().is_none();
+        let hub = cx.hub();
+        hub.update(cx, |h, cx| {
+            if !m.from_me {
+                mark_seen(h, &m.id);
+            }
+            if missing {
+                h.download(STATUS_CHAT, &m.id, cx);
+            }
+        });
+        if m.has_thumb && (missing || m.kind != Kind::Image) {
+            let thumb = hub.read(cx).store.thumb(STATUS_CHAT, &m.id).ok().flatten();
+            self.preview = thumb.map(|b| Arc::new(Image::from_bytes(ImageFormat::Jpeg, b)));
+        }
+        cx.emit(Seen);
+        cx.notify();
+    }
+
+    fn reread(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.update().map(|m| m.id.clone()) else { return };
+        if let Ok(Some(new)) = cx.hub().read(cx).store.message(STATUS_CHAT, &id)
+            && let Some(old) = self.people.get_mut(self.who).and_then(|p| p.updates.get_mut(self.at))
+        {
+            *old = new;
+            cx.notify();
+        }
+    }
+
+    fn step(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let sizes: Vec<usize> = self.people.iter().map(|p| p.updates.len()).collect();
+        match turn(&sizes, self.who, self.at, by) {
+            Some((who, at)) => {
+                if who != self.who {
+                    self.reply.update(cx, |s, cx| s.set_value("", window, cx));
+                }
+                (self.who, self.at) = (who, at);
+                self.arrive(cx)
+            }
+            None if by > 0 => cx.emit(DismissEvent),
+            None => {
+                self.spent = Duration::ZERO;
+                cx.notify()
+            }
+        }
+    }
+
+    fn tick(&mut self, passed: Duration, window: &mut Window, cx: &mut Context<Self>) {
+        let writing = self.reply.read(cx).focus_handle(cx).is_focused(window) || !self.reply.read(cx).value().is_empty();
+        let waiting = self.update().is_some_and(|m| m.kind == Kind::Image) && self.file().is_none() && !self.failed;
+        if self.paused || self.held.is_some() || self.busy || writing || waiting || !window.is_window_active() {
+            return;
+        }
+        // A laptop waking up must not skip everything at once.
+        self.spent += passed.min(TICK * 3);
+        if self.spent >= STAYS {
+            self.step(1, window, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn press(&mut self, cx: &mut Context<Self>) {
+        self.held = Some(Instant::now());
+        cx.notify();
+    }
+    fn release(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        if self.held.take().is_some_and(|at| at.elapsed() < TAP) {
+            self.step(by, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.reply.read(cx).value().trim().to_owned();
+        let Some((m, who)) = self.update().cloned().zip(self.person().cloned()).filter(|(m, _)| !text.is_empty() && !m.from_me) else {
+            return;
+        };
+        let undoable = cx.settings().undo_send > 0;
+        cx.hub().update(cx, |h, cx| h.send_text(&who.jid, text, Some(m.id), vec![], cx));
+        self.reply.update(cx, |s, cx| s.set_value("", window, cx));
+        self.focus.focus(window, cx);
+        // With an undo window the shell already says so, with a way back.
+        if !undoable {
+            nav::toast(Toast::new(format!("Reply sent to {}", private(first_name(&who.name), cx))).icon("paper-plane-right-fill"), window, cx);
+        }
+        cx.notify();
+    }
+
+    fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.update().map(|m| m.id.clone()) else { return };
+        self.paused = true;
+        let story = cx.weak_entity();
+        nav::confirm(
+            "Delete this status?",
+            "It disappears for everyone who could see it.",
+            "Delete status",
+            move |_, cx| {
+                cx.hub().read(cx).send(Command::Revoke { chat: STATUS_CHAT.into(), id: id.clone() });
+                story.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
+            },
+            window,
+            cx,
+        );
+        cx.notify();
+    }
+
+    // ---- drawing --------------------------------------------------------------------------------
+
+    fn segments(&self, still: bool) -> impl IntoElement + use<> {
+        let total = self.person().map_or(0, |p| p.updates.len());
+        let share = if still { 1. } else { (self.spent.as_secs_f32() / STAYS.as_secs_f32()).clamp(0., 1.) };
+        let at = self.at;
+        row().w_full().gap(px(4.)).children((0..total).map(move |i| {
+            let filled = match i.cmp(&at) {
+                std::cmp::Ordering::Less => 1.,
+                std::cmp::Ordering::Equal => share,
+                std::cmp::Ordering::Greater => 0.,
+            };
+            div()
+                .flex_1()
+                .h(px(3.))
+                .rounded(px(1.5))
+                .overflow_hidden()
+                .bg(gpui::white().opacity(0.32))
+                .child(div().h_full().rounded(px(1.5)).bg(gpui::white()).w(relative(filled)))
+        }))
+    }
+
+    fn top(&self, person: &Person, m: &Message, still: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let white = gpui::white();
+        let name = if person.mine { person.name.clone() } else { private(&person.name, cx) };
+        let when = fmt::moment(m.ts, now(), cx.settings().clock_24h);
+        let light = |b: IconButton| b.color(white).on_bar();
+        col()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .p(px(14.))
+            .gap(px(12.))
+            .bg(gpui::linear_gradient(
+                180.,
+                gpui::linear_color_stop(gpui::black().opacity(0.5), 0.),
+                gpui::linear_color_stop(gpui::black().opacity(0.), 1.),
+            ))
+            .child(self.segments(still))
+            .child(
+                row()
+                    .gap(px(10.))
+                    .child(avatar(&person.jid, &person.name, person.avatar.as_deref(), 36.))
+                    .child(
+                        grow()
+                            .child(line(name).text_size(px(14.)).font_weight(FontWeight::SEMIBOLD))
+                            .child(line(when).text_size(px(12.)).text_color(white.opacity(0.8))),
+                    )
+                    .child(light(if self.paused {
+                        icon_button("pause", "play-fill", "Continue")
+                    } else {
+                        icon_button("pause", "pause-fill", "Pause")
+                    })
+                    .keys("Space")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.paused = !this.paused;
+                        cx.notify()
+                    })))
+                    .when(person.mine, |el| {
+                        el.child(light(icon_button("delete", "trash", "Delete status")).on_click(cx.listener(|this, _, w, cx| this.delete(w, cx))))
+                    })
+                    .child(light(icon_button("close", "x", "Close")).keys("Esc").on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))),
+            )
+    }
+
+    fn words(&self, m: &Message, bottom: f32, cx: &App) -> AnyElement {
+        let text = private(&name_mentions(&m.text, &m.detail.mentions), cx);
+        let size = match text.chars().count() {
+            0..=60 => 30.,
+            61..=180 => 23.,
+            _ => 17.,
+        };
+        div()
+            .id("words")
+            .size_full()
+            .pt(px(86.))
+            .pb(px(bottom))
+            .px(px(30.))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .child(
+                div()
+                    .id("words-inner")
+                    .max_h_full()
+                    .overflow_y_scroll()
+                    .text_center()
+                    .text_size(px(size))
+                    .line_height(px(size * 1.35))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(text),
+            )
+            .into_any_element()
+    }
+
+    fn picture(&self, m: &Message, cx: &mut Context<Self>) -> AnyElement {
+        let white = gpui::white();
+        let source: Option<ImageSource> = match self.file().filter(|_| m.kind != Kind::Video && m.kind != Kind::Gif) {
+            Some(path) => Some(PathBuf::from(path).into()),
+            None => self.preview.clone().map(ImageSource::Image),
+        };
+        let discreet = cx.settings().discreet;
+        let playable = matches!(m.kind, Kind::Video | Kind::Gif | Kind::Voice | Kind::Audio);
+        let waiting = !playable && self.file().is_none();
+        let id = m.id.clone();
+        div()
+            .relative()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .when_some(source.filter(|_| !discreet), |el, source| el.child(img(source).size_full().object_fit(ObjectFit::Contain)))
+            .when(discreet, |el| el.child(icon("eye-slash", 40., white.opacity(0.6))))
+            .when(waiting && !self.failed, |el| el.child(div().absolute().child(spinner(28., white, cx))))
+            .when(self.failed && self.file().is_none(), |el| {
+                el.child(
+                    col()
+                        .absolute()
+                        .items_center()
+                        .gap(px(10.))
+                        .p(px(18.))
+                        .rounded(px(12.))
+                        .bg(gpui::black().opacity(0.6))
+                        .child("This picture could not be loaded.")
+                        .child(button("again", "Try again").primary().small().on_click(cx.listener(|this, _, _, cx| this.arrive(cx)))),
+                )
+            })
+            .when(playable && !discreet, |el| {
+                el.child(
+                    div().absolute().child(
+                        icon_button("play", "play-fill", "Play")
+                            .size(64., 28.)
+                            .round()
+                            .fill(gpui::black().opacity(0.55))
+                            .color(white)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.paused = true;
+                                nav::viewer(STATUS_CHAT, id.clone(), window, cx)
+                            })),
+                    ),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn bottom(&self, person: &Person, m: &Message, cx: &mut Context<Self>) -> impl IntoElement {
+        let white = gpui::white();
+        let caption = (m.kind != Kind::Text && !m.text.trim().is_empty())
+            .then(|| private(&name_mentions(&m.text, &m.detail.mentions), cx));
+        let typed = !self.reply.read(cx).value().trim().is_empty();
+        let shade = if m.kind == Kind::Text { 0. } else { 0.6 };
+        let t = cx.look().t.clone();
+        col()
+            .id("bottom")
+            .absolute()
+            .bottom_0()
+            .left_0()
+            .right_0()
+            .p(px(14.))
+            .pt(px(34.))
+            .gap(px(12.))
+            .bg(gpui::linear_gradient(
+                0.,
+                gpui::linear_color_stop(gpui::black().opacity(shade), 0.),
+                gpui::linear_color_stop(gpui::black().opacity(0.), 1.),
+            ))
+            .when_some(caption, |el, text| {
+                el.child(div().w_full().text_center().text_size(px(14.)).line_height(px(20.)).line_clamp(5).child(text))
+            })
+            .when(!person.mine, |el| {
+                el.child(
+                    row()
+                        .id("reply")
+                        .gap(px(8.))
+                        .on_hover(cx.listener(|this, on: &bool, _, cx| {
+                            this.busy = *on;
+                            cx.notify()
+                        }))
+                        .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                            cx.stop_propagation();
+                            this.reply.update(cx, |s, cx| s.set_value("", window, cx));
+                            this.focus.focus(window, cx);
+                        }))
+                        // The field keeps the app's own colours, which its text is drawn in.
+                        .child(field(&self.reply, None, cx).h(px(40.)).px(px(14.)).rounded(px(20.)).bg(t.popover).text_color(t.text))
+                        .child(
+                            icon_button("send", "paper-plane-right-fill", "Send reply")
+                                .size(40., 18.)
+                                .round()
+                                .fill(if typed { t.accent } else { white.opacity(0.18) })
+                                .color(if typed { t.accent_text } else { white })
+                                .disabled(!typed)
+                                .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+                        ),
+                )
+            })
+    }
+}
+
+/// A steady background per person that white text can be read on.
+fn backdrop(look: &crate::theme::Look, id: &str) -> Hsla {
+    look.person(id, gpui::white())
+}
+
+impl Render for Story {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = cx.look().clone();
+        let white = gpui::white();
+        let view = window.viewport_size();
+        let (vw, vh) = (f32::from(view.width), f32::from(view.height));
+        let h = (vh - 48.).max(320.);
+        let w = (h * 0.62).clamp(340., 560.).min(vw - 32.);
+        let arrows = vw > w + 160.;
+        let root = div()
+            .size_full()
+            .track_focus(&self.focus)
+            .key_context("Story")
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                if !this.focus.is_focused(window) {
+                    return;
+                }
+                match e.keystroke.key.as_str() {
+                    "right" | "down" | "enter" => this.step(1, window, cx),
+                    "left" | "up" => this.step(-1, window, cx),
+                    "space" => {
+                        this.paused = !this.paused;
+                        cx.notify()
+                    }
+                    _ => return,
+                }
+                cx.stop_propagation()
+            }))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(20.))
+            .bg(gpui::black().opacity(0.9))
+            .text_color(white);
+        let Some((person, m)) = self.person().cloned().zip(self.update().cloned()) else {
+            return root.child(button("close", "Close").on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))));
+        };
+        let text = m.kind == Kind::Text;
+        let body = if text { self.words(&m, if person.mine { 30. } else { 82. }, cx) } else { self.picture(&m, cx) };
+        let half = |id: &'static str, label: &'static str, by: isize, cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .h_full()
+                .flex_1()
+                .cursor_pointer()
+                .role(Role::Button)
+                .aria_label(label)
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.press(cx)))
+                .on_mouse_up(MouseButton::Left, cx.listener(move |this, _, window, cx| this.release(by, window, cx)))
+                .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.held = None))
+        };
+        // Text that scrolls and the play button need the pointer themselves, so they lie above.
+        let turns = row().absolute().top_0().left_0().size_full().child(half("before", "Previous", -1, cx)).child(half("after", "Next", 1, cx));
+        let arrow = |id: &'static str, glyph: &'static str, label: &'static str, by: isize, cx: &mut Context<Self>| {
+            icon_button(id, glyph, label)
+                .size(42., 20.)
+                .round()
+                .fill(white.opacity(0.14))
+                .color(white)
+                .on_click(cx.listener(move |this, _, window, cx| this.step(by, window, cx)))
+        };
+        root.when(arrows, |el| el.child(arrow("previous", "caret-left", "Previous", -1, cx)))
+            .child(
+                div()
+                    .id(SharedString::from(format!("story-{}", person.jid)))
+                    .relative()
+                    .flex_none()
+                    .w(px(w))
+                    .h(px(h))
+                    .rounded(px(16.))
+                    .overflow_hidden()
+                    .bg(if text { backdrop(&look, &person.jid) } else { gpui::black() })
+                    .child(turns)
+                    .child(body)
+                    .child(self.top(&person, &m, look.still, cx))
+                    .child(self.bottom(&person, &m, cx)),
+            )
+            .when(arrows, |el| el.child(arrow("next", "caret-right", "Next", 1, cx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::turn;
+
+    #[test]
+    fn pages_turn_across_people_and_stop_at_the_ends() {
+        let sizes = [2, 1, 3];
+        assert_eq!(turn(&sizes, 0, 0, 1), Some((0, 1)));
+        assert_eq!(turn(&sizes, 0, 1, 1), Some((1, 0)));
+        assert_eq!(turn(&sizes, 2, 2, 1), None);
+        assert_eq!(turn(&sizes, 2, 0, -1), Some((1, 0)));
+        assert_eq!(turn(&sizes, 1, 0, -1), Some((0, 1)));
+        assert_eq!(turn(&sizes, 0, 0, -1), None);
+        assert_eq!(turn(&[], 0, 0, 1), None);
+    }
+}
