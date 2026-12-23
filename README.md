@@ -78,10 +78,11 @@ A second account runs as a second Tern, with its own window, messages and settin
 profile picture, or start `tern.exe --profile name`.
 
 <p align="center">
-  <img src="docs/images/call.png" width="300" alt="The small window of a video call, with a pug where the other person would be">
-  <img src="docs/images/narrow.png" width="300" alt="A narrow window that shows only a conversation, in pink colours of its own">
+  <img src="docs/images/call.png" height="390" alt="The small window of a video call, with a pug where the other person would be">
+  <img src="docs/images/narrow.png" height="390" alt="A narrow window that shows only a conversation, in pink colours of its own">
+  <img src="docs/images/glass.png" height="390" alt="A narrow window with a photo of a frog, whose green shines through the message field">
 </p>
-<p align="center">A video call in the made-up account, and a narrow window with a chat that has a look of its own</p>
+<p align="center">A video call in the made-up account, a chat with a look of its own, and a message field of liquid glass</p>
 
 ## Make it yours
 
