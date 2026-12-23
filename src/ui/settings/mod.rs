@@ -120,12 +120,13 @@ struct Fields {
     keyword: Entity<InputState>,
     shortcut: Entity<InputState>,
     snippet: Entity<InputState>,
+    giphy: Entity<InputState>,
     /// The four numbers of a curve of one's own.
     curve: [Entity<InputState>; 4],
 }
 impl Fields {
     fn all(&self) -> impl Iterator<Item = &Entity<InputState>> {
-        [&self.search, &self.name, &self.about, &self.profile, &self.accent, &self.look, &self.rename, &self.keyword, &self.shortcut, &self.snippet]
+        [&self.search, &self.name, &self.about, &self.profile, &self.accent, &self.look, &self.rename, &self.keyword, &self.shortcut, &self.snippet, &self.giphy]
             .into_iter()
             .chain(&self.curve)
     }
@@ -174,6 +175,7 @@ impl SettingsPane {
             keyword: input("Add a word"),
             shortcut: input("hello"),
             snippet: input("The text it stands for"),
+            giphy: input("Paste your key"),
             curve: ["0.32", "0.72", "0", "1"].map(&mut input),
         };
         let hub = cx.hub();
@@ -195,6 +197,7 @@ impl SettingsPane {
             enter(&fields.keyword, Self::add_keyword, window, cx),
             enter(&fields.shortcut, Self::add_snippet, window, cx),
             enter(&fields.snippet, Self::add_snippet, window, cx),
+            enter(&fields.giphy, Self::save_giphy, window, cx),
             cx.subscribe_in(&hub, window, |this, _, event: &HubEvent, window, cx| match event {
                 HubEvent::Connection => {
                     this.load_me(window, cx);
@@ -268,7 +271,11 @@ impl SettingsPane {
                 self.load_me(window, cx);
                 self.starts_with_windows = crate::platform::starts_with_windows();
             }
-            Section::Chats => self.load_snippets(cx),
+            Section::Chats => {
+                self.load_snippets(cx);
+                let key = cx.settings().giphy_key.clone().unwrap_or_default();
+                self.fields.giphy.update(cx, |s, cx| s.set_value(key, window, cx));
+            }
             Section::Privacy => cx.hub().read(cx).send(Command::LoadPrivacy),
             Section::Storage => self.measure(cx),
             Section::Calls => self.find_devices(cx),

@@ -72,10 +72,25 @@ impl Policy {
 
 #[derive(Clone, Debug)]
 pub enum Upload {
-    /// Send as a photo or video when the type allows it.
-    File { path: PathBuf, caption: String, as_document: bool },
+    /// Send as a photo or video when the type allows it. With `hd` a large photo keeps more of its size.
+    File { path: PathBuf, caption: String, as_document: bool, hd: bool },
     Voice { ogg: Vec<u8>, seconds: u32, waveform: Vec<u8> },
     Sticker { path: PathBuf },
+    /// An MP4 from GIPHY, which plays over and over without a sound.
+    Gif { path: PathBuf },
+    /// A photo, a video or a voice message that can be opened once.
+    Once(Box<Upload>),
+}
+
+impl Upload {
+    /// The file it is made from, when that may have been put there only for this.
+    pub fn source(&self) -> Option<&std::path::Path> {
+        match self {
+            Self::File { path, .. } | Self::Gif { path } => Some(path),
+            Self::Once(upload) => upload.source(),
+            Self::Voice { .. } | Self::Sticker { .. } => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

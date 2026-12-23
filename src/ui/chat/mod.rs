@@ -1210,7 +1210,7 @@ impl Conversation {
         let mine = m.reactions.iter().find(|r| r.from_me).map(|r| SharedString::from(r.emoji.clone()));
         let live = !m.deleted;
         let (chat, id) = (m.chat.clone(), m.id.clone());
-        let file = m.detail.media.as_ref().and_then(|x| x.path.clone());
+        let file = m.detail.media.as_ref().and_then(|x| x.path.clone()).filter(|_| m.kind.can_be_kept());
         let send = |c: Command| move |_: &mut Window, cx: &mut App| cx.hub().read(cx).send(c.clone());
         let link = text::parse(&m.text, &[]).into_iter().flat_map(|b| b.spans).find_map(|s| match s.link {
             Some(text::Target::Url(u)) => Some(u),
@@ -1252,7 +1252,7 @@ impl Conversation {
                     })
                 }))
             })
-            .when(live, |menu| {
+            .when(can.keep, |menu| {
                 menu.item("share-fat", "Forward", {
                     let (c, i) = (chat.clone(), id.clone());
                     move |window, cx| dialogs::forward(c.clone(), vec![i.clone()], window, cx)
@@ -1679,20 +1679,29 @@ fn next_second(phase: &CallPhase, now: i64) -> Option<Duration> {
     Some(Duration::from_millis((1000 - (now - since).max(0) % 1000) as u64))
 }
 
-/// What can be done with a message, apart from liking it, copying it and passing it on, which always works.
+/// What can be done with a message, apart from liking and copying it, which always works.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Can {
     reply: bool,
     reply_privately: bool,
     edit: bool,
     pin: bool,
+    /// Forward or star it.
+    keep: bool,
     delete: bool,
 }
 
 /// In a channel there is nobody to answer, and nothing of mine to change or to take back.
 fn can(m: &Message, group: bool) -> Can {
     let (chat, live) = (!m.is_post(), !m.deleted);
-    Can { reply: chat && live, reply_privately: chat && live && group && !m.from_me, edit: chat && can_edit(m), pin: chat && live, delete: chat }
+    Can {
+        reply: chat && live,
+        reply_privately: chat && live && group && !m.from_me,
+        edit: chat && can_edit(m),
+        pin: chat && live,
+        keep: live && m.kind.can_be_kept(),
+        delete: chat,
+    }
 }
 
 /// Text can be changed, and the words below a picture or video.
@@ -2053,19 +2062,22 @@ mod tests {
     #[test]
     fn a_post_can_be_passed_on_but_not_answered() {
         let theirs = m("1", "a", now(), Kind::Text, "x");
-        assert_eq!(can(&theirs, true), Can { reply: true, reply_privately: true, edit: false, pin: true, delete: true });
+        assert_eq!(can(&theirs, true), Can { reply: true, reply_privately: true, edit: false, pin: true, keep: true, delete: true });
         assert!(!can(&theirs, false).reply_privately);
         assert!(can(&m("1", "me", now(), Kind::Text, "x"), false).edit);
-        let nothing = Can { reply: false, reply_privately: false, edit: false, pin: false, delete: false };
+        let nothing = Can { reply: false, reply_privately: false, edit: false, pin: false, keep: false, delete: false };
         for deleted in [false, true] {
             for who in ["a", "me"] {
                 let post = Message { chat: "1@newsletter".into(), deleted, ..(*m("1", who, now(), Kind::Text, "x")).clone() };
-                assert_eq!(can(&post, false), nothing);
+                assert_eq!(can(&post, false), Can { keep: !deleted, ..nothing });
             }
         }
         // Of a deleted message there is still something to remove.
         let gone = Message { deleted: true, ..(*theirs).clone() };
         assert_eq!(can(&gone, true), Can { delete: true, ..nothing });
+        // What can be opened once can be answered, but neither passed on nor starred.
+        let once = m("1", "me", now(), Kind::ViewOnce, "");
+        assert_eq!(can(&once, false), Can { reply: true, pin: true, delete: true, ..nothing });
     }
 
     #[test]

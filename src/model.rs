@@ -224,7 +224,7 @@ impl Kind {
             Kind::Event => "calendar-blank",
             Kind::Invite => "users-fill",
             Kind::Call => "phone-fill",
-            Kind::ViewOnce => "timer",
+            Kind::ViewOnce => "view-once",
             _ => return None,
         })
     }
@@ -233,6 +233,10 @@ impl Kind {
             self,
             Kind::Image | Kind::Video | Kind::Gif | Kind::Audio | Kind::Voice | Kind::Document | Kind::Sticker
         )
+    }
+    /// What can be opened once can be neither passed on nor starred nor saved.
+    pub fn can_be_kept(self) -> bool {
+        self != Kind::ViewOnce
     }
     /// Kinds that make sense in a gallery.
     pub fn is_visual(self) -> bool {

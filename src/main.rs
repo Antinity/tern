@@ -5,6 +5,7 @@ mod assets;
 mod audio;
 mod call;
 mod emoji;
+mod gifs;
 mod hub;
 mod icon;
 mod install;

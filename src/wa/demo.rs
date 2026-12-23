@@ -1,7 +1,8 @@
 //! An offline account: the same commands and events as the real one, answered from a script.
 //!
 //! `TERN_DEMO_STILL=1` keeps everybody quiet, `TERN_DEMO_CALL=1` lets the phone ring once (`video` for a
-//! video call) and `TERN_DEMO_PAIRING=1` stops at the pairing screen with an empty archive.
+//! video call), `TERN_DEMO_PAIRING=1` stops at the pairing screen with an empty archive, and with
+//! `TERN_DEMO_KEYLESS=1` GIFs wait for a key first, as they do for everybody else.
 
 mod calls;
 mod channels;
@@ -14,15 +15,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use parking_lot::Mutex;
 use tokio::time::{Instant, sleep};
 
 use super::convert::first_url;
+use super::live::media::prepare;
 use super::{Command, Commands, Event, Events, GroupChange, MemberChange, Upload, tidy};
 use crate::model::*;
 use crate::store::{Flag, NewMessage, Store};
 use seed::{ME, MY_NAME, Script};
+pub use media::{CLIPS, clip};
 
 const PRIVACY: [(&str, &str); 7] = [
     ("last", "contacts"),
@@ -71,8 +74,15 @@ struct State {
     call: Option<calls::Running>,
 }
 
+fn set(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+pub fn is_keyless() -> bool {
+    set("TERN_DEMO_KEYLESS")
+}
+
 pub async fn run(store: Arc<Store>, events: Events, rx: Commands) {
-    let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty() && v != "0");
     let call = set("TERN_DEMO_CALL").then(|| if std::env::var("TERN_DEMO_CALL").is_ok_and(|v| v == "video") { Ring::Video } else { Ring::Voice });
     let mode = Mode { still: set("TERN_DEMO_STILL"), call, pairing: set("TERN_DEMO_PAIRING") };
     serve(store, events, rx, mode, std::env::temp_dir().join("tern-demo")).await
@@ -440,9 +450,7 @@ impl Demo {
                 tokio::task::spawn_blocking(move || {
                     if let Err(error) = demo.send_media(&chat, upload, quote) {
                         log::warn!("demo upload failed: {error:#}");
-                        demo.events.emit(Event::Error(
-                            "That file could not be opened. Check that it still exists and try again.".into(),
-                        ));
+                        demo.events.emit(Event::Error(error.to_string()));
                     }
                 });
             }
@@ -500,7 +508,7 @@ impl Demo {
             Command::Forward { from, ids, to } => {
                 for chat in &to {
                     for id in &ids {
-                        let Some(old) = store.message(&from, id)? else { continue };
+                        let Some(old) = store.message(&from, id)?.filter(|m| m.kind != Kind::ViewOnce) else { continue };
                         let mut m = self.draft(chat, old.kind, &old.text)?;
                         let ephemeral = m.detail.ephemeral;
                         m.detail = Detail { quote: None, error: None, forwarded: true, ephemeral, post: None, ..old.detail };
@@ -664,34 +672,23 @@ impl Demo {
         m.detail.quote = self.quote(chat, quote)?;
         let folder = self.dir.join("media");
         std::fs::create_dir_all(&folder)?;
-        let copy = |from: &std::path::Path| -> Result<PathBuf> {
-            let ext = from.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_else(|| "bin".into());
-            let to = folder.join(format!("{}.{ext}", m.id));
-            std::fs::copy(from, &to).with_context(|| "copying the file")?;
-            Ok(to)
-        };
-        let (path, kind, mut media, thumb, caption) = match upload {
-            Upload::File { path, caption, as_document } => {
-                let to = copy(&path)?;
-                let (kind, mut media, thumb) = media::describe(&to, as_document)?;
-                media.file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                (to, kind, media, thumb, caption)
+        if let Upload::Sticker { path } = &upload {
+            self.store.use_sticker(&path.to_string_lossy())?;
+        }
+        let fetched = if let Upload::Gif { path } = &upload { Some(path.clone()) } else { None };
+        let ready = prepare(upload, &folder, &m.id)?;
+        // It was only written to be sent.
+        fetched.map(std::fs::remove_file).transpose()?;
+        let mut media = ready.media;
+        (m.kind, m.text, m.thumb) = (ready.kind, ready.caption, ready.thumb);
+        if ready.once {
+            (m.kind, m.text) = (Kind::ViewOnce, String::new());
+            // Nothing has to be uploaded, so the copy made for that is of no use from the start.
+            if let Some(copy) = media.path.take().map(PathBuf::from).filter(|p| p.starts_with(&folder)) {
+                std::fs::remove_file(copy)?;
             }
-            Upload::Voice { ogg, seconds, waveform } => {
-                let to = folder.join(format!("{}.ogg", m.id));
-                std::fs::write(&to, &ogg)?;
-                let media = Media { mime: "audio/ogg; codecs=opus".into(), size: ogg.len() as u64, seconds, waveform, ..Default::default() };
-                (to, Kind::Voice, media, None, String::new())
-            }
-            Upload::Sticker { path } => {
-                self.store.use_sticker(&path.to_string_lossy())?;
-                let to = copy(&path)?;
-                let (_, media, _) = media::describe(&to, false)?;
-                (to, Kind::Sticker, media, None, String::new())
-            }
-        };
-        media.path = Some(path.to_string_lossy().into_owned());
-        (m.kind, m.text, m.thumb, m.detail.media) = (kind, caption, thumb, Some(media));
+        }
+        m.detail.media = Some(media);
         self.post(m)
     }
 
@@ -1015,12 +1012,31 @@ mod tests {
 
         // A picture is copied, measured and gets a preview.
         let photo = media::place(&dir, "in", "photo/venue.jpg", "venue.jpg").unwrap();
-        let upload = Upload::File { path: photo, caption: "tonight".into(), as_document: false };
+        let upload = Upload::File { path: photo.clone(), caption: "tonight".into(), as_document: false, hd: false };
         tx.send(Command::SendMedia { chat: daniel.clone(), upload, quote: None }).unwrap();
         wait(&events, |e| *e == Event::Messages(daniel.clone())).await;
         let sent = last(&daniel);
         let file = sent.detail.media.unwrap();
         assert_eq!((sent.kind, sent.has_thumb, file.width, file.height), (Kind::Image, true, 1024, 683));
+
+        // One to be viewed once leaves nothing behind, and cannot be passed on.
+        let upload = Upload::File { path: photo, caption: "secret".into(), as_document: false, hd: false };
+        tx.send(Command::SendMedia { chat: daniel.clone(), upload: Upload::Once(Box::new(upload)), quote: None }).unwrap();
+        wait(&events, |e| *e == Event::Messages(daniel.clone()) && last(&daniel).kind == Kind::ViewOnce).await;
+        let once = last(&daniel);
+        assert_eq!((once.text.as_str(), once.has_thumb, once.detail.media.unwrap().path), ("", false, None));
+        assert!(!dir.join("media").join(format!("{}.jpg", once.id)).exists());
+        let before = store.page_before(&daniel, None, 1000).unwrap().len();
+        tx.send(Command::Forward { from: daniel.clone(), ids: vec![once.id], to: vec![daniel.clone()] }).unwrap();
+
+        // A photo in a status is there at once.
+        let photo = media::place(&dir, "in", "photo/pug.jpg", "pug.jpg").unwrap();
+        let upload = Upload::File { path: photo, caption: "new here".into(), as_document: false, hd: false };
+        tx.send(Command::SendMedia { chat: STATUS_CHAT.into(), upload, quote: None }).unwrap();
+        wait(&events, |e| *e == Event::Messages(STATUS_CHAT.into())).await;
+        let mine = store.statuses().unwrap().into_iter().rfind(|m| m.from_me).unwrap();
+        assert_eq!((mine.kind, mine.text.as_str(), mine.detail.media.unwrap().path.is_some()), (Kind::Image, "new here", true));
+        assert_eq!(store.page_before(&daniel, None, 1000).unwrap().len(), before);
 
         // One file cannot be fetched, another arrives on request.
         for (key, works) in [("yuki", false), ("ingrid", true)] {

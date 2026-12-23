@@ -3,16 +3,19 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, AppContext, ClickEvent, ClipboardEntry, ClipboardItem, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement,
+    AnyElement, AppContext, ClickEvent, ClipboardItem, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement,
     Role, StatefulInteractiveElement, Styled, StyledImage, Window, div, img, prelude::FluentBuilder, px,
 };
 
 use super::Composer;
 use crate::hub::ActiveHub;
-use crate::model::human_size;
+use crate::model::{Kind, human_size};
+use crate::settings::{ActiveSettings, change};
 use crate::theme::Look;
 use crate::ui::kit::*;
+use crate::ui::paste::{self, Pasted};
 use crate::ui::{fmt, nav};
+use crate::wa::live::media;
 
 /// The most WhatsApp accepts for one file.
 const LARGEST: u64 = 2_000_000_000;
@@ -29,6 +32,8 @@ pub struct Item {
     pub path: PathBuf,
     pub name: String,
     pub size: u64,
+    /// Width and height of a picture.
+    pub pixels: (u32, u32),
     pub shape: Shape,
     pub caption: String,
     pub as_document: bool,
@@ -54,7 +59,37 @@ pub fn inspect(path: PathBuf, as_document: bool, pasted: bool) -> Result<Item, S
     }
     refuse(&name, about.len())?;
     let shape = shape_of(&path);
-    Ok(Item { path, name, size: about.len(), shape, caption: String::new(), as_document, pasted })
+    let pixels = if shape == Shape::Picture { media::pixels(&path).unwrap_or_default() } else { (0, 0) };
+    Ok(Item { path, name, size: about.len(), pixels, shape, caption: String::new(), as_document, pasted })
+}
+
+impl Item {
+    /// What it is sent as.
+    fn kind(&self) -> Kind {
+        media::choose(media::mime_of(&self.path), self.as_document)
+    }
+    /// A photo that is made smaller unless it goes out in HD.
+    fn is_large(&self) -> bool {
+        self.kind() == Kind::Image && media::is_large(self.pixels)
+    }
+}
+
+/// What photos weigh when they are sent, in the usual size and in HD, by their file and its size. Nothing is
+/// known of one that cannot be read, which goes out as it is.
+pub(super) type Weights = std::collections::HashMap<(PathBuf, u64), Option<[u64; 2]>>;
+
+/// What all of it weighs on the way out, once that is known.
+fn weight(tray: &[Item], weights: &Weights, hd: bool) -> Option<u64> {
+    let one = |item: &Item| match item.kind() {
+        Kind::Image => weights.get(&(item.path.clone(), item.size)).map(|w| w.map_or(item.size, |w| w[hd as usize])),
+        _ => Some(item.size),
+    };
+    tray.iter().map(one).sum()
+}
+
+/// A photo or a video that is alone can be sent to be viewed once.
+pub(super) fn offers_once(tray: &[Item]) -> bool {
+    matches!(tray, [one] if matches!(one.kind(), Kind::Image | Kind::Video))
 }
 
 fn refuse(name: &str, size: u64) -> Result<(), String> {
@@ -114,7 +149,12 @@ impl Composer {
                 if this.tray.is_empty() {
                     this.selected = 0;
                 }
+                let once = this.is_once();
                 this.tray.extend(good);
+                if once && !this.is_once() {
+                    let why = "Only one photo or video at a time can be viewed once. These are sent as usual.";
+                    nav::toast(nav::Toast::new(why).icon("view-once").slot("once"), window, cx);
+                }
                 this.update_placeholder(window, cx);
                 this.focus(window, cx);
                 cx.notify();
@@ -126,44 +166,83 @@ impl Composer {
 
     /// Takes pictures and files from the clipboard. False leaves the paste to the text field.
     pub(super) fn paste(&mut self, item: &ClipboardItem, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        // Office copies a picture of the text along with the text; the text is what was meant.
-        let has_text = item.entries().iter().any(|e| matches!(e, ClipboardEntry::String(s) if !s.text().trim().is_empty()));
-        for entry in item.entries() {
-            match entry {
-                ClipboardEntry::ExternalPaths(paths) if !paths.paths().is_empty() => {
-                    self.offer(paths.paths().to_vec(), false, false, window, cx);
-                    return true;
-                }
-                ClipboardEntry::Image(image) if !has_text => {
-                    let ext = match image.format {
-                        gpui::ImageFormat::Png => "png",
-                        gpui::ImageFormat::Jpeg => "jpg",
-                        gpui::ImageFormat::Webp => "webp",
-                        gpui::ImageFormat::Gif => "gif",
-                        _ => continue,
-                    };
-                    let bytes = image.bytes.clone();
-                    let dir = cx.hub().read(cx).media_dir();
-                    let path = dir.join(format!("pasted-{}.{ext}", chrono::Local::now().format("%Y%m%d-%H%M%S%3f")));
-                    let write = cx.background_spawn({
-                        let path = path.clone();
-                        async move { std::fs::create_dir_all(dir).and_then(|_| std::fs::write(path, bytes)) }
-                    });
-                    cx.spawn_in(window, async move |this, cx| {
-                        let written = write.await;
-                        this.update_in(cx, |this, window, cx| match written {
-                            Ok(()) => this.offer(vec![path], false, true, window, cx),
-                            Err(e) => nav::toast(nav::Toast::error(format!("The picture could not be pasted: {e}")), window, cx),
-                        })
-                        .ok();
-                    })
-                    .detach();
-                    return true;
-                }
-                _ => {}
+        let (bytes, ext) = match paste::read(item) {
+            Some(Pasted::Picture(bytes, ext)) => (bytes, ext),
+            Some(Pasted::Files(paths)) => {
+                self.offer(paths, false, false, window, cx);
+                return true;
             }
+            None => return false,
+        };
+        let dir = cx.hub().read(cx).media_dir();
+        let write = cx.background_spawn(async move { paste::keep(&dir, &bytes, ext) });
+        cx.spawn_in(window, async move |this, cx| {
+            let written = write.await;
+            this.update_in(cx, |this, window, cx| match written {
+                Ok(path) => this.offer(vec![path], false, true, window, cx),
+                Err(e) => nav::toast(nav::Toast::error(format!("The picture could not be pasted: {e}")), window, cx),
+            })
+            .ok();
+        })
+        .detach();
+        true
+    }
+
+    /// Finds out what the photos in the tray will weigh, one after the other.
+    pub(super) fn weigh(&mut self, cx: &mut Context<Self>) {
+        if self.weighing.is_some() {
+            return;
         }
-        false
+        let known = |i: &&Item| i.kind() == Kind::Image && !self.weights.contains_key(&(i.path.clone(), i.size));
+        let Some(photo) = self.tray.iter().find(known).map(|i| (i.path.clone(), i.size)) else { return };
+        let path = photo.0.clone();
+        let work = cx.background_spawn(async move { media::weigh(&path) });
+        self.weighing = Some(cx.spawn(async move |this, cx| {
+            let weight = work.await;
+            this.update(cx, |this, cx| {
+                this.weights.insert(photo, weight);
+                this.weighing = None;
+                cx.notify()
+            })
+            .ok();
+        }));
+    }
+
+    /// Whether what is about to be sent can be opened once only.
+    pub(super) fn is_once(&self) -> bool {
+        self.once && (self.voice.is_some() || offers_once(&self.tray))
+    }
+
+    /// Beside the caption of a photo or a video, and in the strip of a recording: it can be opened once.
+    pub(super) fn once_button(&self, size: f32, cx: &mut Context<Self>) -> Option<IconButton> {
+        let heard = self.voice.is_some();
+        (heard || offers_once(&self.tray)).then(|| {
+            let label = match (heard, self.is_once()) {
+                (false, false) => "View once",
+                (false, true) => "View once is on",
+                (true, false) => "Play once",
+                (true, true) => "Play once is on",
+            };
+            icon_button("once", "view-once", label).round().size(size, 20.).active(self.is_once()).on_click(cx.listener(|this, _, _, cx| {
+                this.once = !this.once;
+                cx.notify()
+            }))
+        })
+    }
+
+    /// Between the usual size of photos and a larger one, for a photo that makes a difference to. It stays as it
+    /// is put for the next ones.
+    fn hd_switch(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.tray.iter().any(Item::is_large) {
+            return None;
+        }
+        let sizes = [false, true].map(|hd| weight(&self.tray, &self.weights, hd).map(human_size));
+        let about = match sizes {
+            [Some(usual), Some(hd)] => format!("{hd} in HD, {usual} in the usual size"),
+            _ => format!("Up to {} pixels instead of {}", media::HD.0, media::USUAL.0),
+        };
+        let switch = switch("hd-photos", "Send photos in HD", cx.settings().hd_photos, |on, _, cx| change(cx, |s| s.hd_photos = on));
+        Some(row().id("hd").gap(px(8.)).tooltip(tip(about, None)).child(hint("HD", cx)).child(switch).into_any_element())
     }
 
     /// Shows another item's caption in the field.
@@ -201,6 +280,7 @@ impl Composer {
             let caption = self.tray[self.selected].caption.clone();
             self.set_text(caption.as_str(), window, cx);
         }
+        self.once &= !self.tray.is_empty();
         self.update_placeholder(window, cx);
         self.focus(window, cx);
         cx.notify();
@@ -208,6 +288,7 @@ impl Composer {
 
     pub(super) fn clear_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         discard(std::mem::take(&mut self.tray), cx);
+        self.once = false;
         self.selected = 0;
         self.update_placeholder(window, cx);
         cx.notify();
@@ -215,7 +296,8 @@ impl Composer {
 
     pub(super) fn render_tray(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         let t = &look.t;
-        let total: u64 = self.tray.iter().map(|i| i.size).sum();
+        let files = fmt::plural(self.tray.len(), "file");
+        let total = weight(&self.tray, &self.weights, cx.settings().hd_photos).map(human_size);
         let visual = self.tray.iter().any(|i| i.shape != Shape::Other);
         let as_files = self.tray.iter().filter(|i| i.shape != Shape::Other).all(|i| i.as_document);
         let this = cx.weak_entity();
@@ -226,10 +308,15 @@ impl Composer {
             .pb(px(8.))
             .child(
                 row()
-                    .gap(px(10.))
-                    .child(grow().child(
-                        hint(format!("{}, {}", fmt::plural(self.tray.len(), "file"), human_size(total)), cx).whitespace_nowrap(),
+                    // In the narrowest window the switches do not fit beside the number.
+                    .flex_wrap()
+                    .justify_end()
+                    .gap_x(px(10.))
+                    .gap_y(px(4.))
+                    .child(div().flex_1().min_w(px(100.)).child(
+                        hint(total.map_or(files.clone(), |size| format!("{files}, {size}")), cx).whitespace_nowrap(),
                     ))
+                    .children(self.hd_switch(cx))
                     .when(visual, |el| {
                         el.child(
                             row().gap(px(8.)).child(hint("Send as file", cx).whitespace_nowrap()).child(switch(
@@ -399,6 +486,44 @@ mod tests {
         assert!(refuse("a.txt", 0).unwrap_err().contains("empty"));
         assert!(inspect(std::env::temp_dir(), false, false).unwrap_err().contains("is a folder"));
         assert!(inspect("Z:/none/x.png".into(), false, false).is_err());
+    }
+
+    fn item(name: &str, pixels: (u32, u32), as_document: bool) -> Item {
+        let path = PathBuf::from(name);
+        Item { shape: shape_of(&path), path, name: name.into(), size: 5_000, pixels, caption: String::new(), as_document, pasted: false }
+    }
+
+    #[test]
+    fn view_once_is_offered_for_one_photo_or_video() {
+        for name in ["a.jpg", "a.png", "a.webp", "a.mp4", "a.mov"] {
+            assert!(offers_once(&[item(name, (0, 0), false)]), "{name}");
+            assert!(!offers_once(&[item(name, (0, 0), true)]), "{name} as a file");
+        }
+        // Shown as pictures here, but phones get them as documents.
+        for name in ["a.gif", "a.mkv", "a.pdf", "a.mp3"] {
+            assert!(!offers_once(&[item(name, (0, 0), false)]), "{name}");
+        }
+        assert!(!offers_once(&[]) && !offers_once(&[item("a.jpg", (0, 0), false), item("b.jpg", (0, 0), false)]));
+    }
+
+    #[test]
+    fn hd_is_offered_for_what_the_usual_size_makes_smaller() {
+        assert!(item("a.jpg", (4032, 3024), false).is_large() && item("a.png", (900, 1601), false).is_large());
+        assert!(!item("a.jpg", (1600, 1200), false).is_large());
+        assert!(!item("a.jpg", (4032, 3024), true).is_large(), "a file goes out as it is");
+        assert!(!item("a.gif", (4032, 3024), false).is_large());
+    }
+
+    #[test]
+    fn the_size_said_is_the_size_that_is_sent() {
+        let tray = [item("a.jpg", (4032, 3024), false), item("b.pdf", (0, 0), false)];
+        let mut weights = Weights::new();
+        assert_eq!(weight(&tray, &weights, true), None, "not known yet");
+        weights.insert(("a.jpg".into(), 5_000), Some([400, 2_900]));
+        assert_eq!((weight(&tray, &weights, false), weight(&tray, &weights, true)), (Some(5_400), Some(7_900)));
+        weights.insert(("a.jpg".into(), 5_000), None);
+        assert_eq!(weight(&tray, &weights, true), Some(10_000), "one that cannot be read goes as it is");
+        assert_eq!(weight(&[item("a.jpg", (4032, 3024), true)], &Weights::new(), true), Some(5_000));
     }
 
     #[test]

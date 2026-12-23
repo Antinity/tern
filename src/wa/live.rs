@@ -10,7 +10,7 @@ mod channels;
 pub mod faces;
 mod history;
 mod incoming;
-mod media;
+pub mod media;
 mod notice;
 mod preview;
 mod send;

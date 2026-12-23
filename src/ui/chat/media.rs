@@ -712,10 +712,22 @@ pub fn call(m: &Message, c: &Colors) -> AnyElement {
         .into_any_element()
 }
 
+/// What stands for a message that can be opened once. Of my own is known what it was, if it was sent from here.
+fn once(m: &Message) -> &'static str {
+    let mime = m.detail.media.as_ref().map_or("", |x| x.mime.as_str());
+    match mime.split('/').next() {
+        _ if !m.from_me => "View-once message. It can only be opened on your phone.",
+        Some("image") => "You sent a photo that can be viewed once",
+        Some("video") => "You sent a video that can be viewed once",
+        Some("audio") => "You sent a voice message that can be played once",
+        _ => "You sent a message that can be viewed once",
+    }
+}
+
 /// One quiet line for what cannot be shown here.
 pub fn explained(m: &Message, c: &Colors) -> AnyElement {
     let (glyph, line) = match m.kind {
-        Kind::ViewOnce => ("timer", "View-once message. It can only be opened on your phone.".to_owned()),
+        Kind::ViewOnce => ("view-once", once(m).to_owned()),
         _ if m.text == crate::wa::card::MASKED => ("device-mobile", m.text.clone()),
         // What cannot be read yet says so itself, until its content takes the place of this row.
         _ if !m.text.is_empty() => ("hourglass-medium", m.text.clone()),

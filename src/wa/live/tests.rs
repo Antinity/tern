@@ -418,7 +418,7 @@ async fn attachments_and_forwards_are_filed_with_their_files() {
     let f = fixture("attach").await;
     let file = f.root.join("notes.pdf");
     std::fs::write(&file, b"%PDF").unwrap();
-    let upload = Upload::File { path: file, caption: "read this".into(), as_document: false };
+    let upload = Upload::File { path: file, caption: "read this".into(), as_document: false, hd: false };
     f.app.act(Command::SendMedia { chat: MAYA.into(), upload, quote: None }).await.unwrap();
     let sent = f.app.store.page_before(MAYA, None, 1).unwrap().pop().unwrap();
     let media = sent.detail.media.clone().unwrap();
@@ -428,6 +428,82 @@ async fn attachments_and_forwards_are_filed_with_their_files() {
     let copy = f.app.store.page_before(GROUP, None, 1).unwrap().pop().unwrap();
     assert!(copy.detail.forwarded && copy.status == Delivery::Pending);
     assert_eq!(copy.detail.media, Some(media));
+}
+
+/// A photo, as it lies on somebody's disk.
+fn photo(at: std::path::PathBuf) -> Upload {
+    image::RgbImage::from_pixel(60, 40, image::Rgb([200, 120, 40])).save(&at).unwrap();
+    Upload::File { path: at, caption: "on the balcony".into(), as_document: false, hd: true }
+}
+
+#[tokio::test]
+async fn what_can_be_viewed_once_is_gone_once_it_is_sent() {
+    let f = fixture("once").await;
+    let recording = Upload::Voice { ogg: b"OggS".to_vec(), seconds: 3, waveform: vec![1] };
+    for (upload, mime) in [(photo(f.root.join("in.png")), "image/jpeg"), (recording, "audio/ogg; codecs=opus")] {
+        f.app.act(Command::SendMedia { chat: MAYA.into(), upload: Upload::Once(Box::new(upload)), quote: None }).await.unwrap();
+        let row = f.app.store.page_before(MAYA, None, 1).unwrap().pop().unwrap();
+        let media = row.detail.media.clone().unwrap();
+        assert_eq!((row.kind, row.text.as_str(), row.has_thumb, media.mime.as_str()), (Kind::ViewOnce, "", false, mime));
+        // Until then it is needed, and it goes out with its words.
+        let copy = std::path::PathBuf::from(media.path.unwrap());
+        let raw = || convert::decode(&f.app.store.raw(MAYA, &row.id).unwrap().unwrap()).unwrap();
+        assert!(copy.exists() && raw().is_view_once());
+        assert_eq!(raw().image_message.as_option().map(|i| i.caption.as_deref()), (mime == "image/jpeg").then_some(Some("on the balcony")));
+
+        f.app.let_go(&row);
+        for _ in 0..40 {
+            if !copy.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(!copy.exists(), "the copy stayed");
+        assert_eq!(f.message(MAYA, &row.id).detail.media.unwrap().path, None);
+        assert!(raw().is_view_once() && raw().image_message.as_option().is_none_or(|i| i.caption.is_none()));
+        // Nor can it be passed on.
+        f.drain();
+        f.app.act(Command::Forward { from: MAYA.into(), ids: vec![row.id], to: vec![GROUP.into()] }).await.unwrap();
+        assert!(f.app.store.page_before(GROUP, None, 1).unwrap().is_empty());
+        assert!(f.drain().iter().any(|e| matches!(e, Out::Notice(_))));
+    }
+    assert!(f.root.join("in.png").exists(), "the photo on the disk is the person's own");
+}
+
+#[tokio::test]
+async fn photos_and_videos_can_be_a_status_and_other_files_cannot() {
+    let f = fixture("status").await;
+    f.app.act(Command::SendMedia { chat: STATUS_CHAT.into(), upload: photo(f.root.join("in.png")), quote: None }).await.unwrap();
+    let mine = f.app.store.statuses().unwrap().pop().unwrap();
+    assert_eq!((mine.kind, mine.text.as_str(), mine.status, mine.from_me), (Kind::Image, "on the balcony", Delivery::Pending, true));
+    let raw = convert::decode(&f.app.store.raw(STATUS_CHAT, &mine.id).unwrap().unwrap()).unwrap();
+    let image = raw.image_message.as_option().unwrap();
+    assert_eq!((image.caption.as_deref(), image.view_once, image.jpeg_thumbnail.is_some()), (Some("on the balcony"), None, true));
+    assert!(f.drain().contains(&Out::Messages(STATUS_CHAT.into())), "it is shown before it is uploaded");
+
+    let notes = f.root.join("notes.pdf");
+    std::fs::write(&notes, b"%PDF").unwrap();
+    let upload = Upload::File { path: notes, caption: String::new(), as_document: false, hd: false };
+    assert!(f.app.act(Command::SendMedia { chat: STATUS_CHAT.into(), upload, quote: None }).await.is_err());
+    assert_eq!(f.app.store.statuses().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn gifs_are_filed_as_such_and_the_file_they_came_in_goes() {
+    let f = fixture("gif").await;
+    let fetched = f.app.paths.media().join("gif-abc.mp4");
+    std::fs::write(&fetched, include_bytes!("../../../assets/demo/clip/goat.mp4")).unwrap();
+    f.app.act(Command::SendMedia { chat: MAYA.into(), upload: Upload::Gif { path: fetched.clone() }, quote: None }).await.unwrap();
+    let sent = f.app.store.page_before(MAYA, None, 1).unwrap().pop().unwrap();
+    let raw = convert::decode(&f.app.store.raw(MAYA, &sent.id).unwrap().unwrap()).unwrap();
+    assert_eq!((sent.kind, raw.video_message.as_option().unwrap().gif_playback), (Kind::Gif, Some(true)));
+    for _ in 0..40 {
+        if !fetched.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(!fetched.exists() && std::path::Path::new(&sent.detail.media.unwrap().path.unwrap()).exists());
 }
 
 #[tokio::test]
@@ -563,7 +639,7 @@ async fn files_go_with_the_last_message_that_uses_them() {
     let f = fixture("files").await;
     let source = f.root.join("notes.pdf");
     std::fs::write(&source, b"%PDF").unwrap();
-    let upload = Upload::File { path: source.clone(), caption: String::new(), as_document: false };
+    let upload = Upload::File { path: source.clone(), caption: String::new(), as_document: false, hd: false };
     f.app.act(Command::SendMedia { chat: MAYA.into(), upload, quote: None }).await.unwrap();
     let sent = f.app.store.page_before(MAYA, None, 1).unwrap().pop().unwrap();
     let copy = std::path::PathBuf::from(sent.detail.media.unwrap().path.unwrap());

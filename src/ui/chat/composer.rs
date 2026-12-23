@@ -87,6 +87,11 @@ pub struct Composer {
     edit: Option<Edit>,
     tray: Vec<Item>,
     selected: usize,
+    /// What the photos in the tray will weigh, and the work of finding out.
+    weights: tray::Weights,
+    weighing: Option<Task<()>>,
+    /// The photo, the video or the recording can be opened once only, if there is just that one.
+    once: bool,
     popup: Option<Popup>,
     /// Where a popup was closed by hand, so that it stays closed for that word.
     dismissed: Option<usize>,
@@ -156,6 +161,9 @@ impl Composer {
             edit: None,
             tray: vec![],
             selected: 0,
+            weights: Default::default(),
+            weighing: None,
+            once: false,
             popup: None,
             dismissed: None,
             voice: None,
@@ -527,11 +535,14 @@ impl Composer {
         if !self.tray.is_empty() {
             self.keep_caption(cx);
             let mut quote = self.reply.take().map(|r| r.message.id);
+            let (once, hd) = (self.is_once(), cx.settings().hd_photos);
             for item in std::mem::take(&mut self.tray) {
-                let upload = Upload::File { path: item.path, caption: item.caption.trim().to_owned(), as_document: item.as_document };
+                let upload = Upload::File { path: item.path, caption: item.caption.trim().to_owned(), as_document: item.as_document, hd };
+                let upload = if once { Upload::Once(Box::new(upload)) } else { upload };
                 hub.read(cx).send_media(&self.chat, upload, quote.take());
             }
-            self.selected = 0;
+            (self.selected, self.once) = (0, false);
+            self.weights.clear();
         } else if out.is_empty() {
             return;
         } else {
@@ -560,6 +571,12 @@ impl Composer {
             log::warn!("remembering a sticker: {error:#}");
         }
         hub.send_media(&self.chat, Upload::Sticker { path: path.into() }, self.reply.take().map(|r| r.message.id));
+        cx.emit(ComposerEvent::Sent);
+        cx.notify();
+    }
+
+    fn send_gif(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        cx.hub().read(cx).send_media(&self.chat, Upload::Gif { path }, self.reply.take().map(|r| r.message.id));
         cx.emit(ComposerEvent::Sent);
         cx.notify();
     }
@@ -658,6 +675,7 @@ impl Composer {
         self.picking = Some(cx.subscribe_in(&picker, window, |this, _, picked: &Picked, window, cx| match picked {
             Picked::Emoji(e) => this.insert(e, window, cx),
             Picked::Sticker(path) => this.send_sticker(path.clone(), cx),
+            Picked::Gif(path) => this.send_gif(path.clone(), cx),
         }));
         nav::popover(picker, at, window, cx);
     }
@@ -834,7 +852,7 @@ impl Composer {
 
     fn smiley(&self, size: f32, cx: &mut Context<Self>) -> IconButton {
         let this = cx.weak_entity();
-        icon_button("emoji", "smiley", "Emoji and stickers").round().size(size, 20.).on_open(move |at, window, cx| {
+        icon_button("emoji", "smiley", "Emoji, stickers and GIFs").round().size(size, 20.).on_open(move |at, window, cx| {
             this.update(cx, |this, cx| this.pick(at, window, cx)).ok();
         })
     }
@@ -995,6 +1013,7 @@ impl Render for Composer {
         if let Some(closed) = self.closed(cx) {
             return self.render_closed(closed, &look, cx).into_any_element();
         }
+        self.weigh(cx);
         let recording = self.voice.is_some();
         let above = col()
             .children(self.render_context(&look, cx))
@@ -1028,6 +1047,7 @@ impl Render for Composer {
                                 .pl(px(6.))
                                 .pr(px(3.))
                                 .child(self.render_field(&look, cx).py(px(1.)))
+                                .children(self.once_button(32., cx).map(|b| div().py(px(3.)).child(b)))
                                 .child(div().py(px(3.)).child(self.smiley(32., cx)))
                                 .into_any_element()
                         })
@@ -1062,6 +1082,7 @@ impl Render for Composer {
                                 .pb(px(6.))
                                 .child(self.plus(&look, cx).size(32., 19.))
                                 .child(self.smiley(32., cx))
+                                .children(self.once_button(32., cx))
                                 .child(div().flex_1())
                                 .child(self.send_button(32., true, &look, window, cx)),
                         )
@@ -1081,6 +1102,7 @@ impl Render for Composer {
                         }
                         el.child(self.plus(&look, cx))
                             .child(self.render_field(&look, cx).py(px(2.)))
+                            .children(self.once_button(TALL, cx))
                             .child(self.smiley(TALL, cx))
                     })
                     .child(self.send_button(TALL, false, &look, window, cx)),

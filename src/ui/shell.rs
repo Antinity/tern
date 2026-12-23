@@ -115,6 +115,8 @@ impl Shell {
                         cx.update(|window, cx| crate::platform::set_badge(window, cx.hub().read(cx).unread_total())).ok();
                     })
                     .detach();
+                } else {
+                    window.defer(cx, let_files_in);
                 }
             }),
             cx.observe_window_appearance(window, |_, _, cx| cx.defer(apply_look)),
@@ -881,6 +883,14 @@ impl Render for Shell {
             .child(deferred(window_buttons(self.layers.read(cx).is_full(), window, cx)).with_priority(60))
             .into_any_element()
     }
+}
+
+/// Called when somebody goes to another window, perhaps to fetch a file. After a key was pressed the pointer is over
+/// nothing for GPUI until it moves here, and files that are dragged along do not count as that: they would fall
+/// through everything they are dropped on.
+pub fn let_files_in(window: &mut Window, cx: &mut App) {
+    let moved = MouseMoveEvent { position: window.mouse_position(), pressed_button: None, modifiers: Default::default() };
+    window.dispatch_event(gpui::PlatformInput::MouseMove(moved), cx);
 }
 
 /// A window too narrow for the list and the conversation side by side.
