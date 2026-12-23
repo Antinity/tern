@@ -41,6 +41,10 @@ pub const STRIP: f32 = 32.;
 pub const BEAT: f32 = 44.;
 /// Height of the strip at the bottom of a column: the composer, the bottom bar.
 pub const FOOT: f32 = 64.;
+/// Between a STRIP and what follows, whose first line is then the next one of the grid.
+pub const GAP: f32 = BEAT - (STRIP + BEAT) / 2.;
+/// Round capitals of a pane's title start this far inside their box; the box stands out by as much.
+pub const BEARING: f32 = 1.;
 /// An icon button this far from an edge has its glyph on the gutter.
 pub const EDGE: f32 = GUTTER - (32. - 19.) / 2.;
 
@@ -85,69 +89,126 @@ pub fn heading(text: impl Into<SharedString>, cx: &App) -> Div {
     div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(cx.look().t.text2).child(text.into())
 }
 
-/// The colour emoji font built into Tern; see [`emoji_ranges`].
-pub const EMOJI: &str = "Twemoji Mozilla";
+/// The colour emoji font built into Tern. It always draws Twemoji; text goes through [`words`] and a
+/// single emoji through [`emoji`], which follow the chosen set.
+pub const EMOJI: &str = crate::emoji::TWEMOJI;
 
-/// Where the emoji of `text` are. Windows 10's own emoji font stopped in 2020 and shows an empty box
-/// for everything newer, so these ranges are drawn with [`EMOJI`].
-pub fn emoji_ranges(text: &str) -> Vec<Range<usize>> {
-    let mut out: Vec<Range<usize>> = vec![];
-    for r in each_emoji(text) {
-        match out.last_mut() {
-            Some(last) if last.end == r.start => last.end = r.end,
-            _ => out.push(r),
-        }
-    }
-    out
-}
-
-/// The same, with one range for every emoji.
+/// Where the emoji of `text` are, one range for every emoji.
 pub fn each_emoji(text: &str) -> Vec<Range<usize>> {
     use unicode_segmentation::UnicodeSegmentation;
     if text.is_ascii() {
         return vec![];
     }
+    // Text that was cut short may end in the joiner of a sequence. The signs of law are letters
+    // unless they ask for colour.
     text.grapheme_indices(true)
-        .filter(|(_, g)| !g.is_ascii() && emojis::get(g).is_some())
+        .filter(|(_, g)| !matches!(*g, "©" | "®" | "™") && !g.is_ascii() && emojis::get(g.trim_end_matches('\u{200d}')).is_some())
         .map(|(at, g)| at..at + g.len())
         .collect()
 }
 
+/// One emoji, `side` high and wide, with its artwork exactly in the middle.
+pub fn emoji(text: impl Into<SharedString>, side: f32) -> AnyElement {
+    let text = text.into();
+    canvas(|_, _, _| {}, move |place, _, window, cx| crate::emoji::paint(&text, px(side), place.center(), window, cx))
+        .size(px(side))
+        .flex_none()
+        .into_any_element()
+}
+
+/// Text of only a few emoji, drawn `side` high.
+pub fn big_emoji(text: impl Into<SharedString>, side: f32) -> Div {
+    div().text_size(px(side / crate::emoji::SIDE)).line_height(px((side * 1.2).round())).child(words(text))
+}
+
 /// Text that may contain emoji: names, previews, anything people wrote.
-pub fn words(text: impl Into<SharedString>) -> gpui::StyledText {
+pub fn words(text: impl Into<SharedString>) -> Words {
     styled(text.into(), vec![])
 }
 
-/// Text with styled ranges and its emoji in the right font. Ranges are in order and do not overlap.
-pub fn styled(text: SharedString, styles: Vec<(Range<usize>, gpui::HighlightStyle)>) -> gpui::StyledText {
-    let emoji = emoji_ranges(&text);
-    if emoji.is_empty() {
-        return gpui::StyledText::new(text).with_highlights(styles);
+/// Text with styled ranges and its emoji drawn. Ranges are in order and do not overlap.
+pub fn styled(text: SharedString, styles: Vec<(Range<usize>, gpui::HighlightStyle)>) -> Words {
+    let emoji = each_emoji(&text);
+    Words { inner: gpui::StyledText::new(""), text, styles, emoji }
+}
+
+/// Text whose emoji come from the chosen set. The text itself only keeps their places free.
+pub struct Words {
+    text: SharedString,
+    styles: Vec<(Range<usize>, gpui::HighlightStyle)>,
+    emoji: Vec<Range<usize>>,
+    inner: gpui::StyledText,
+}
+
+impl Words {
+    /// Where everything is, once the text has been laid out.
+    pub fn layout(&self) -> &gpui::TextLayout {
+        self.inner.layout()
     }
-    // A font override only takes effect on whole runs, so the styles are cut where emoji begin and end.
-    let mut cuts: Vec<usize> = styles.iter().map(|(r, _)| r).chain(&emoji).flat_map(|r| [r.start, r.end]).collect();
-    cuts.sort_unstable();
-    cuts.dedup();
-    let pieces: Vec<_> = cuts
-        .windows(2)
-        .filter_map(|w| {
-            let r = w[0]..w[1];
-            let style = styles.iter().find(|(s, _)| s.start <= r.start && r.end <= s.end).map(|(_, st)| *st);
-            let is_emoji = emoji.iter().any(|e| e.start <= r.start && r.end <= e.end);
-            (style.is_some() || is_emoji).then(|| (r, style.unwrap_or_default()))
-        })
-        .collect();
-    gpui::StyledText::new(text)
-        .with_highlights(pieces)
-        .with_font_family_overrides(emoji.into_iter().map(|r| (r, SharedString::new_static(EMOJI))))
+
+    fn build(&mut self) -> gpui::StyledText {
+        let (text, styles) = (self.text.clone(), std::mem::take(&mut self.styles));
+        let mut fonts: Vec<(Range<usize>, &'static str)> = vec![];
+        for r in &self.emoji {
+            let family = crate::emoji::family(&text[r.clone()]);
+            match fonts.last_mut() {
+                Some((last, f)) if last.end == r.start && *f == family => last.end = r.end,
+                _ => fonts.push((r.clone(), family)),
+            }
+        }
+        if fonts.is_empty() {
+            return gpui::StyledText::new(text).with_highlights(styles);
+        }
+        // A font override only takes effect on whole runs, so the styles are cut where emoji begin and end.
+        let mut cuts: Vec<usize> = styles.iter().map(|(r, _)| r).chain(fonts.iter().map(|(r, _)| r)).flat_map(|r| [r.start, r.end]).collect();
+        cuts.sort_unstable();
+        cuts.dedup();
+        let pieces: Vec<_> = cuts
+            .windows(2)
+            .filter_map(|w| {
+                let r = w[0]..w[1];
+                let inside = |o: &Range<usize>| o.start <= r.start && r.end <= o.end;
+                let style = styles.iter().find(|(s, _)| inside(s)).map(|(_, st)| *st);
+                (style.is_some() || fonts.iter().any(|(f, _)| inside(f))).then(|| (r, style.unwrap_or_default()))
+            })
+            .collect();
+        gpui::StyledText::new(text)
+            .with_highlights(pieces)
+            .with_font_family_overrides(fonts.into_iter().map(|(r, f)| (r, SharedString::new_static(f))))
+    }
+}
+
+impl gpui::Element for Words {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(&mut self, id: Option<&gpui::GlobalElementId>, i: Option<&gpui::InspectorElementId>, window: &mut Window, cx: &mut App) -> (gpui::LayoutId, ()) {
+        self.inner = self.build();
+        self.inner.request_layout(id, i, window, cx)
+    }
+    fn prepaint(&mut self, id: Option<&gpui::GlobalElementId>, i: Option<&gpui::InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        self.inner.prepaint(id, i, bounds, &mut (), window, cx)
+    }
+    fn paint(&mut self, id: Option<&gpui::GlobalElementId>, i: Option<&gpui::InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        self.inner.paint(id, i, bounds, &mut (), &mut (), window, cx);
+        if !self.emoji.is_empty() {
+            crate::emoji::paint_places(self.inner.layout(), window, cx)
+        }
+    }
 }
 
 /// In discreet mode private text is replaced by dots of about the same length.
 pub fn private(text: &str, cx: &App) -> String {
     if cx.settings().discreet { mask(text) } else { text.to_owned() }
 }
-/// Private text as it is drawn: masked when that is wanted, with emoji in the right font.
-pub fn shown(text: &str, cx: &App) -> gpui::StyledText {
+/// Private text as it is drawn: masked when that is wanted, with its emoji drawn.
+pub fn shown(text: &str, cx: &App) -> Words {
     words(private(text, cx))
 }
 fn mask(text: &str) -> String {
@@ -155,7 +216,7 @@ fn mask(text: &str) -> String {
 }
 
 /// `text` with every occurrence of `query` marked in the accent colour.
-pub fn marked(text: &str, query: &str, cx: &App) -> gpui::StyledText {
+pub fn marked(text: &str, query: &str, cx: &App) -> Words {
     let look = cx.look();
     let style = gpui::HighlightStyle {
         color: Some(look.t.accent_ink),
@@ -191,12 +252,23 @@ pub fn find_all(text: &str, query: &str) -> Vec<Range<usize>> {
 
 // ---- tooltips ---------------------------------------------------------------------------------
 
+thread_local! {
+    /// A menu, dialog or picker is open above the window.
+    pub static COVERED: Cell<bool> = const { Cell::new(false) };
+    /// What is being laid out belongs to such a layer.
+    pub static ABOVE: Cell<bool> = const { Cell::new(false) };
+}
+
 struct Tip {
     text: SharedString,
     keys: Option<SharedString>,
+    above: bool,
 }
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if COVERED.get() && !self.above {
+            return div();
+        }
         let t = cx.look().t.clone();
         row()
             .gap(px(8.))
@@ -216,9 +288,12 @@ impl Render for Tip {
     }
 }
 /// For `.tooltip(tip("Search", Some("Ctrl+F")))`.
+///
+/// GPUI goes on showing the tooltip of a button that something has just been opened over, so a tooltip
+/// draws nothing while its button is covered.
 pub fn tip(text: impl Into<SharedString>, keys: Option<&str>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    let (text, keys) = (text.into(), keys.map(|k| SharedString::from(k.to_owned())));
-    move |_, cx| cx.new(|_| Tip { text: text.clone(), keys: keys.clone() }).into()
+    let (text, keys, above) = (text.into(), keys.map(|k| SharedString::from(k.to_owned())), ABOVE.get());
+    move |_, cx| cx.new(|_| Tip { text: text.clone(), keys: keys.clone(), above }).into()
 }
 
 // ---- buttons ----------------------------------------------------------------------------------
@@ -603,7 +678,7 @@ impl RenderOnce for Segmented {
             .relative()
             .flex()
             .flex_none()
-            .h(px(30.))
+            .h(px(STRIP))
             .p(px(2.))
             .rounded(px(8.))
             .bg(t.field)
@@ -806,7 +881,8 @@ pub fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool, 
         .aria_selected(on)
         .aria_label(label.clone())
         .when(!on, |el| el.hover(move |s| s.bg(hover)))
-        .child(label)
+        // Even an empty text would push what a caller puts in its place by the gap.
+        .when(!label.is_empty(), |el| el.child(label))
 }
 
 // ---- people -----------------------------------------------------------------------------------
@@ -936,7 +1012,8 @@ impl RenderOnce for Avatar {
 fn paint_ring(b: Bounds<Pixels>, total: usize, seen: usize, fresh: Hsla, old: Hsla, window: &mut Window) {
     use std::f32::consts::TAU;
     let total = total.min(24);
-    let r = f32::from(b.size.width) / 2. - 1.25;
+    // The outer edge of the stroke is the edge of the picture's box, which is what stands on the gutter.
+    let r = f32::from(b.size.width) / 2. - 1.;
     let c = b.center();
     let gap = if total > 1 { 0.16 } else { 0. };
     for i in 0..total {
@@ -956,6 +1033,13 @@ fn paint_ring(b: Bounds<Pixels>, total: usize, seen: usize, fresh: Hsla, old: Hs
 }
 
 // ---- small signs ------------------------------------------------------------------------------
+
+/// How far text of size `small` moves down to stand on the baseline of `big` text beside it, when both
+/// are centred on one line. Centring puts the middle of Inter's capitals on the line, and those are
+/// 0.727 of the size high.
+pub fn drop(big: f32, small: f32) -> Pixels {
+    px((big - small) * 0.727 / 2.)
+}
 
 /// The number of unread messages.
 pub fn count(n: u32, quiet: bool, cx: &App) -> Div {
@@ -1015,15 +1099,16 @@ pub fn empty(glyph: &str, title: impl Into<SharedString>, text: impl Into<Shared
 pub fn field(input: &Entity<InputState>, glyph: Option<&str>, cx: &App) -> Div {
     let t = &cx.look().t;
     row()
-        .h(px(34.))
+        .h(px(STRIP))
         .w_full()
         .px(px(10.))
-        .gap(px(7.))
-        .rounded(px(9.))
+        .gap(px(8.))
+        .rounded(px(8.))
         .bg(t.field)
         .text_size(px(13.))
-        .when_some(glyph, |el, g| el.child(icon(g, 15., t.text3)))
-        .child(grow().child(Input::new(input).appearance(false).bordered(false)))
+        .when_some(glyph, |el, g| el.child(icon(g, 16., t.text3)))
+        // The input brings a frame's padding even without a frame, and a smaller text of its own.
+        .child(grow().child(Input::new(input).appearance(false).bordered(false).px_0().text_size(px(13.)).line_height(px(18.))))
 }
 
 /// A group of settings rows on one card.
@@ -1057,12 +1142,13 @@ impl RenderOnce for Section {
         let (line, card) = (look.t.line, if look.dark { look.t.text.opacity(0.04) } else { look.t.text.opacity(0.025) });
         col()
             .w_full()
-            .gap(px(7.))
-            .when(!self.heading.is_empty(), |el| el.child(heading(self.heading, cx).px(px(4.))))
+            // The heading is on one line of the grid and the first row on the next.
+            .gap(px(12.))
+            .when(!self.heading.is_empty(), |el| el.child(heading(self.heading, cx).line_height(px(16.))))
             .child(col().rounded(px(12.)).border_1().border_color(line).bg(card).children(
                 self.rows.into_iter().enumerate().map(|(i, r)| div().when(i > 0, |el| el.border_t_1().border_color(line)).child(r)),
             ))
-            .when_some(self.note, |el, n| el.child(hint(n, cx).px(px(4.))))
+            .when_some(self.note, |el, n| el.child(hint(n, cx).mt(px(-4.))))
     }
 }
 
@@ -1070,9 +1156,9 @@ impl RenderOnce for Section {
 pub fn setting(label: impl Into<SharedString>, about: impl Into<SharedString>, control: impl IntoElement, cx: &App) -> Div {
     let about: SharedString = about.into();
     row()
-        .min_h(px(46.))
+        .min_h(px(48.))
         .px(px(14.))
-        .py(px(9.))
+        .py(px(8.))
         .gap(px(16.))
         .child(
             grow()
@@ -1178,9 +1264,9 @@ mod tests {
 
     #[test]
     fn emoji_are_found_whole() {
-        assert_eq!(emoji_ranges("hi 👋🏽 there ❤️❤️"), vec![3..11, 18..30]);
-        assert!(emoji_ranges("1 # © plain ünï").iter().all(|r| r.start == 4));
-        assert_eq!(emoji_ranges("👨‍👩‍👧").len(), 1);
+        assert_eq!(each_emoji("hi 👋🏽 there ❤️❤️"), vec![3..11, 18..24, 24..30]);
+        assert!(each_emoji("1 # © plain ünï").is_empty());
+        assert_eq!(each_emoji("👨‍👩‍👧").len(), 1);
     }
 
     #[test]

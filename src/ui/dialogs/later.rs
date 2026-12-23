@@ -13,6 +13,8 @@ use super::{area, cancel, problem};
 use crate::hub::ActiveHub;
 use crate::model::*;
 use crate::settings::ActiveSettings;
+use crate::store::name_mentions;
+use crate::ui::chat::composer::text::{outgoing, relink};
 use crate::theme::ActiveLook;
 use crate::ui::kit::*;
 use crate::ui::{fmt, nav};
@@ -64,7 +66,8 @@ fn quick(now: i64) -> Vec<(&'static str, i64)> {
 // ---- the dialog ---------------------------------------------------------------------------------
 
 enum What {
-    Send { chat: String, text: Entity<TextareaState> },
+    /// `text` may still be changed; people and the answered message stay those of `written`.
+    Send { written: Written, text: Entity<TextareaState> },
     Remind { chat: String, id: String, text: String },
 }
 
@@ -90,15 +93,15 @@ fn first_offer(now: i64) -> Moment {
     Moment::of(now + 3600, now)
 }
 
-pub fn schedule(chat: String, text: String, window: &mut Window, cx: &mut App) -> Entity<Later> {
+pub fn schedule(written: Written, window: &mut Window, cx: &mut App) -> Entity<Later> {
     cx.new(|cx| {
-        let text = cx.new(|cx| TextareaState::new(window, cx).placeholder("Message").default_value(text));
+        let text = cx.new(|cx| TextareaState::new(window, cx).placeholder("Message").default_value(written.text.clone()));
         let sub = cx.subscribe_in(&text, window, |this: &mut Later, _, e: &InputEvent, window, cx| match e {
             InputEvent::Change => cx.notify(),
             InputEvent::PressEnter { secondary: true, .. } => this.go(window, cx),
             _ => {}
         });
-        Later { what: What::Send { chat, text }, when: first_offer(now()), focus: cx.focus_handle(), error: None, _sub: Some(sub) }
+        Later { what: What::Send { written, text }, when: first_offer(now()), focus: cx.focus_handle(), error: None, _sub: Some(sub) }
     })
 }
 
@@ -117,14 +120,20 @@ struct Waiting {
 
 impl Later {
     fn waiting(&self, cx: &App) -> Vec<Waiting> {
-        let store = cx.hub().read(cx).store.clone();
+        let hub = cx.hub();
+        let hub = hub.read(cx);
+        let store = hub.store.clone();
+        let named = |s: &Scheduled| {
+            let people: Vec<_> = s.mentions.iter().map(|jid| (user_of(jid).to_owned(), hub.name(jid))).collect();
+            name_mentions(&s.text, &people)
+        };
         match &self.what {
-            What::Send { chat, .. } => store
+            What::Send { written, .. } => store
                 .scheduled()
                 .unwrap_or_default()
                 .into_iter()
-                .filter(|s| s.chat == *chat)
-                .map(|s| Waiting { id: s.id, chat: s.chat, text: s.text, at: s.at })
+                .filter(|s| s.chat == written.chat)
+                .map(|s| Waiting { id: s.id, text: named(&s), chat: s.chat, at: s.at })
                 .collect(),
             What::Remind { .. } => store
                 .reminders()
@@ -161,7 +170,11 @@ impl Later {
         let at = self.when.at(now);
         let store = cx.hub().read(cx).store.clone();
         let (done, said) = match &self.what {
-            What::Send { chat, text } => (store.schedule(chat, text.read(cx).value().trim(), at), "Will be sent"),
+            What::Send { written, text } => {
+                let text = text.read(cx).value();
+                let (text, mentions) = outgoing(&text, &relink(&text, &written.people));
+                (store.schedule(&written.chat, &text, &mentions, written.quote.as_deref(), at), "Will be sent")
+            }
             What::Remind { chat, id, text } => (store.remind(chat, id, text, at), "You will be reminded"),
         };
         match done {
@@ -192,10 +205,10 @@ impl Later {
         let t = cx.look().t.clone();
         let (h, m) = step;
         row()
-            .h(px(34.))
-            .px(px(3.))
+            .h(px(STRIP))
+            .px(px(2.))
             .gap(px(2.))
-            .rounded(px(9.))
+            .rounded(px(8.))
             .bg(t.field)
             .child(icon_button((id, 0usize), "minus-bold", format!("{label} earlier")).size(28., 12.).on_click(cx.listener(move |this, _, _, cx| this.shift(-h, -m, cx))))
             .child(div().w(px(46.)).text_center().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(text))
@@ -215,8 +228,8 @@ impl Render for Later {
             What::Send { text, .. } => area(text, 92., "Message", cx).into_any_element(),
             What::Remind { text, .. } => row()
                 .gap(px(10.))
-                .p(px(11.))
-                .rounded(px(10.))
+                .p(px(10.))
+                .rounded(px(8.))
                 .bg(t.field)
                 .child(icon("alarm", 18., t.accent_ink))
                 .child(grow().max_h(px(54.)).overflow_hidden().text_size(px(13.)).line_height(px(18.)).child(shown(text, cx)))
@@ -273,8 +286,8 @@ impl Render for Later {
                     let about = if sending { when } else { format!("{}, {when}", private(&name, cx)) };
                     row()
                         .gap(px(8.))
-                        .pl(px(11.))
-                        .pr(px(5.))
+                        .pl(px(9.))
+                        .pr(px(3.))
                         .py(px(5.))
                         .rounded(px(10.))
                         .border_1()

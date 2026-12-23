@@ -249,7 +249,8 @@ pub fn chat_menu(chat: &Arc<Chat>, cx: &App) -> Menu {
     }
 }
 
-/// The surface of a row in the list style the look asks for. `inner` is what is on it.
+/// The surface of a row in the list style the look asks for. `inner` is what is on it: in every style it
+/// stands on the gutters, so that rows, headings and search fields share their edges.
 pub fn frame(look: &Look, selected: bool, focused: bool, group: &'static str, inner: impl IntoElement) -> gpui::Div {
     let t = look.t.clone();
     let h = look.row_height();
@@ -264,18 +265,18 @@ pub fn frame(look: &Look, selected: bool, focused: bool, group: &'static str, in
         ListStyle::Inset => base
             .px(px(8.))
             .py(px(1.))
-            .child(on(row().size_full().min_w_0().px(px(9.)).rounded(px(10.)).border_1().border_color(ring), clear).child(inner)),
+            .child(on(row().size_full().min_w_0().px(px(7.)).rounded(px(10.)).border_1().border_color(ring), clear).child(inner)),
         ListStyle::Edge => base.child(
-            on(row().relative().size_full().min_w_0().px(px(14.)).border_1().border_color(ring), clear)
+            on(row().relative().size_full().min_w_0().px(px(GUTTER - 1.)).border_1().border_color(ring), clear)
                 .child(inner)
-                .child(div().absolute().bottom_0().right_0().left(look.row_avatar() + px(26.)).h(px(1.)).bg(t.line)),
+                .child(div().absolute().bottom_0().right_0().left(look.row_avatar() + px(GUTTER - 1. + 12.)).h(px(1.)).bg(t.line)),
         ),
-        ListStyle::Cards => base.px(px(10.)).py(px(3.)).child(
+        ListStyle::Cards => base.px(px(8.)).py(px(3.)).child(
             on(
                 row()
                     .size_full()
                     .min_w_0()
-                    .px(px(10.))
+                    .px(px(7.))
                     .rounded(px(12.))
                     .border_1()
                     .border_color(if focused { t.accent } else { t.line }),
@@ -284,6 +285,17 @@ pub fn frame(look: &Look, selected: bool, focused: bool, group: &'static str, in
             .child(inner),
         ),
     }
+}
+
+/// Heights of the two lines of a row and the space between them, as dense as the look asks for. The
+/// second has room for the round count.
+pub fn lines(look: &Look) -> (f32, f32, f32) {
+    if look.a.list_density == Density::Compact { (17., 19., 0.) } else { (20., 19., 1.) }
+}
+
+/// The time at the end of a row's first line, on the baseline of the name.
+pub fn when(text: impl Into<SharedString>, color: gpui::Hsla) -> gpui::Div {
+    div().relative().top(drop(14., 11.5)).flex_none().text_size(px(11.5)).text_color(color).child(text.into())
 }
 
 /// One line that is cut short with an ellipsis.
@@ -358,9 +370,10 @@ fn marks(chat: &Chat, muted: bool, look: &Look, cx: &App) -> gpui::Div {
                     .child(icon("at", 12., t.accent_text)),
             )
         })
-        .when(chat.unread > 0, |el| el.child(count(chat.unread, quiet, cx)))
+        // The number stands on the baseline of the preview.
+        .when(chat.unread > 0, |el| el.child(count(chat.unread, quiet, cx).relative().top(drop(13., 11.))))
         .when(chat.unread == 0 && chat.marked_unread, |el| {
-            el.child(div().size(px(11.)).mr(px(3.)).rounded(px(6.)).bg(if quiet { t.text3 } else { t.accent }))
+            el.child(div().size(px(11.)).rounded(px(5.5)).bg(if quiet { t.text3 } else { t.accent }))
         })
 }
 
@@ -380,27 +393,25 @@ impl Sidebar {
         let online = chat.kind == ChatKind::Direct && hub.presence.get(&chat.jid) == Some(&Presence::Online);
         let name = private(&chat.name, cx);
         let size = f32::from(look.row_avatar());
-        let compact = look.a.list_density == Density::Compact;
-        let (first, second): (f32, f32) = if compact { (17., 16.) } else { (20., 18.) };
+        let (first, second, between) = lines(&look);
         let behind = t.sidebar;
         let said = SharedString::from(match chat.unread {
             0 => name.clone(),
             n => format!("{name}, {} unread", fmt::badge(n)),
         });
 
+        // Takes the place of the marks while the pointer is on the row, so that nothing in it moves. It
+        // is drawn on the colour of the row, because a long preview may run below it.
         let caret = {
             let chat = chat.clone();
-            div()
+            let under = behind.blend(if selected { t.selected } else { t.hover });
+            let button = div()
                 .id("more")
-                .flex_none()
-                .w(px(0.))
-                .h(px(18.))
-                .overflow_hidden()
+                .size(px(20.))
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded(px(6.))
-                .group_hover("chat", |s| s.w(px(20.)).ml(px(4.)))
                 .hover(move |s| s.bg(t.press))
                 .role(Role::Button)
                 .aria_label("Chat menu")
@@ -410,7 +421,20 @@ impl Sidebar {
                     cx.stop_propagation();
                     let menu = chat_menu(&chat, cx);
                     nav::menu(menu, e.position(), window, cx)
-                })
+                });
+            row()
+                .absolute()
+                .right(px(-4.))
+                .h_full()
+                .pl(px(16.))
+                .bg(gpui::linear_gradient(
+                    90.,
+                    gpui::linear_color_stop(under.opacity(0.), 0.),
+                    gpui::linear_color_stop(under, 0.4),
+                ))
+                .invisible()
+                .group_hover("chat", |s| s.visible())
+                .child(button)
         };
 
         let inner = row()
@@ -422,7 +446,7 @@ impl Sidebar {
                 col()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(if compact { 0. } else { 2. }))
+                    .gap(px(between))
                     .child(
                         row()
                             .h(px(first))
@@ -436,23 +460,21 @@ impl Sidebar {
                                     .text_color(if selected { t.selected_text } else { t.text }),
                             )
                             .child(
-                                div()
-                                    .flex_none()
-                                    .text_size(px(11.5))
-                                    .text_color(if loud { t.accent_ink } else { t.text3 })
-                                    .when(loud, |el| el.font_weight(FontWeight::MEDIUM))
-                                    .child(fmt::row(chat.last_ts, now, cx.settings().clock_24h)),
+                                when(fmt::row(chat.last_ts, now, cx.settings().clock_24h), if loud { t.accent_ink } else { t.text3 })
+                                    .when(loud, |el| el.font_weight(FontWeight::MEDIUM)),
                             ),
                     )
                     .child(
                         row()
-                            .h(px(second.max(19.)))
+                            .relative()
+                            .h(px(second))
                             .gap(px(8.))
                             .text_size(px(13.))
                             .line_height(px(second))
                             .text_color(if loud { t.text.opacity(0.8) } else { t.text2 })
                             .child(preview(chat, hub, &look, cx))
-                            .child(row().flex_none().child(marks(chat, muted, &look, cx)).child(caret)),
+                            .child(marks(chat, muted, &look, cx).group_hover("chat", |s| s.opacity(0.)))
+                            .child(caret),
                     ),
             );
 

@@ -5,6 +5,7 @@
 //! it finds is written to the store too, and an event tells the interface to look again.
 
 mod actions;
+mod calls;
 mod history;
 mod incoming;
 mod media;
@@ -16,15 +17,16 @@ mod tests;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use parking_lot::{Mutex, RwLock};
-use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::oneshot;
 use whatsapp_rust::pair_code::PairCodeOptions;
 use whatsapp_rust::prelude::*;
-use whatsapp_rust::PresencePolicy;
+use whatsapp_rust::{HookResult, InboundDurabilityHook, PresencePolicy};
 use whatsapp_rust::wacore_binary::JidExt;
 use whatsapp_rust::wacore::store::DevicePropsOverride;
 
@@ -39,14 +41,39 @@ const WAITING: &str = "Waiting for this message. Open WhatsApp on your phone.";
 /// Set in the store when the session file could not be deleted while it was still open.
 const DEAD_SESSION: &str = "session_dead";
 
-type LibraryEvent = (u64, Arc<Event>, Arc<Client>);
+/// What the library hands over, with the number of the connection it came from.
+type FromLibrary = (u64, Inbound, Arc<Client>);
+
+enum Inbound {
+    Event(Arc<Event>),
+    /// Messages the server forgets once they are acknowledged, which happens after the answer.
+    Messages(Vec<InboundMessage>, oneshot::Sender<()>),
+}
+
+/// Holds an acknowledgement back until the messages are in the archive, so that neither a crash nor
+/// a full disk loses one: the server sends them again.
+struct Commit {
+    generation: u64,
+    to: UnboundedSender<FromLibrary>,
+}
+
+#[whatsapp_rust::async_trait]
+impl InboundDurabilityHook for Commit {
+    async fn on_messages(&self, client: Arc<Client>, batch: &[InboundMessage]) -> HookResult<()> {
+        let (done, stored) = oneshot::channel();
+        let _ = self.to.send((self.generation, Inbound::Messages(batch.to_vec(), done), client));
+        stored.await.map_err(|_| "the messages could not be stored".into())
+    }
+}
 
 #[derive(Default)]
 struct State {
     qr: Option<String>,
     code: Option<String>,
-    /// Ringing calls: who rang and who created the call, as the server names them.
-    calls: HashMap<String, Ring>,
+    /// The call that is shown.
+    call: Option<calls::Running>,
+    /// Calls that came during another one and ring on the phone only, by their id.
+    elsewhere: HashMap<String, CallEntry>,
     /// Chats waiting for older messages from the phone, with the request's serial.
     older: HashMap<String, u64>,
     serial: u64,
@@ -55,12 +82,8 @@ struct State {
     reads: Vec<(String, String, String)>,
     /// A problem that retrying will not solve; keeps its text on screen.
     fatal: bool,
-}
-
-struct Ring {
-    from: Jid,
-    creator: Jid,
-    entry: CallEntry,
+    /// There is a session that WhatsApp knows, rather than one that waits for its code to be scanned.
+    linked: bool,
 }
 
 struct Live {
@@ -71,6 +94,12 @@ struct Live {
     policy: RwLock<Policy>,
     client: RwLock<Option<Arc<Client>>>,
     online: AtomicBool,
+    /// The archive refused a read or a write since this was last looked at.
+    trouble: AtomicBool,
+    /// Names could be looked up at the last try.
+    network: AtomicBool,
+    /// Tern's window is in front.
+    front: AtomicBool,
     me: RwLock<Me>,
     state: Mutex<State>,
     /// Files are prepared one at a time, in the order they were attached.
@@ -78,7 +107,10 @@ struct Live {
     /// One lock per chat keeps its messages in order on the wire.
     outbox: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     avatars: AtomicBool,
-    history: UnboundedSender<Arc<Event>>,
+    /// Goes up when an account is forgotten, so that nothing of it is written afterwards.
+    epoch: AtomicU64,
+    /// History for the importer, with the epoch it belongs to.
+    history: UnboundedSender<(u64, Arc<Event>)>,
 }
 
 /// Logs a library error at debug level and replaces it with a sentence for people.
@@ -130,11 +162,15 @@ pub async fn run(
         policy: RwLock::new(policy),
         client: RwLock::new(None),
         online: AtomicBool::new(false),
+        trouble: AtomicBool::new(false),
+        network: AtomicBool::new(true),
+        front: AtomicBool::new(false),
         me: RwLock::new(me.clone()),
         state: Mutex::default(),
         prepare: Default::default(),
         outbox: Mutex::default(),
         avatars: AtomicBool::new(false),
+        epoch: AtomicU64::new(0),
         history,
     });
     if !me.jid.is_empty() {
@@ -142,7 +178,7 @@ pub async fn run(
     }
     tokio::spawn(history::importer(app.clone(), history_rx));
 
-    let (lib_tx, mut lib_rx) = unbounded_channel::<LibraryEvent>();
+    let (lib_tx, mut lib_rx) = unbounded_channel::<FromLibrary>();
     // Events of a connection that has been replaced are told apart by its number.
     let mut generation = 1;
     let mut bot = app.start(generation, &lib_tx).await;
@@ -150,12 +186,13 @@ pub async fn run(
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut ticks = 0u32;
     let mut unreachable = 0u32;
+    let mut last = now();
     loop {
         tokio::select! {
             command = rx.recv() => match command {
                 None | Some(Command::Shutdown) => break,
                 Some(Command::Reconnect) => {
-                    app.stop(bot.take()).await;
+                    app.stop(bot.take(), &mut lib_rx).await;
                     generation += 1;
                     bot = app.start(generation, &lib_tx).await;
                 }
@@ -164,7 +201,7 @@ pub async fn run(
                     if let Some(client) = client {
                         let _ = tokio::time::timeout(Duration::from_secs(8), client.logout()).await;
                     }
-                    app.stop(bot.take()).await;
+                    app.stop(bot.take(), &mut lib_rx).await;
                     app.forget_everything().await;
                     generation += 1;
                     bot = app.start(generation, &lib_tx).await;
@@ -183,48 +220,113 @@ pub async fn run(
                 }
                 Some(command) => app.launch(command).await,
             },
-            Some((from, event, client)) = lib_rx.recv() => if from == generation {
-                match app.on_event(event, client) {
-                    After::Nothing => {}
-                    After::Stop => app.stop(bot.take()).await,
-                    After::Forget => {
-                        app.stop(bot.take()).await;
-                        app.clear_session().await;
-                    }
+            Some(item) = lib_rx.recv() => match app.take_in(item, generation) {
+                After::Nothing => {}
+                After::Stop => app.stop(bot.take(), &mut lib_rx).await,
+                After::Forget => {
+                    app.stop(bot.take(), &mut lib_rx).await;
+                    app.clear_session().await;
                 }
             },
             _ = tick.tick() => {
                 ticks += 1;
-                app.housekeeping(ticks.is_multiple_of(12));
+                app.housekeeping(ticks.is_multiple_of(12)).await;
                 let waiting = bot.is_some() && app.has_session() && !app.is_online() && !app.state.lock().fatal;
                 unreachable = if waiting { unreachable + 1 } else { 0 };
                 if unreachable == 4 {
                     app.emit(Out::Connection(Connection::Offline("WhatsApp cannot be reached. Trying again…".into())));
                 }
+                // The clock runs on while the computer sleeps; no connection survives that, and
+                // without a word it takes a minute to notice.
+                let slept = now() - std::mem::replace(&mut last, now()) > 60;
+                if slept && app.has_session() {
+                    tokio::spawn(app.clone().reconnect_now());
+                } else if waiting {
+                    tokio::spawn(app.clone().look_for_network());
+                }
             }
         }
     }
-    app.stop(bot.take()).await;
+    app.stop(bot.take(), &mut lib_rx).await;
+    app.keep(app.store.checkpoint());
     Ok(())
+}
+
+/// Events about the connection itself. They mean nothing once it has been replaced or closed.
+fn about_connection(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::PairingQrCode(_)
+            | Event::PairingCode(_)
+            | Event::PairingCodeError(_)
+            | Event::PairingQrCodesExhausted(_)
+            | Event::QrScannedWithoutMultidevice(_)
+            | Event::PairSuccess(_)
+            | Event::PairError(_)
+            | Event::Connected(_)
+            | Event::Disconnected(_)
+            | Event::LoggedOut(_)
+            | Event::ClientOutdated(_)
+            | Event::StreamReplaced(_)
+            | Event::TemporaryBan(_)
+            | Event::ConnectFailure(_)
+    )
 }
 
 impl Live {
     // ---- connection -----------------------------------------------------------------------
 
+    /// This computer is linked, so there is something to wait for when there is no connection.
     fn has_session(&self) -> bool {
-        !self.me.read().jid.is_empty() && self.paths.session().exists()
+        self.state.lock().linked
     }
 
-    async fn start(self: &Arc<Self>, generation: u64, events: &UnboundedSender<LibraryEvent>) -> Option<BotHandle> {
+    /// Handles one thing from the library.
+    fn take_in(self: &Arc<Self>, (from, inbound, client): FromLibrary, generation: u64) -> After {
+        match inbound {
+            Inbound::Messages(batch, done) => self.commit(&batch, &client, done),
+            // Of a connection that was replaced, everything but its own state still counts.
+            Inbound::Event(event) if from == generation || !(about_connection(&event) || self.me().is_empty()) => {
+                return self.on_event(event, client);
+            }
+            Inbound::Event(_) => {}
+        }
+        After::Nothing
+    }
+
+    /// Stores messages and says so. Without an answer they stay on the server.
+    fn commit(self: &Arc<Self>, batch: &[InboundMessage], client: &Arc<Client>, done: oneshot::Sender<()>) {
+        // Logged out in the meantime: these belong to nobody here.
+        if self.me().is_empty() {
+            return;
+        }
+        self.trouble.store(false, Ordering::Relaxed);
+        for message in batch {
+            self.on_message(message, !message.info.is_offline, client);
+        }
+        if !self.trouble.load(Ordering::Relaxed) {
+            let _ = done.send(());
+        }
+    }
+
+    async fn start(self: &Arc<Self>, generation: u64, events: &UnboundedSender<FromLibrary>) -> Option<BotHandle> {
         if self.store.get(DEAD_SESSION).is_some_and(|v| v == "1") {
             self.clear_session().await;
         }
         {
             let mut state = self.state.lock();
-            let reads = std::mem::take(&mut state.reads);
-            *state = State { reads, ..Default::default() };
+            // Whoever waits for older messages is told in time that none came.
+            let State { reads, older, serial, .. } = std::mem::take(&mut *state);
+            *state = State { reads, older, serial, ..Default::default() };
         }
-        self.emit(Out::Connection(if self.has_session() {
+        // Such a session can only be linked anew. The messages do not depend on it.
+        if crate::store::is_damaged(&self.paths.session()) {
+            log::error!("the session is damaged; this computer has to be linked again");
+            self.keep(crate::store::set_aside(&self.paths.session()));
+        }
+        let linked = !self.me().is_empty() && self.paths.session().exists();
+        self.state.lock().linked = linked;
+        self.emit(Out::Connection(if linked {
             Connection::Connecting
         } else {
             Connection::Pairing { qr: None, code: None }
@@ -244,7 +346,7 @@ impl Live {
         }
     }
 
-    async fn build(&self, generation: u64, events: UnboundedSender<LibraryEvent>) -> Result<Bot> {
+    async fn build(&self, generation: u64, events: UnboundedSender<FromLibrary>) -> Result<Bot> {
         let session = self.paths.session();
         let store = SqliteStore::open(session.to_string_lossy().as_ref()).await?;
         let props = DevicePropsOverride::new()
@@ -254,21 +356,39 @@ impl Live {
             .with_backend(store)
             .with_device_props(props)
             .with_presence_policy(PresencePolicy::Manual)
+            .with_inbound_durability_hook(Commit { generation, to: events.clone() })
+            .with_history_sync_capture_hook(history::Capture(self.paths.root.join(history::SPOOL)))
             .on_event(move |event: Arc<Event>, client: Arc<Client>| {
-                let _ = events.send((generation, event, client));
+                let _ = events.send((generation, Inbound::Event(event), client));
                 std::future::ready(())
             })
             .build()
             .await?)
     }
 
-    async fn stop(&self, bot: Option<BotHandle>) {
+    /// Closes the connection. What had arrived is still stored, and the library waits for that.
+    async fn stop(self: &Arc<Self>, bot: Option<BotHandle>, from: &mut UnboundedReceiver<FromLibrary>) {
+        /// No connection has this number.
+        const NONE: u64 = 0;
+        self.abandon_call().await;
         self.online.store(false, Ordering::Relaxed);
         *self.client.write() = None;
-        if let Some(bot) = bot
-            && tokio::time::timeout(Duration::from_secs(2), bot.shutdown()).await.is_err()
-        {
-            log::warn!("the connection did not close in time");
+        if let Some(bot) = bot {
+            let mut end = std::pin::pin!(tokio::time::timeout(Duration::from_secs(2), bot.shutdown()));
+            loop {
+                tokio::select! {
+                    ended = &mut end => {
+                        if ended.is_err() {
+                            log::warn!("the connection did not close in time");
+                        }
+                        break;
+                    }
+                    Some(item) = from.recv() => { self.take_in(item, NONE); }
+                }
+            }
+        }
+        while let Ok(item) = from.try_recv() {
+            self.take_in(item, NONE);
         }
     }
 
@@ -296,18 +416,43 @@ impl Live {
         self.keep(self.store.set(DEAD_SESSION, if left { "1" } else { "0" }));
     }
 
-    async fn forget_everything(&self) {
+    /// Deletes the archive's content and all files that came with it.
+    fn wipe(&self) {
+        // First, so that an import that is still running stops at its next write.
+        self.epoch.fetch_add(1, Ordering::SeqCst);
         self.keep(self.store.wipe());
-        *self.me.write() = Me::default();
-        for dir in [self.paths.media(), self.paths.avatars()] {
-            if let Err(error) = std::fs::remove_dir_all(&dir) {
+        for dir in [self.paths.media(), self.paths.avatars(), self.paths.root.join(history::SPOOL)] {
+            if let Err(error) = std::fs::remove_dir_all(&dir)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
                 log::warn!("a data folder could not be emptied: {error}");
             }
             let _ = std::fs::create_dir_all(&dir);
         }
+    }
+
+    async fn forget_everything(&self) {
+        self.wipe();
+        *self.me.write() = Me::default();
         self.clear_session().await;
         self.emit(Out::Me(Me::default()));
         self.emit(Out::Chats);
+    }
+
+    /// Between two attempts the library waits up to a quarter of an hour. That is pointless once
+    /// there is a network again, which shows in names that can be looked up after they could not.
+    async fn look_for_network(self: Arc<Self>) {
+        let there = tokio::net::lookup_host(("web.whatsapp.com", 443)).await.is_ok();
+        if !self.network.swap(there, Ordering::Relaxed) && there {
+            self.reconnect_now().await;
+        }
+    }
+
+    async fn reconnect_now(self: Arc<Self>) {
+        let client = self.client.read().clone();
+        if let Some(client) = client {
+            client.reconnect_immediately().await;
+        }
     }
 
     async fn pair(&self, phone: &str) -> Result<()> {
@@ -332,6 +477,7 @@ impl Live {
 
     fn show_pairing(&self, change: impl FnOnce(&mut State)) {
         let mut state = self.state.lock();
+        state.linked = false;
         change(&mut state);
         self.emit(Out::Connection(Connection::Pairing { qr: state.qr.clone(), code: state.code.clone() }));
     }
@@ -365,8 +511,10 @@ impl Live {
         self.fetch_avatars().await;
     }
 
+    /// Online only while Tern is in front: it runs all day beside the clock, and as long as a
+    /// computer is online the phone does not announce new messages.
     async fn show_presence(&self, client: &Client) {
-        let result = if self.policy.read().appear_online {
+        let result = if self.appears_online() {
             client.presence().set_available().await
         } else {
             client.presence().set_unavailable().await
@@ -376,6 +524,10 @@ impl Live {
         }
     }
 
+    fn appears_online(&self) -> bool {
+        self.policy.read().appear_online && self.front.load(Ordering::Relaxed)
+    }
+
     fn remember_me(&self, pn: Option<Jid>, lid: Option<Jid>, name: &str) {
         let Some(pn) = pn else { return };
         let jid = bare(&pn.to_string());
@@ -383,7 +535,7 @@ impl Live {
         if !old.jid.is_empty() && old.jid != jid {
             // Another account's messages must never mix with this one's.
             log::info!("a different account was linked; clearing the previous archive");
-            self.keep(self.store.wipe());
+            self.wipe();
             self.emit(Out::Chats);
         }
         let lid = lid.map(|l| bare(&l.to_string())).unwrap_or(old.lid);
@@ -413,7 +565,12 @@ impl Live {
 
     /// Store errors mean a full or failing disk; nothing better can be done than say so.
     fn keep<T>(&self, result: Result<T>) -> Option<T> {
-        result.inspect_err(|error| log::error!("the archive could not be written: {error:#}")).ok()
+        result
+            .inspect_err(|error| {
+                self.trouble.store(true, Ordering::Relaxed);
+                log::error!("the archive could not be read or written: {error:#}");
+            })
+            .ok()
     }
 
     fn is_online(&self) -> bool {
@@ -470,27 +627,44 @@ impl Live {
         }
     }
 
-    fn housekeeping(&self, each_minute: bool) {
+    async fn housekeeping(self: &Arc<Self>, each_minute: bool) {
         if !self.me.read().jid.is_empty() {
             for due in self.keep(self.store.scheduled()).unwrap_or_default().into_iter().filter(|s| s.at <= now()) {
                 if self.keep(self.store.take_scheduled(due.id)) == Some(true) {
                     let preview = self.policy.read().link_previews;
-                    let _ = self.commands.send(Command::Send {
-                        chat: due.chat,
-                        text: due.text,
-                        quote: None,
-                        mentions: vec![],
-                        preview,
-                    });
+                    // Not through the queue, where closing the app could come before it.
+                    self.launch(Command::Send { chat: due.chat, text: due.text, quote: due.quote, mentions: due.mentions, preview }).await;
                 }
             }
         }
-        if each_minute && self.keep(self.store.purge_expired()).unwrap_or(0) > 0 {
-            for chat in self.keep(self.store.chats(&self.me())).unwrap_or_default().into_iter().filter(|c| c.ephemeral > 0) {
-                self.emit(Out::Messages(chat.jid));
+        if each_minute && let Some((chats, files)) = self.keep(self.store.purge_expired()) && !chats.is_empty() {
+            for chat in chats {
+                self.emit(Out::Messages(chat));
             }
             self.emit(Out::Chats);
+            self.discard(Ok(files));
         }
+    }
+
+    /// Deletes files that no message uses any more. Only Tern's own copies: a very large file is
+    /// sent from where it is, and that one is the person's.
+    fn discard(self: &Arc<Self>, files: Result<Vec<String>>) {
+        let files = self.keep(files).unwrap_or_default();
+        if files.is_empty() {
+            return;
+        }
+        let app = self.clone();
+        tokio::task::spawn_blocking(move || {
+            for file in files {
+                let path = std::path::Path::new(&file);
+                if path.starts_with(app.paths.media())
+                    && app.keep(app.store.needs_file(&file)) == Some(false)
+                    && let Err(error) = std::fs::remove_file(path)
+                {
+                    log::debug!("a file could not be deleted: {error}");
+                }
+            }
+        });
     }
 }
 

@@ -28,6 +28,9 @@ use crate::ui::sidebar::excerpt;
 
 const MESSAGES: usize = 8;
 const ROW: f32 = 44.;
+/// Pictures of the results; the sign in front of the field is centred on them, and the text you type starts
+/// where the names start.
+const FACE: f32 = 28.;
 
 enum Target {
     Chat(Arc<Chat>),
@@ -233,7 +236,7 @@ impl Palette {
         let hidden = cx.settings().discreet;
         let glyph = |name: &str| {
             div()
-                .size(px(28.))
+                .size(px(FACE))
                 .flex()
                 .flex_none()
                 .items_center()
@@ -260,12 +263,12 @@ impl Palette {
                     _ => String::new(),
                 };
                 let unread = (c.unread > 0).then(|| count(c.unread, c.is_muted(now()), cx).into_any_element());
-                (avatar(&c.jid, &c.name, c.avatar.as_deref(), 28.).into_any_element(), lit(&c.name), Some(about.into_any_element()), unread)
+                (avatar(&c.jid, &c.name, c.avatar.as_deref(), FACE).into_any_element(), lit(&c.name), Some(about.into_any_element()), unread)
             }
             Target::Person(p) => {
                 said.push_str(&private(&p.name, cx));
                 let about = private(&phone_label(&p.jid), cx);
-                (avatar(&p.jid, &p.name, p.avatar.as_deref(), 28.).into_any_element(), lit(&p.name), Some(about.into_any_element()), None)
+                (avatar(&p.jid, &p.name, p.avatar.as_deref(), FACE).into_any_element(), lit(&p.name), Some(about.into_any_element()), None)
             }
             Target::Command(n) => {
                 let Some(c) = self.commands.get(*n) else { return div().into_any_element() };
@@ -295,9 +298,9 @@ impl Palette {
                 };
                 let body = if hidden { SharedString::from(private(&text, cx)).into_any_element() } else { marked(&text, query, cx).into_any_element() };
                 let below = row().min_w_0().when(!who.is_empty(), |el| el.child(div().flex_none().child(who))).child(line(body)).into_any_element();
-                let when = div().text_size(px(11.5)).text_color(t.text3).child(fmt::row(m.ts, now(), cx.settings().clock_24h));
+                let when = div().relative().top(drop(13.5, 11.5)).text_size(px(11.5)).text_color(t.text3).child(fmt::row(m.ts, now(), cx.settings().clock_24h));
                 (
-                    avatar(&m.chat, &chat, face.as_deref(), 28.).into_any_element(),
+                    avatar(&m.chat, &chat, face.as_deref(), FACE).into_any_element(),
                     SharedString::from(private(&chat, cx)).into_any_element(),
                     Some(below),
                     Some(when.into_any_element()),
@@ -309,8 +312,8 @@ impl Palette {
             .flex_none()
             .h(px(ROW))
             .mx(px(8.))
-            .px(px(10.))
-            .gap(px(11.))
+            .px(px(8.))
+            .gap(px(12.))
             .rounded(px(10.))
             .cursor_pointer()
             .when(on, |el| el.bg(t.selected))
@@ -320,7 +323,7 @@ impl Palette {
             .aria_selected(on)
             .child(face)
             .child(line(name).max_w(px(300.)).flex_none().text_size(px(13.5)).font_weight(FontWeight::MEDIUM))
-            .child(grow().children(hint.map(|h| line(h).text_size(px(12.5)).text_color(t.text3))))
+            .child(grow().children(hint.map(|h| line(h).relative().top(drop(13.5, 12.5)).text_size(px(12.5)).text_color(t.text3))))
             .children(end.map(|e| div().flex_none().child(e)))
             // Only a moving pointer selects; the list scrolling under a resting one must not.
             .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
@@ -365,7 +368,7 @@ impl Render for Palette {
                     "Chats" if !mixed => "Recent chats",
                     g => g,
                 };
-                rows.push(heading(label, cx).flex_none().px(px(18.)).pt(px(if i == 0 { 2. } else { 12. })).pb(px(5.)).into_any_element());
+                rows.push(heading(label, cx).flex_none().px(px(GUTTER)).pt(px(if i == 0 { 2. } else { 12. })).pb(px(4.)).into_any_element());
             }
             rows.push(self.row(i, item, &query, cx));
         }
@@ -403,12 +406,11 @@ impl Render for Palette {
             .child(
                 row()
                     .flex_none()
-                    .h(px(54.))
-                    .px(px(18.))
-                    .gap(px(11.))
-                    .text_size(px(15.))
-                    .child(icon(if only { "command" } else { "magnifying-glass" }, 18., t.text3))
-                    .child(grow().child(Input::new(&self.input).appearance(false).bordered(false).px_0()))
+                    .h(px(BAR))
+                    .px(px(GUTTER))
+                    .gap(px(12.))
+                    .child(row().flex_none().w(px(FACE)).justify_center().child(icon(if only { "command" } else { "magnifying-glass" }, 19., t.text3)))
+                    .child(grow().child(Input::new(&self.input).appearance(false).bordered(false).px_0().text_size(px(15.)).line_height(px(20.))))
                     .when(self.searching.is_some(), |el| el.child(spinner(15., t.text3, cx))),
             )
             .child(hairline(cx))
@@ -435,8 +437,8 @@ impl Render for Palette {
             .child(
                 row()
                     .flex_none()
-                    .h(px(36.))
-                    .px(px(18.))
+                    .h(px(40.))
+                    .px(px(GUTTER))
                     .gap(px(16.))
                     .child(foot("Enter", "Open"))
                     .child(foot(">", "Commands only"))
