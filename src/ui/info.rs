@@ -272,16 +272,14 @@ impl Info {
             .overflow_hidden()
             .rounded(px(6.))
             .bg(t.field)
-            .border_2()
-            .border_color(gpui::transparent_black())
             .cursor_pointer()
             .tab_index(0)
-            .focus_visible(move |s| s.border_color(ring))
+            .focus_visible(move |s| s.border_2().border_color(ring))
             .hover(|s| s.opacity(0.88))
             .role(Role::Button)
             .aria_label(format!("{} from {}", m.kind.label(), if m.from_me { "you" } else { &m.sender_name }))
             .map(|el| match source.filter(|_| !discreet) {
-                Some(source) => el.child(img(source).absolute().top_0().left_0().size_full().rounded(px(5.)).object_fit(ObjectFit::Cover)),
+                Some(source) => el.child(img(source).absolute().top_0().left_0().size_full().rounded(px(6.)).object_fit(ObjectFit::Cover)),
                 None => el.flex().items_center().justify_center().child(icon(glyph, 20., t.text3)),
             })
             .when(moving, |el| {
@@ -310,18 +308,20 @@ impl Info {
             Page::Chat(_) if self.members => "Members",
             Page::Chat(_) if group => "Group info",
             Page::Chat(_) => "Contact info",
-            Page::Media(_) => "Media, links and docs",
+            Page::Media(_) => "Media and docs",
             Page::Starred(_) => "Starred messages",
             Page::Message { .. } => "Message info",
         };
         let nested = self.members || !self.back.is_empty();
         let _ = window;
+        let strip_below = self.members || matches!(self.page, Page::Media(_));
         bar()
             .pl(px(EDGE))
             .pr(shell::captions_width(cx) + px(EDGE))
-            .gap(px(6.))
-            .border_b_1()
-            .border_color(cx.look().t.line)
+            .relative()
+            // Drawn over the bar, so that it takes nothing from its height. A field or tabs right below are
+            // a part of the header and need no line.
+            .when(!strip_below, |el| el.child(div().absolute().left_0().right_0().bottom_0().child(hairline(cx))))
             .child(if nested {
                 icon_button("info-back", "arrow-left", "Back")
                     .on_bar()
@@ -343,9 +343,9 @@ fn line(id: impl Into<gpui::ElementId>, glyph: &str, label: impl Into<SharedStri
     let (hover, press, ring) = (t.hover, t.press, t.accent);
     row()
         .id(id)
-        .min_h(px(42.))
+        .min_h(px(40.))
         .mx(px(8.))
-        .px(px(9.))
+        .px(px(7.))
         .gap(px(12.))
         .rounded(px(10.))
         .border_1()
@@ -362,13 +362,20 @@ fn line(id: impl Into<gpui::ElementId>, glyph: &str, label: impl Into<SharedStri
         .child(icon(glyph, 18., if danger { t.danger } else { t.text2 }))
         .child(grow().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label))
         .when(!value.is_empty(), |el| {
-            el.child(div().max_w(px(150.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.)).text_color(t.text2).child(value))
+            el.child(
+                div().relative().top(drop(13., 12.)).max_w(px(150.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.)).text_color(t.text2).child(value),
+            )
         })
 }
 
+/// How wide the shell draws the panel. The pictures are sized to fill it from gutter to gutter.
+const WIDTH: f32 = 340.;
+/// Between two pictures of a strip or grid.
+const TILE_GAP: f32 = 4.;
+
 /// The thin gap between groups of rows.
 fn gap(cx: &App) -> Div {
-    div().flex_none().h(px(1.)).mx(px(17.)).my(px(8.)).bg(cx.look().t.line)
+    div().flex_none().h(px(1.)).mx(px(GUTTER)).my(px(8.)).bg(cx.look().t.line)
 }
 
 fn at(e: &ClickEvent) -> gpui::Point<gpui::Pixels> {
