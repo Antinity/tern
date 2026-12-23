@@ -853,7 +853,7 @@ me: Out of office until 2 January 🎄
 @-210
 daniel: !img goat | Thursday's guest instructor
 @-95
-joris: !img launch |
+joris: !video launch | wait for it
 
 == older
 a: Did you get home alright?
