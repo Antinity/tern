@@ -120,7 +120,8 @@ pub const INDEX: &[Entry] = &[
     e(Storage, 0, "Where it is kept", "folder location path open"),
     e(Storage, 1, "By chat", "clear media delete files free up space"),
     e(Storage, 1, "Everything", "clear all files free up space"),
-    e(Shortcuts, 0, "Keyboard shortcuts", "keys hotkeys"),
+    e(Shortcuts, 0, "Your own keys", "change customise rebind reset shortcuts hotkeys"),
+    e(Shortcuts, 1, "Keyboard shortcuts", "keys hotkeys"),
     e(About, 0, "Version", "tern unofficial"),
     e(About, 1, "Open source", "licences licenses legal credits"),
 ];

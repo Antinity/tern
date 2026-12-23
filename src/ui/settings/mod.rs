@@ -548,7 +548,7 @@ impl SettingsPane {
             Section::Calls => self.calls_page(cx),
             Section::Privacy => self.privacy(cx),
             Section::Storage => self.storage_page(cx),
-            Section::Shortcuts => self.shortcuts(cx),
+            Section::Shortcuts => self.shortcuts(window, cx),
             Section::About => self.about(cx),
         }
     }

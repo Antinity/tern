@@ -7,12 +7,15 @@ use gpui::{
     Role, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
 
-use super::SettingsPane;
+use super::{SettingsPane, room};
 use crate::settings::{ActiveSettings, change};
 use crate::theme::ActiveLook;
 use crate::ui::keys::{self, KEYS};
 use crate::ui::kit::*;
 use crate::ui::nav::{self, Toast};
+
+/// In less room than this, what is said about keys goes below them.
+const BESIDE: f32 = 600.;
 
 /// The groups from top to bottom.
 const GROUPS: [&str; 10] = ["Find", "Chats", "Writing", "Lists and menus", "Pictures and videos", "Status", "Calls", "View", "Privacy", "App"];
@@ -168,13 +171,13 @@ impl SettingsPane {
     }
 
     /// A shortcut and its keys, which can be changed.
-    fn shortcut(&self, at: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn shortcut(&self, at: usize, beside: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.look().t.clone();
         let (k, now) = (&KEYS[at], keys::shown(at, cx));
         let waiting = self.keys.waiting.as_ref().filter(|w| w.at == at);
         let note = |text: String, bad: bool| {
             let line = hint(text.clone(), cx).when(bad, |el| el.text_color(t.danger));
-            div().id(("said", at)).role(Role::Status).aria_label(text).child(line)
+            div().id(("said", at)).min_w_0().role(Role::Status).aria_label(text).child(line)
         };
         // What stands before the keys, and what the keys are called for those who do not see them.
         let (said, name) = match waiting.map(|w| &w.came) {
@@ -182,7 +185,7 @@ impl SettingsPane {
             None => (None, format!("{}: {}", k.label, keys::label(now))),
             Some(Came::Nothing) => {
                 let one = |key: &'static str, what: &'static str| row().gap(px(6.)).child(keycap(key, cx)).child(hint(what, cx));
-                let said = row().gap(px(12.)).child(one("Esc", "keep")).child(one("Backspace", "none"));
+                let said = row().gap(px(12.)).child(one("Esc", "to cancel")).child(one("Backspace", "to clear"));
                 (Some(said.into_any_element()), format!("{}: press the new keys. Escape keeps the old ones, Backspace leaves it without any.", k.label))
             }
             Some(Came::Refused(why)) => {
@@ -195,7 +198,7 @@ impl SettingsPane {
                 let take = button("use-here", "Use here").primary().small().on_click(cx.listener(move |this, _, _, cx| this.use_keys(at, &chosen, cx)));
                 // A press on the button must not take the keyboard from the keys, which would end the question.
                 let take = div().flex_none().capture_any_mouse_down(|_, window, _| window.prevent_default()).child(take);
-                (Some(row().gap(px(12.)).child(note(text, false)).child(take).into_any_element()), name)
+                (Some(row().min_w_0().gap(px(12.)).child(note(text, false)).child(take).into_any_element()), name)
             }
         };
         let inside = match waiting {
@@ -221,7 +224,11 @@ impl SettingsPane {
             .rounded(px(8.))
             .border_1()
             .border_color(if waiting.is_some() { ring } else { gpui::transparent_black() })
-            .map(|el| if waiting.is_some() { el.bg(ring.opacity(0.12)) } else { el.hover(move |s| s.bg(hover)).tooltip(tip("Change the keys", None)) })
+            .map(|el| match waiting {
+                // As wide with the first keys in it as before, so that nothing beside it jumps.
+                Some(_) => el.min_w(px(130.)).justify_center().bg(ring.opacity(0.12)),
+                None => el.hover(move |s| s.bg(hover)).tooltip(tip("Change the keys", None)),
+            })
             .cursor_pointer()
             .focus_visible(move |s| s.border_color(ring))
             .role(Role::Button)
@@ -239,22 +246,18 @@ impl SettingsPane {
                 .size(28., 16.)
                 .on_click(cx.listener(move |this, _, window, cx| this.reset_keys(at, window, cx)))
         });
-        row()
-            // Where what is said does not fit beside the name, it goes below.
-            .flex_wrap()
-            .justify_end()
-            .min_h(px(38.))
-            .px(px(14.))
-            .py(px(4.))
-            .gap_x(px(12.))
-            .gap_y(px(4.))
-            .child(grow().min_w(px(LABEL)).child(k.label))
-            .children(said)
-            .child(row().flex_none().gap(px(4.)).children(back).child(field))
-            .into_any_element()
+        // The keys stay where they were clicked, whatever is said about them.
+        let field = row().flex_none().gap(px(4.)).children(back).child(field);
+        let line = row().min_h(px(30.)).gap(px(12.));
+        let el = col().px(px(14.)).py(px(4.)).gap(px(4.));
+        if beside {
+            return el.child(line.child(k.label).child(grow().flex().justify_end().children(said)).child(field)).into_any_element();
+        }
+        el.child(line.child(grow().child(k.label)).child(field)).children(said).into_any_element()
     }
 
-    pub(super) fn shortcuts(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn shortcuts(&mut self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let beside = room(window, cx) >= BESIDE;
         let changed = KEYS.iter().enumerate().any(|(at, k)| keys::shown(at, cx) != k.keys[0]);
         let reset = changed.then(|| button("reset-keys", "Reset all").on_click(|_, window, cx| reset_all(window, cx)));
         let about = "Click the keys of a shortcut, then press the ones you want instead";
@@ -264,7 +267,7 @@ impl SettingsPane {
         for group in GROUPS {
             let mut rows: Vec<AnyElement> = sending.iter().filter(|_| group == "Writing").map(|(keys, label)| fixed(keys, label, cx)).collect();
             for at in (0..KEYS.len()).filter(|at| KEYS[*at].group == group) {
-                rows.push(self.shortcut(at, cx));
+                rows.push(self.shortcut(at, beside, cx));
             }
             rows.extend(HERE.iter().filter(|k| k.0 == group).map(|(_, keys, label)| fixed(keys, label, cx)));
             groups.push(section(group, cx).rows(rows).into_any_element());
