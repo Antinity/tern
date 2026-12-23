@@ -1,5 +1,7 @@
 //! Which messages are worth interrupting someone for, and telling Windows about them.
 
+use std::sync::Arc;
+
 use gpui::{App, SystemNotification, SystemNotificationAction};
 
 use crate::hub::{ActiveHub, HubEvent};
@@ -29,7 +31,7 @@ pub fn should_notify(s: &Settings, f: &Facts) -> bool {
     match f.chat.alert {
         AlertRule::Never => return false,
         AlertRule::Always => return true,
-        AlertRule::MentionsOnly => return f.mentions_me || keyword,
+        AlertRule::MentionsOnly => return keyword || (f.mentions_me && !s.is_quiet(f.hour)),
         AlertRule::Default => {}
     }
     if keyword {
@@ -38,6 +40,19 @@ pub fn should_notify(s: &Settings, f: &Facts) -> bool {
     let muted = f.chat.is_muted(f.now) && !f.mentions_me;
     let group_off = f.chat.is_group() && !s.notify_groups && !f.mentions_me;
     !muted && !f.chat.archived && !group_off && !s.is_quiet(f.hour)
+}
+
+/// A reaction matters less than a message: only a chat that may always ring brings it through.
+fn should_notify_reaction(s: &Settings, chat: &Chat, now: i64, hour: u32) -> bool {
+    s.notify
+        && s.notify_reactions
+        && match chat.alert {
+            AlertRule::Always => true,
+            AlertRule::Never | AlertRule::MentionsOnly => false,
+            AlertRule::Default => {
+                !chat.is_muted(now) && !chat.archived && (s.notify_groups || !chat.is_group()) && !s.is_quiet(hour)
+            }
+        }
 }
 
 pub fn install(cx: &mut App) {
@@ -58,10 +73,11 @@ pub fn parse_tag(tag: &str) -> Option<(&str, &str)> {
     tag.split_once('\n')
 }
 
-fn arrived(chat_jid: &str, id: &str, mentions_me: bool, cx: &mut App) {
+/// The message, when it is worth interrupting for.
+pub fn worth(chat_jid: &str, id: &str, mentions_me: bool, cx: &App) -> Option<(Arc<Chat>, Message)> {
     let hub = cx.hub();
     let h = hub.read(cx);
-    let (Some(chat), Ok(Some(m))) = (h.chat(chat_jid), h.store.message(chat_jid, id)) else { return };
+    let (chat, m) = (h.chat(chat_jid)?, h.store.message(chat_jid, id).ok()??);
     let now = now();
     let facts = Facts {
         chat: &chat,
@@ -71,10 +87,13 @@ fn arrived(chat_jid: &str, id: &str, mentions_me: bool, cx: &mut App) {
         now,
         hour: chrono::Timelike::hour(&crate::ui::fmt::local(now)),
     };
+    // It may have been deleted again while it was on its way.
+    (!m.deleted && should_notify(cx.settings(), &facts)).then_some((chat, m))
+}
+
+fn arrived(chat_jid: &str, id: &str, mentions_me: bool, cx: &mut App) {
+    let Some((chat, m)) = worth(chat_jid, id, mentions_me, cx) else { return };
     let s = cx.settings();
-    if !should_notify(s, &facts) {
-        return;
-    }
     let hidden = !s.notify_preview || s.discreet || chat.locked;
     let what = if m.text.is_empty() { m.kind.label().to_owned() } else { name_mentions(&m.text, &m.detail.mentions) };
     let (title, body) = match (hidden, chat.is_group()) {
@@ -90,8 +109,9 @@ fn reacted(chat_jid: &str, id: &str, who: &str, emoji: &str, cx: &mut App) {
     let h = hub.read(cx);
     let s = cx.settings();
     let Some(chat) = h.chat(chat_jid) else { return };
-    let quiet = !s.notify || !s.notify_reactions || chat.is_muted(now()) || chat.alert == AlertRule::Never || h.open_chat() == Some(chat_jid);
-    if quiet || emoji.is_empty() {
+    let now = now();
+    let hour = chrono::Timelike::hour(&crate::ui::fmt::local(now));
+    if emoji.is_empty() || h.open_chat() == Some(chat_jid) || !should_notify_reaction(s, &chat, now, hour) {
         return;
     }
     let hidden = !s.notify_preview || s.discreet || chat.locked;
@@ -163,6 +183,21 @@ mod tests {
         assert!(!ask(&s, &c, "hi", false, 23));
         c.alert = AlertRule::Always;
         assert!(ask(&s, &c, "hi", false, 23));
+        assert!(should_notify_reaction(&s, &c, 100, 23));
+        c.alert = AlertRule::MentionsOnly;
+        assert!(!ask(&s, &c, "hi", true, 23) && ask(&s, &c, "hi", true, 12));
+    }
+
+    #[test]
+    fn reactions_are_as_quiet_as_messages() {
+        let s = Settings { focus_hours: true, focus_from: 22, focus_to: 7, ..Default::default() };
+        let c = chat();
+        assert!(should_notify_reaction(&s, &c, 100, 12));
+        assert!(!should_notify_reaction(&s, &c, 100, 23));
+        for quiet in [Chat { archived: true, ..chat() }, Chat { muted_until: i64::MAX, ..chat() }, Chat { alert: AlertRule::Never, ..chat() }] {
+            assert!(!should_notify_reaction(&s, &quiet, 100, 12));
+        }
+        assert!(!should_notify_reaction(&Settings { notify_groups: false, ..Default::default() }, &c, 100, 12));
     }
 
     #[test]
