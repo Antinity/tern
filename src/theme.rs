@@ -38,7 +38,7 @@ choice!(Wallpaper { #[default] Doodle = "Doodle", Dots = "Dots", Grid = "Grid", 
 choice!(ComposerStyle { #[default] Capsule = "Capsule", Boxed = "Boxed", Flush = "Flush" });
 choice!(ListStyle { #[default] Inset = "Inset", Edge = "Edge to edge", Cards = "Cards" });
 choice!(NavStyle { #[default] Rail = "Icon rail", Labels = "Labels", Bottom = "Bottom bar" });
-choice!(Controls { #[default] Mac = "macOS", Windows = "Windows" });
+choice!(Controls { #[default] Windows = "Windows", Mac = "macOS" });
 choice!(TypingStyle { #[default] Bounce = "Bounce", Pulse = "Pulse", Wave = "Wave", Text = "Text only" });
 choice!(
     /// How something enters.
@@ -145,7 +145,7 @@ impl Style {
             composer: ComposerStyle::Capsule,
             list: ListStyle::Inset,
             nav: NavStyle::Rail,
-            controls: Controls::Mac,
+            controls: Controls::Windows,
             coloured_names: true,
             big_emoji: true,
             translucent: false,

@@ -156,6 +156,10 @@ fn run() -> anyhow::Result<()> {
             window
                 .update(cx, |_, window, cx| {
                     apply_window_settings(&settings, window);
+                    window.on_window_should_close(cx, |window, cx| {
+                        ui::shell::close_window(window, cx);
+                        false
+                    });
                     tray::install(window, instance, cx);
                     ui::dialogs::install_reminders(window, cx);
                     ui::dialogs::install_reminders(window, cx);

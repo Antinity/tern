@@ -30,7 +30,7 @@ use crate::ui::info::Page;
 use crate::ui::kit::*;
 use crate::ui::nav::{Menu, MenuAt, Toast};
 use crate::ui::picker::{Picked, Picker};
-use crate::ui::shell::{BAR, captions_width};
+use crate::ui::shell::{BAR, chat_captions_width};
 use crate::ui::{dialogs, extras, fmt, nav};
 use crate::wa::Command;
 
@@ -1008,7 +1008,7 @@ impl Conversation {
             .flex_none()
             .w_full()
             .pl(px(if narrow { 6. } else { 10. }))
-            .pr(px(10.) + captions_width(cx))
+            .pr(px(10.) + chat_captions_width(cx))
             .gap(px(4.))
             .bg(t.panel)
             .border_b_1()

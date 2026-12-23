@@ -76,7 +76,7 @@ pub fn ticks(status: Delivery, look: &Look) -> Option<AnyElement> {
                 Delivery::Delivered => "Delivered",
                 _ => "Read",
             };
-            Some(div().flex_none().font_weight(FontWeight::MEDIUM).text_color(t.text3).child(word).into_any_element())
+            Some(div().flex_none().font_weight(FontWeight::MEDIUM).text_color(t.text3).child(format!("{word} ·")).into_any_element())
         }
     }
 }

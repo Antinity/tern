@@ -389,7 +389,7 @@ pub fn window_frame(window: &Window, cx: &App) -> Div {
     let look = cx.look();
     let t = &look.t;
     let mac = look.a.controls == Controls::Mac;
-    let close = |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| nav::shell(window, cx, |s, window, cx| s.close_window(window, cx));
+    let close = |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| crate::ui::shell::close_window(window, cx);
     let light = |id: &'static str, label: &'static str, color: u32, glyph: &'static str| {
         div()
             .id(id)
@@ -436,9 +436,9 @@ pub fn window_frame(window: &Window, cx: &App) -> Div {
         let max = if window.is_maximized() { "copy-simple" } else { "square" };
         bar.items_start().justify_end().child(
             row()
-                .child(caption("minimise", "Minimise", "minus", WindowControlArea::Min).on_click(|_, window, _| window.minimize_window()))
-                .child(caption("maximise", "Maximise", max, WindowControlArea::Max).on_click(|_, window, _| window.zoom_window()))
-                .child(caption("close", "Close", "x", WindowControlArea::Close).on_click(close)),
+                .child(caption("minimise", "Minimise", "minus", WindowControlArea::Min))
+                .child(caption("maximise", "Maximise", max, WindowControlArea::Max))
+                .child(caption("close", "Close", "x", WindowControlArea::Close)),
         )
     };
     col().size_full().bg(t.window).child(bar)

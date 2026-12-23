@@ -351,46 +351,36 @@ impl Shell {
             .group("lights")
             .gap(px(8.))
             .occlude()
-            .child(dot("close", "Close", 0xff5f57, "x-bold").on_click(cx.listener(|this, _, window, cx| this.close_window(window, cx))))
+            .child(dot("close", "Close", 0xff5f57, "x-bold").on_click(|_, window, cx| close_window(window, cx)))
             .child(dot("minimise", "Minimise", 0xfebc2e, "minus-bold").on_click(|_, window, _| window.minimize_window()))
             .child(dot("zoom", "Zoom", 0x28c840, "arrows-out-simple-bold").on_click(|_, window, _| window.zoom_window()))
     }
 
+    /// Minimise, maximise and close as Windows has them. Windows itself acts on these areas, which is
+    /// also what shows the snap layouts of Windows 11 over the middle one, so they need no handlers.
     fn captions(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.look().t.clone();
         let one = |id: &'static str, label: &'static str, glyph: &'static str, area: WindowControlArea| {
+            let close = area == WindowControlArea::Close;
             div()
                 .id(id)
+                .group(id)
+                .relative()
                 .w(px(46.))
                 .h(px(34.))
-                .flex()
-                .items_center()
-                .justify_center()
                 .occlude()
                 .window_control_area(area)
                 .role(Role::Button)
                 .aria_label(label)
-                .hover(move |s| if area == WindowControlArea::Close { s.bg(gpui::rgb(0xc42b1c)) } else { s.bg(t.press) })
-                .child(icon(glyph, 13., t.text2))
+                .hover(move |s| if close { s.bg(gpui::rgb(0xc42b1c)) } else { s.bg(t.press) })
+                // A glyph cannot change its colour with the button, so close has a second, white one.
+                .child(centred(icon(glyph, 12., t.text2)).when(close, |el| el.group_hover(id, |s| s.opacity(0.))))
+                .when(close, |el| el.child(centred(icon(glyph, 12., gpui::white())).opacity(0.).group_hover(id, |s| s.opacity(1.))))
         };
         row()
-            .child(one("minimise", "Minimise", "minus", WindowControlArea::Min).on_click(|_, window, _| window.minimize_window()))
-            .child(
-                one("maximise", "Maximise", if window.is_maximized() { "copy-simple" } else { "square" }, WindowControlArea::Max)
-                    .on_click(|_, window, _| window.zoom_window()),
-            )
-            .child(
-                one("close", "Close", "x", WindowControlArea::Close)
-                    .on_click(cx.listener(|this, _, window, cx| this.close_window(window, cx))),
-            )
-    }
-
-    /// Closing hides to the tray when that is wanted, so messages keep arriving.
-    pub fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if cx.settings().close_to_tray && crate::platform::hide_window(window) {
-            return;
-        }
-        cx.quit();
+            .child(one("minimise", "Minimise", "minus", WindowControlArea::Min))
+            .child(one("maximise", "Maximise", if window.is_maximized() { "copy-simple" } else { "square" }, WindowControlArea::Max))
+            .child(one("close", "Close", "x", WindowControlArea::Close))
     }
 
     fn nav_items(&self, cx: &App) -> Vec<(Pane, &'static str, &'static str, u32)> {
@@ -403,8 +393,11 @@ impl Shell {
         ]
     }
 
-    fn nav_button(&self, pane: Pane, glyph: &str, label: &'static str, badge: u32, wide: bool, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.look().t.clone();
+    fn nav_button(&self, pane: Pane, glyph: &str, label: &'static str, badge: u32, wide: bool, on_rail: bool, cx: &mut Context<Self>) -> AnyElement {
+        let mut t = cx.look().t.clone();
+        if on_rail {
+            for_rail(&mut t);
+        }
         let on = self.pane == pane;
         let name = if on { format!("{glyph}-fill") } else { glyph.to_owned() };
         let number = Pane::ORDER.iter().position(|p| *p == pane).map(|i| format!("Ctrl+{}", i + 1));
@@ -442,11 +435,11 @@ impl Shell {
 
     fn rail(&self, wide: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let look = cx.look().clone();
-        let t = look.t.clone();
+        let mut t = look.t.clone();
+        for_rail(&mut t);
         let mac = look.a.controls == Controls::Mac;
         let me = cx.hub().read(cx).me.clone();
         let face = cx.hub().read(cx).store.contact(&me.jid).ok().flatten().and_then(|c| c.avatar);
-        // Slack's rail is dark in a light theme; everything on it follows.
         col()
             .flex_none()
             .h_full()
@@ -455,14 +448,20 @@ impl Shell {
             .border_r_1()
             .border_color(t.line)
             .window_control_area(WindowControlArea::Drag)
-            .child(row().h(px(BAR)).flex_none().map(|el| if wide { el.pl(px(16.)) } else { el.justify_center() }).when(mac, |el| el.child(self.lights(cx))))
+            .child(
+                row()
+                    .h(px(if mac { BAR } else { 12. }))
+                    .flex_none()
+                    .map(|el| if wide { el.pl(px(16.)) } else { el.justify_center() })
+                    .when(mac, |el| el.child(self.lights(cx))),
+            )
             .child(
                 col()
                     .id("nav")
                     .gap(px(4.))
                     .px(px(if wide { 10. } else { 11. }))
                     .role(Role::TabList)
-                    .children(self.nav_items(cx).into_iter().map(|(p, g, l, n)| self.nav_button(p, g, l, n, wide, cx))),
+                    .children(self.nav_items(cx).into_iter().map(|(p, g, l, n)| self.nav_button(p, g, l, n, wide, true, cx))),
             )
             .child(grow())
             .child(
@@ -471,7 +470,7 @@ impl Shell {
                     .px(px(if wide { 10. } else { 11. }))
                     .pb(px(12.))
                     .when(!wide, |el| el.items_center())
-                    .child(self.nav_button(Pane::Settings, "gear-six", "Settings", 0, wide, cx))
+                    .child(self.nav_button(Pane::Settings, "gear-six", "Settings", 0, wide, true, cx))
                     .child(
                         row()
                             .id("me")
@@ -485,7 +484,7 @@ impl Shell {
                             .aria_label("Your profile")
                             .when(!wide, |el| el.tooltip(tip("Your profile", None)))
                             .child(avatar(&me.jid, &me.name, face.as_deref(), 32.))
-                            .when(wide, |el| el.child(grow().overflow_hidden().whitespace_nowrap().text_ellipsis().child(shown(&me.name, cx))))
+                            .when(wide, |el| el.child(grow().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(t.text).child(shown(&me.name, cx))))
                             .on_click(cx.listener(|this, _, window, cx| this.open_settings(Section::Account, window, cx))),
                     ),
             )
@@ -504,7 +503,7 @@ impl Shell {
             .border_t_1()
             .border_color(t.line)
             .role(Role::TabList)
-            .children(items.into_iter().map(|(p, g, l, n)| self.nav_button(p, g, l, n, false, cx)))
+            .children(items.into_iter().map(|(p, g, l, n)| self.nav_button(p, g, l, n, false, false, cx)))
     }
 
     fn list_column(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -810,10 +809,43 @@ impl Render for Shell {
             )
             .when(look.a.controls == Controls::Windows, |el| el.child(div().absolute().top_0().right_0().child(self.captions(window, cx))))
             .child(self.layers.clone())
-            .when_some(self.ringing(cx), |el, call| el.child(div().absolute().top(px(14.)).right(px(14.)).child(call)))
+            .when_some(self.ringing(cx), |el, call| el.child(div().absolute().top(px(if look.a.controls == Controls::Windows { 46. } else { 14. })).right(px(14.)).child(call)))
             .child(canvas(|_, _, _| {}, |_, _, _, _| {}).absolute())
             .into_any_element()
     }
+}
+
+/// Closing hides to the tray when that is wanted, so messages keep arriving. Every way of closing the
+/// window comes here: its buttons, Alt+F4 and the taskbar.
+pub fn close_window(window: &mut Window, cx: &mut App) {
+    if cx.settings().close_to_tray && crate::platform::hide_window(window) {
+        return;
+    }
+    cx.quit();
+}
+
+/// Slack's rail is dark in a light theme. What stands on such a rail is drawn in white.
+fn for_rail(t: &mut crate::theme::Tokens) {
+    if crate::theme::contrast(t.rail, t.text) < 4.5 {
+        let white = gpui::white();
+        t.text = white;
+        t.text2 = white.opacity(0.78);
+        t.accent_ink = white;
+        t.accent = white;
+        t.hover = white.opacity(0.1);
+        t.selected = white.opacity(0.2);
+        t.line = white.opacity(0.12);
+    }
+}
+
+fn centred(child: impl IntoElement) -> gpui::Div {
+    div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().child(child)
+}
+
+/// [`captions_width`] for the conversation, which is not the rightmost column while a panel is open.
+pub fn chat_captions_width(cx: &App) -> Pixels {
+    let panel = cx.global::<ShellGlobal>().0.upgrade().is_some_and(|s| s.read(cx).info.is_some());
+    if panel { px(0.) } else { captions_width(cx) }
 }
 
 /// Space the header of the rightmost column leaves for the window buttons.
