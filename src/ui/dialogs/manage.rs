@@ -235,7 +235,7 @@ impl Folders {
                                 cx,
                             )
                         }))
-                        .child(icon("caret-right", 14., t.text3))
+                        .child(icon("caret-right", 13., t.text3).mr(px(-3.)))
                     })
                     .on_click(cx.listener(move |this, _, window, cx| match &single {
                         Some(chat) => this.toggle(id, chat, !on, cx),
