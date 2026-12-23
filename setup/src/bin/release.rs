@@ -53,6 +53,8 @@ fn keygen(private: &Path, public: &Path) -> Result<()> {
     }
     let made = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).map_err(|_| wrong("Windows gave no random numbers"))?;
     let key = Ed25519KeyPair::from_pkcs8(made.as_ref()).map_err(|e| wrong(e.to_string()))?;
+    // It has a folder of its own, which is not there the first time.
+    private.parent().map_or(Ok(()), fs::create_dir_all)?;
     for (file, half) in [(private, made.as_ref()), (public, key.public_key().as_ref())] {
         writeln!(File::create_new(file)?, "{}", BASE64_STANDARD.encode(half))?;
     }
@@ -120,7 +122,7 @@ mod tests {
     #[test]
     fn a_key_is_made_once() {
         let dir = Temp::new("keys");
-        let [private, public, other] = ["private", "public", "other"].map(|n| dir.0.join(n));
+        let [private, public, other] = [".tern/private", "public", "other"].map(|n| dir.0.join(n));
         keygen(&private, &public).unwrap();
         let before = (fs::read(&private).unwrap(), fs::read(&public).unwrap());
         assert!(keygen(&private, &other).is_err() && keygen(&other, &public).is_err());
