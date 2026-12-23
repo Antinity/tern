@@ -364,10 +364,9 @@ fn fire_due(window: &mut Window, cx: &mut App) {
             let h = hub.read(cx);
             (h.name(&r.chat), h.chat(&r.chat).is_some_and(|c| c.locked))
         };
-        let s = cx.settings();
-        let hidden = locked || s.discreet;
+        let hidden = locked || cx.settings().discreet;
         let short: String = r.text.replace('\n', " ").chars().take(90).collect();
-        let (title, body) = if hidden || !s.notify_preview {
+        let (title, body) = if crate::notify::hides(&r.chat, cx) {
             ("Reminder".to_owned(), "About a message".to_owned())
         } else {
             (format!("Reminder: {name}"), short.clone())

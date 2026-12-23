@@ -73,6 +73,17 @@ pub fn parse_tag(tag: &str) -> Option<(&str, &str)> {
     tag.split_once('\n')
 }
 
+/// Whether a notification may not say who it is about and what was said.
+pub fn hides(chat: &str, cx: &App) -> bool {
+    let hub = cx.hub();
+    let hub = hub.read(cx);
+    must_hide(cx.settings(), hub.chat(chat).is_some_and(|c| c.locked), hub.locked)
+}
+
+fn must_hide(s: &Settings, locked_chat: bool, locked_tern: bool) -> bool {
+    !s.notify_preview || s.discreet || locked_chat || locked_tern
+}
+
 /// The message, when it is worth interrupting for.
 pub fn worth(chat_jid: &str, id: &str, mentions_me: bool, cx: &App) -> Option<(Arc<Chat>, Message)> {
     let hub = cx.hub();
@@ -93,8 +104,7 @@ pub fn worth(chat_jid: &str, id: &str, mentions_me: bool, cx: &App) -> Option<(A
 
 fn arrived(chat_jid: &str, id: &str, mentions_me: bool, cx: &mut App) {
     let Some((chat, m)) = worth(chat_jid, id, mentions_me, cx) else { return };
-    let s = cx.settings();
-    let hidden = !s.notify_preview || s.discreet || chat.locked;
+    let hidden = hides(chat_jid, cx);
     let what = if m.text.is_empty() { m.kind.label().to_owned() } else { name_mentions(&m.text, &m.detail.mentions) };
     let (title, body) = match (hidden, chat.is_group()) {
         (true, _) => ("Tern".to_owned(), "New message".to_owned()),
@@ -114,7 +124,7 @@ fn reacted(chat_jid: &str, id: &str, who: &str, emoji: &str, cx: &mut App) {
     if emoji.is_empty() || h.open_chat() == Some(chat_jid) || !should_notify_reaction(s, &chat, now, hour) {
         return;
     }
-    let hidden = !s.notify_preview || s.discreet || chat.locked;
+    let hidden = hides(chat_jid, cx);
     let (title, body) =
         if hidden { ("Tern".to_owned(), "New reaction".to_owned()) } else { (h.name(who), format!("Reacted {emoji} to your message")) };
     show(tag(chat_jid, id), title, body, false, cx);
@@ -186,6 +196,15 @@ mod tests {
         assert!(should_notify_reaction(&s, &c, 100, 23));
         c.alert = AlertRule::MentionsOnly;
         assert!(!ask(&s, &c, "hi", true, 23) && ask(&s, &c, "hi", true, 12));
+    }
+
+    #[test]
+    fn a_locked_tern_names_nobody() {
+        let s = Settings::default();
+        assert!(!must_hide(&s, false, false));
+        assert!(must_hide(&s, false, true) && must_hide(&s, true, false));
+        assert!(must_hide(&Settings { notify_preview: false, ..Default::default() }, false, false));
+        assert!(must_hide(&Settings { discreet: true, ..Default::default() }, false, false));
     }
 
     #[test]
