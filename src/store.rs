@@ -36,15 +36,23 @@ CREATE TABLE IF NOT EXISTS messages(
 CREATE INDEX IF NOT EXISTS messages_page ON messages(chat, ts, id);
 CREATE INDEX IF NOT EXISTS messages_starred ON messages(starred) WHERE starred = 1;
 CREATE INDEX IF NOT EXISTS messages_kind ON messages(chat, kind, ts);
+CREATE INDEX IF NOT EXISTS messages_hidden ON messages(sender) WHERE sender LIKE '%@lid';
+CREATE INDEX IF NOT EXISTS messages_expiring ON messages(ts + json_extract(detail, '$.ephemeral'))
+  WHERE json_extract(detail, '$.ephemeral') IS NOT NULL;
+CREATE INDEX IF NOT EXISTS messages_file ON messages(json_extract(detail, '$.media.path'))
+  WHERE json_extract(detail, '$.media.path') IS NOT NULL;
 CREATE TABLE IF NOT EXISTS reactions(
   chat TEXT NOT NULL, id TEXT NOT NULL, sender TEXT NOT NULL, emoji TEXT NOT NULL,
   ts INTEGER NOT NULL, PRIMARY KEY(chat, id, sender)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS reactions_hidden ON reactions(sender) WHERE sender LIKE '%@lid';
 CREATE TABLE IF NOT EXISTS votes(
   chat TEXT NOT NULL, id TEXT NOT NULL, voter TEXT NOT NULL, options TEXT NOT NULL,
   ts INTEGER NOT NULL, PRIMARY KEY(chat, id, voter)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS votes_hidden ON votes(voter) WHERE voter LIKE '%@lid';
 CREATE TABLE IF NOT EXISTS receipts(
   chat TEXT NOT NULL, id TEXT NOT NULL, who TEXT NOT NULL, status INTEGER NOT NULL,
   ts INTEGER NOT NULL, PRIMARY KEY(chat, id, who, status)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS receipts_hidden ON receipts(who) WHERE who LIKE '%@lid';
 CREATE TABLE IF NOT EXISTS edits(
   chat TEXT NOT NULL, id TEXT NOT NULL, ts INTEGER NOT NULL, text TEXT NOT NULL,
   PRIMARY KEY(chat, id, ts)) WITHOUT ROWID;
@@ -646,8 +654,9 @@ impl Store {
     /// Messages whose disappearing timer has run out.
     pub fn purge_expired(&self) -> Result<usize> {
         Ok(self.db.lock().execute(
-            "DELETE FROM messages WHERE detail LIKE '%\"ephemeral\":%' AND starred = 0 \
-             AND ts + json_extract(detail, '$.ephemeral') < ?1",
+            // Written like the index `messages_expiring`, which this runs on every minute.
+            "DELETE FROM messages WHERE json_extract(detail, '$.ephemeral') IS NOT NULL \
+             AND ts + json_extract(detail, '$.ephemeral') < ?1 AND starred = 0",
             [now()],
         )?)
     }
@@ -1094,8 +1103,14 @@ impl Tx<'_> {
             }
             self.exec("DELETE FROM chats WHERE jid = ?1", [lid])?;
         }
-        self.exec("UPDATE messages SET sender = ?2 WHERE sender = ?1", params![lid, pn])?;
-        self.exec("UPDATE OR REPLACE reactions SET sender = ?2 WHERE sender = ?1", params![lid, pn])?;
+        // A big group teaches hundreds of these at once. The second condition is the one of the
+        // indexes that hold only the hidden ids, so none of them reads the whole archive.
+        for (table, person) in [("messages", "sender"), ("reactions", "sender"), ("votes", "voter"), ("receipts", "who")] {
+            self.exec(
+                &format!("UPDATE OR REPLACE {table} SET {person} = ?2 WHERE {person} = ?1 AND {person} LIKE '%@lid'"),
+                params![lid, pn],
+            )?;
+        }
         self.exec(
             "INSERT INTO contacts(jid, saved_name, push_name, about, avatar, avatar_id, avatar_at) \
              SELECT ?2, saved_name, push_name, about, avatar, avatar_id, avatar_at FROM contacts WHERE jid = ?1 \
@@ -1242,6 +1257,29 @@ mod tests {
     }
 
     #[test]
+    fn rare_rows_are_found_by_index() {
+        let s = store();
+        let plan = |sql: &str| -> String {
+            let db = s.db.lock();
+            let mut q = db.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let rows = q.query_map([], |r| r.get::<_, String>(3)).unwrap();
+            rows.collect::<rusqlite::Result<Vec<_>>>().unwrap().join("; ")
+        };
+        for (sql, index) in [
+            ("UPDATE messages SET sender = 'b' WHERE sender = 'a' AND sender LIKE '%@lid'", "messages_hidden"),
+            ("UPDATE receipts SET who = 'b' WHERE who = 'a' AND who LIKE '%@lid'", "receipts_hidden"),
+            (
+                "DELETE FROM messages WHERE json_extract(detail, '$.ephemeral') IS NOT NULL \
+                 AND ts + json_extract(detail, '$.ephemeral') < 5 AND starred = 0",
+                "messages_expiring",
+            ),
+            ("SELECT chat, COUNT(*) FROM messages WHERE json_extract(detail, '$.media.path') IS NOT NULL GROUP BY chat", "messages_file"),
+        ] {
+            assert!(plan(sql).contains(index), "{sql}: {}", plan(sql));
+        }
+    }
+
+    #[test]
     fn deleted_messages_keep_or_lose_their_text() {
         let s = store();
         s.insert(&msg(A, "1", 1, "secret"), false, false).unwrap();
@@ -1250,6 +1288,102 @@ mod tests {
         s.revoke(A, "2", false).unwrap();
         assert_eq!(s.message(A, "1").unwrap().unwrap().text, "secret");
         assert_eq!(s.message(A, "2").unwrap().unwrap().text, "");
+    }
+
+    /// How long the screens' queries take on a large archive. Run it with
+    /// `cargo tst big_archive -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "writes half a million messages"]
+    fn big_archive_timings() {
+        let dir = std::env::temp_dir().join(format!("tern-big-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let time = |what: &str, work: &mut dyn FnMut() -> usize| {
+            let start = std::time::Instant::now();
+            let found = work();
+            println!("{what}: {:.1} ms ({found})", start.elapsed().as_secs_f64() * 1e3);
+        };
+        let s = Store::open(&dir.join("archive.db")).unwrap();
+        let mut seed = 1u64;
+        let mut dice = move |n: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        };
+        let chat_of = |c: u64| if c < 150 { format!("{}@s.whatsapp.net", 15_550_000_000 + c) } else { format!("{}@g.us", 120_363_000_000 + c) };
+        let common = ["friday", "the", "and", "tomorrow", "meeting", "lunch", "a", "photo", "from", "yes"];
+        time("write 500 000 messages in 200 chats", &mut || {
+            for block in 0..1000u64 {
+                s.batch(|tx| {
+                    for i in 0..500 {
+                        let n = block * 500 + i;
+                        // One chat holds a fifth of everything, as a busy group does.
+                        let chat = chat_of(if n % 5 == 0 { 199 } else { dice(200) });
+                        let text: Vec<String> =
+                            (0..8).map(|w| if w % 3 == 0 { common[dice(10) as usize].to_owned() } else { format!("word{}", dice(20_000)) }).collect();
+                        let sender = if chat.ends_with("@g.us") { format!("{}@lid", 900_000_000 + dice(3000)) } else { chat.clone() };
+                        let media = n % 10 == 0;
+                        tx.insert(&NewMessage {
+                            id: format!("3EB0{n:016X}"),
+                            sender,
+                            from_me: n % 3 == 0,
+                            ts: 1_700_000_000 + n as i64 * 60,
+                            kind: if media { Kind::Image } else { Kind::Text },
+                            text: text.join(" "),
+                            detail: Detail {
+                                media: media.then(|| Media { size: 100_000, path: Some(format!("C:/media/{n}.jpg")), ..Default::default() }),
+                                ephemeral: if n % 50 == 0 { 4_000_000_000 } else { 0 },
+                                ..Default::default()
+                            },
+                            thumb: media.then(|| vec![7; 1000]),
+                            raw: Some(vec![9; 150]),
+                            chat,
+                            ..Default::default()
+                        })?;
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            }
+            500_000
+        });
+        let busy = chat_of(199);
+        for round in ["first", "again"] {
+            println!("-- {round}");
+            time("list chats", &mut || s.chats("").unwrap().len());
+            time("open a chat (80 messages)", &mut || s.page_before(&busy, None, 80).unwrap().len());
+            time("jump to an old message (page_from, 5000)", &mut || s.page_from(&busy, 1_700_000_000).unwrap().len());
+            let everywhere = SearchFilter::default();
+            let here = SearchFilter { chat: Some(busy.clone()), ..Default::default() };
+            time("search a rare word", &mut || s.search("word1234", &everywhere, 60).unwrap().len());
+            time("search a common word", &mut || s.search("friday", &everywhere, 60).unwrap().len());
+            time("search one letter", &mut || s.search("w", &everywhere, 60).unwrap().len());
+            time("search a common word in one chat", &mut || s.search("friday", &here, 500).unwrap().len());
+            time("gallery", &mut || s.gallery(&busy, &[Kind::Image, Kind::Video, Kind::Gif], 1000).unwrap().len());
+            time("links", &mut || s.links(&busy, 3000).unwrap().len());
+            time("starred", &mut || s.starred().unwrap().len());
+        }
+        time("statistics of the busiest chat", &mut || s.stats(&busy).unwrap().total as usize);
+        time("storage by chat", &mut || s.storage().unwrap().len());
+        let mut learn = |s: &Store, from: u64, many: u64| {
+            time(&format!("learn {many} phone numbers"), &mut || {
+                (from..from + many)
+                    .filter(|n| s.learn_alias(&format!("{}@lid", 900_000_000 + n), &format!("{}@s.whatsapp.net", 316_000_000 + n)).unwrap())
+                    .count()
+            });
+            time("look for expired messages", &mut || {
+                s.purge_expired().unwrap();
+                0
+            });
+        };
+        learn(&s, 0, 100);
+        println!("-- without the indexes on hidden and expiring rows");
+        for index in ["messages_hidden", "messages_expiring"] {
+            s.exec(&format!("DROP INDEX {index}"), []).unwrap();
+        }
+        learn(&s, 100, 10);
+        drop(s);
+        println!("archive: {} MB", std::fs::metadata(dir.join("archive.db")).unwrap().len() / 1_000_000);
+        time("open the archive", &mut || Store::open(&dir.join("archive.db")).unwrap().chats("").unwrap().len());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
