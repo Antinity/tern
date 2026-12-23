@@ -43,7 +43,7 @@ impl SettingsPane {
             (None, _) => "Bring any other set, such as Meta's or Samsung's".into(),
         };
         section("Emoji", cx)
-            .row(col().p(px(10.)).gap(px(8.)).children(rows))
+            .row(col().p(px(8.)).gap(px(8.)).children(rows))
             .row(setting("Your own emoji", own, button("emoji-file", "Choose…").small().on_open(choose), cx))
             .note("Apple's and Meta's artwork belongs to them, so Tern does not include or download it, but a copy you have is welcome here. What a set lacks is drawn from Twemoji.")
             .into_any_element()
@@ -78,7 +78,9 @@ fn set_tile(set: EmojiSet, on: bool, cx: &App) -> AnyElement {
     let look = tile(("emoji-set", set as usize), set.label(), on, cx)
         .flex_1()
         .min_w_0()
-        .p(px(10.))
+        // Like every tile: what is in it, not its frame, starts where the other rows do.
+        .px(px(4.))
+        .py(px(6.))
         .gap(px(6.))
         .items_start()
         .when(!ready, |el| el.cursor_default())
