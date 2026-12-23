@@ -25,8 +25,8 @@
 Tern is for people who want WhatsApp on a PC without a browser engine, and who want to decide for themselves
 what it looks like. It links to your phone as a companion device, as WhatsApp Web does, and is one program
 file that draws its own window with [GPUI](https://crates.io/crates/gpui), the toolkit of the Zed editor.
-Its window is up in about 0.7 seconds, one second the first time, and it takes about 150 MB of private memory
-(measured on a laptop with 8 cores, with the made-up account). The download is 22 MB.
+Its window is up in about a second, and it takes about 150 MB of private memory (measured on a laptop with
+8 cores, with the made-up account). The download is 22 MB.
 
 > [!IMPORTANT]
 > Tern is unofficial. WhatsApp does not support other clients and may restrict accounts that use one.
