@@ -509,6 +509,7 @@ impl Live {
                 // The stored text is the edited one, the raw message is not.
                 (Kind::Text, None) => Some(wa::Message::text(source.text.clone())),
                 (Kind::Text, Some(_)) if source.edited => Some(wa::Message::text(source.text.clone())),
+                (_, Some(raw)) if source.edited => raw.media_with_caption(&source.text),
                 (_, raw) => raw,
             };
             let Some(message) = message else {

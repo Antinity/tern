@@ -216,9 +216,14 @@ async fn mentions_and_replies_in_groups_are_for_me() {
     context.mentioned_jid = vec![ME.into()];
     f.receive(GROUP, MAYA, None, "A", 100, wa::Message::text_with_context("@15550000001 look", context));
     f.receive(GROUP, MAYA, None, "B", 101, wa::Message::text("no"));
+    // Somebody whose number is not known must not be shown with a made-up one.
+    let mut context = wa::ContextInfo::default();
+    context.mentioned_jid = vec!["777000111@lid".into()];
+    f.receive(GROUP, MAYA, None, "C", 102, wa::Message::text_with_context("@777000111 hi", context));
+    assert_eq!(f.message(GROUP, "C").detail.mentions, [("777000111".to_owned(), "Unknown contact".to_owned())]);
     let flags: Vec<bool> =
         f.drain().into_iter().filter_map(|e| if let Out::Arrived { mentions_me, .. } = e { Some(mentions_me) } else { None }).collect();
-    assert_eq!(flags, [true, false]);
+    assert_eq!(flags, [true, false, false]);
     assert_eq!(f.app.store.chat(ME, GROUP).unwrap().unwrap().mentions, 1);
 }
 

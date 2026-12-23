@@ -404,18 +404,12 @@ impl Live {
             mine = quote.from_me && ChatKind::of(chat) == ChatKind::Group;
         }
         for (user, name) in &mut detail.mentions {
-            let jid = self.person(user);
+            let server = if name == convert::HIDDEN { "lid" } else { "s.whatsapp.net" };
+            let jid = self.store.canonical(&format!("{user}@{server}"));
             mine |= jid == me;
             *name = self.store.name_of(&jid);
         }
         mine
-    }
-
-    /// Mentions carry only the user part, which is a phone number or a hidden id.
-    fn person(&self, user: &str) -> String {
-        let hidden = format!("{user}@lid");
-        let known = self.store.canonical(&hidden);
-        if known != hidden || hidden == self.me.read().lid { known } else { format!("{user}@s.whatsapp.net") }
     }
 
     fn on_undecryptable(&self, lost: &UndecryptableMessage) {
