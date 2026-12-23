@@ -170,16 +170,19 @@ impl Render for Lock {
                 .items_center()
                 .justify_center()
                 .gap(px(14.))
-                .pb(px(56.))
+                .pb(px(BAR))
                 .child(img("app/tern.png").size(px(72.)).object_fit(ObjectFit::Contain))
                 .child(div().text_size(px(18.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).child("Tern is locked"))
                 .child(frame)
                 .child(
-                    button("unlock", "Unlock")
-                        .primary()
-                        .busy(self.checking)
-                        .disabled(empty || wait > 0)
-                        .on_click(cx.listener(|this, _, window, cx| this.check(window, cx))),
+                    // As wide as the field above it.
+                    col().w(px(260.)).child(
+                        button("unlock", "Unlock")
+                            .primary()
+                            .busy(self.checking)
+                            .disabled(empty || wait > 0)
+                            .on_click(cx.listener(|this, _, window, cx| this.check(window, cx))),
+                    ),
                 )
                 .child(hint(line, cx).h(px(18.)).when(bad, |el| el.text_color(t.danger))),
         )

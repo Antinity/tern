@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, imageops::FilterType};
 use whatsapp_rust::http::{HttpClient, HttpRequest, UreqHttpClient};
-use whatsapp_rust::download::ClientDownloadError;
+use whatsapp_rust::download::{ClientDownloadError, DownloadLimits};
 use whatsapp_rust::wacore::download::Downloadable;
 use whatsapp_rust::{MediaRetryResult, MediaReuploadRequest, ProfilePictureLookup, ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType};
 
@@ -18,6 +18,10 @@ const COPY_LIMIT: u64 = 64_000_000;
 /// The upload holds the whole file in memory.
 const SEND_LIMIT: u64 = 512_000_000;
 const DAY: i64 = 86_400;
+/// More than any camera makes. A small file can claim to hold a picture that fills the memory.
+const PIXELS: u64 = 250_000_000;
+/// The same for pictures of web pages, which nobody here chose.
+const PAGE_PIXELS: u64 = 40_000_000;
 
 /// A file ready to be filed and sent.
 pub struct Prepared {
@@ -72,7 +76,7 @@ pub fn prepare(upload: Upload, dir: &Path, id: &str) -> Result<Prepared> {
             let mime = mime_guess2::from_path(&path).first_raw().unwrap_or("application/octet-stream").to_owned();
             let kind = choose(&mime, as_document);
             let image = if mime.starts_with("image/") {
-                std::fs::File::open(&path).ok().and_then(|f| decode(std::io::BufReader::new(f)).ok())
+                std::fs::File::open(&path).ok().and_then(|f| decode(std::io::BufReader::new(f), PIXELS).ok())
             } else {
                 None
             };
@@ -93,8 +97,8 @@ pub fn prepare(upload: Upload, dir: &Path, id: &str) -> Result<Prepared> {
             if kind == Kind::Video && let Some((width, height, seconds)) = measure_mp4(&path) {
                 (media.width, media.height, media.seconds) = (width, height, seconds);
             }
-            if kind == Kind::Audio && let Ok(samples) = crate::audio::decode(&path) {
-                media.seconds = (samples.len() as f32 / crate::audio::RATE as f32).round() as u32;
+            if kind == Kind::Audio && let Ok(seconds) = crate::audio::seconds(&path) {
+                media.seconds = seconds;
             }
             let image = image.as_ref();
             Ok(Prepared {
@@ -129,7 +133,7 @@ fn photo(image: DynamicImage, caption: String, dir: &Path, id: &str) -> Result<P
 fn sticker(path: &Path, dir: &Path, id: &str) -> Result<Prepared> {
     let bytes = std::fs::read(path).say("The sticker could not be opened. It may have been moved or deleted.")?;
     let animated = bytes.starts_with(b"RIFF") && bytes.get(12..16) == Some(b"VP8X") && bytes.get(20).is_some_and(|f| f & 2 != 0);
-    let image = decode(Cursor::new(&bytes))?;
+    let image = decode(Cursor::new(&bytes), PIXELS)?;
     let ready = image::guess_format(&bytes).ok() == Some(ImageFormat::WebP) && image.width() <= 512 && image.height() <= 512;
     let (bytes, width, height) = if ready {
         (bytes, image.width(), image.height())
@@ -156,9 +160,13 @@ fn sticker(path: &Path, dir: &Path, id: &str) -> Result<Prepared> {
     Ok(Prepared { kind: Kind::Sticker, media, caption: String::new(), thumb: None, wire_thumb: None })
 }
 
-fn decode(source: impl std::io::BufRead + Seek) -> Result<DynamicImage> {
+fn decode(source: impl std::io::BufRead + Seek, most: u64) -> Result<DynamicImage> {
     const UNREADABLE: &str = "The picture could not be read. Save it as a JPEG or PNG and try again.";
     let mut decoder = ImageReader::new(source).with_guessed_format().say(UNREADABLE)?.into_decoder().say(UNREADABLE)?;
+    let (width, height) = decoder.dimensions();
+    if width as u64 * height as u64 > most {
+        bail!("The picture is too large. Make it smaller and try again.");
+    }
     let turn = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut image = DynamicImage::from_decoder(decoder).say(UNREADABLE)?;
     image.apply_orientation(turn);
@@ -197,13 +205,13 @@ fn jpeg(image: &DynamicImage, edge: u32, quality: u8) -> Result<Vec<u8>> {
 }
 
 pub fn link_thumb(bytes: &[u8]) -> Option<Vec<u8>> {
-    jpeg(&decode(Cursor::new(bytes)).ok()?, 300, 75).ok()
+    jpeg(&decode(Cursor::new(bytes), PAGE_PIXELS).ok()?, 300, 75).ok()
 }
 
 /// A centred square for profile and group pictures.
 pub fn square(path: &Path) -> Result<Vec<u8>> {
     let file = std::fs::File::open(path).say("The picture could not be opened. It may have been moved or deleted.")?;
-    let image = decode(std::io::BufReader::new(file))?;
+    let image = decode(std::io::BufReader::new(file), PIXELS)?;
     let edge = image.width().min(image.height());
     let cut = image.crop_imm((image.width() - edge) / 2, (image.height() - edge) / 2, edge, edge);
     jpeg(&cut, 640, 88)
@@ -343,6 +351,27 @@ fn relocate(m: &mut wa::Message, to: Option<String>) -> Option<Vec<u8>> {
     None
 }
 
+/// Marks a file as one from the internet, as browsers do. Windows then asks before it runs a program
+/// and Office opens a document for reading only.
+fn mark_foreign(path: &Path) {
+    let mark = format!("{}:Zone.Identifier", text(path));
+    if let Err(error) = std::fs::write(mark, "[ZoneTransfer]\r\nZoneId=3\r\n") {
+        log::debug!("a file could not be marked: {error}");
+    }
+}
+
+/// Ends once a file has not grown for a minute.
+async fn stands_still(file: &Path) {
+    let size = || std::fs::metadata(file).map_or(0, |m| m.len());
+    let (mut last, mut quiet) = (size(), 0);
+    while quiet < 6 {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let now = size();
+        quiet = if now == last { quiet + 1 } else { 0 };
+        last = now;
+    }
+}
+
 enum Failure {
     /// The servers no longer have the file.
     Gone,
@@ -362,15 +391,20 @@ impl Live {
         if !self.state.lock().downloading.insert(key.clone()) {
             return;
         }
-        let result = self.fetch(&chat, &id).await;
+        // What a message says about the size of its file is up to whoever sent it.
+        let most = self.policy.read().auto_limit + 1_000_000;
+        let limits = if asked { DownloadLimits::default() } else { DownloadLimits::new(most, most) };
+        let result = self.fetch(&chat, &id, limits).await;
         self.state.lock().downloading.remove(&key);
         match result {
             Ok(path) => {
                 self.keep(self.store.update_detail(&chat, &id, |d| {
                     if let Some(media) = &mut d.media {
-                        media.path = Some(path);
+                        media.path = Some(path.clone());
                     }
                 }));
+                // The message may have been deleted meanwhile.
+                self.discard(Ok(vec![path]));
                 self.emit(Out::Messages(chat));
             }
             Err(error) if asked => self.emit(Out::DownloadFailed { chat, id, error: error.to_string() }),
@@ -378,7 +412,7 @@ impl Live {
         }
     }
 
-    async fn fetch(&self, chat: &str, id: &str) -> Result<String> {
+    async fn fetch(&self, chat: &str, id: &str, limits: DownloadLimits) -> Result<String> {
         const GONE: &str = "This file is no longer on WhatsApp's servers. Ask for it to be sent again.";
         let stored = self.keep(self.store.message(chat, id)).flatten().context("This message is no longer here.")?;
         let media = stored.detail.media.context("This message has no file.")?;
@@ -390,8 +424,14 @@ impl Live {
         let client = self.client()?;
         let name = if stored.kind == Kind::Document { media.file_name.as_str() } else { "" };
         let target = self.paths.media().join(local_name(id, &media.mime, name));
-        match self.save(&client, &message, &target).await {
-            Ok(()) => return Ok(text(&target)),
+        let foreign = || {
+            if stored.kind == Kind::Document {
+                mark_foreign(&target);
+            }
+            Ok(text(&target))
+        };
+        match self.save(&client, &message, &target, limits).await {
+            Ok(()) => return foreign(),
             Err(Failure::Gone) => {}
             Err(Failure::Other(error)) => return Err(error),
         }
@@ -406,21 +446,27 @@ impl Live {
             .say("This file has expired and your phone did not answer. Open WhatsApp on your phone and try again.")?;
         let MediaRetryResult::Success { direct_path, .. } = answer else { bail!("{GONE}") };
         relocate(&mut message, Some(direct_path));
-        match self.save(&client, &message, &target).await {
-            Ok(()) => {}
+        match self.save(&client, &message, &target, limits).await {
+            Ok(()) => foreign(),
             Err(Failure::Gone) => bail!("{GONE}"),
-            Err(Failure::Other(error)) => return Err(error),
+            Err(Failure::Other(error)) => Err(error),
         }
-        Ok(text(&target))
     }
 
     /// Streams to a neighbour and renames, so a half-finished file never looks complete.
-    async fn save(&self, client: &Client, message: &wa::Message, target: &Path) -> std::result::Result<(), Failure> {
+    async fn save(&self, client: &Client, message: &wa::Message, target: &Path, limits: DownloadLimits) -> std::result::Result<(), Failure> {
         const DISK: &str = "The file could not be saved. Check that the disk is not full.";
         let file = attachment(message).context("This message has no file.")?;
         let part = PathBuf::from(format!("{}.part", text(target)));
         let writer = std::fs::File::create(&part).say(DISK)?;
-        let result = client.download_to_writer(file, writer, Default::default()).await;
+        // The library waits for a server that went silent for as long as it takes.
+        let result = tokio::select! {
+            result = client.download_to_writer(file, writer, limits) => result,
+            _ = stands_still(&part) => {
+                let _ = std::fs::remove_file(&part);
+                return Err(anyhow!("The download stopped. Check your connection and try again.").into());
+            }
+        };
         match result {
             Ok(writer) => {
                 drop(writer);
@@ -564,6 +610,35 @@ mod tests {
         assert!(send(dir.join("nope.pdf")).contains("could not be opened"));
         std::fs::write(dir.join("empty.pdf"), b"").unwrap();
         assert!(send(dir.join("empty.pdf")).contains("empty"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn pictures_that_would_fill_the_memory_are_refused() {
+        // A valid header is all it takes to claim 60 000 by 60 000 pixels.
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend(60_000u32.to_be_bytes());
+        png.extend(60_000u32.to_be_bytes());
+        png.extend([8, 6, 0, 0, 0]);
+        let sum = png[12..].iter().fold(!0u32, |mut c, b| {
+            c ^= *b as u32;
+            (0..8).for_each(|_| c = if c & 1 == 1 { (c >> 1) ^ 0xedb8_8320 } else { c >> 1 });
+            c
+        });
+        png.extend((!sum).to_be_bytes());
+        png.extend(b"\0\0\0\0IDAT\x35\xaf\x06\x1e");
+        assert!(decode(Cursor::new(&png), PIXELS).unwrap_err().to_string().contains("too large"));
+        assert!(link_thumb(&png).is_none());
+    }
+
+    #[test]
+    fn documents_are_marked_as_foreign() {
+        let dir = folder("foreign");
+        let path = dir.join("setup.exe");
+        std::fs::write(&path, b"MZ").unwrap();
+        mark_foreign(&path);
+        assert!(std::fs::read_to_string(format!("{}:Zone.Identifier", text(&path))).unwrap().contains("ZoneId=3"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"MZ");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

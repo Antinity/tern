@@ -143,9 +143,9 @@ const SECTIONS: [Section; 9] = [
     Section { name: "Flags", icon: "flag" },
 ];
 
-/// Whether the built-in font has it; it knows the emoji up to Unicode 14.
+/// Whether the chosen set or the built-in one has it.
 fn drawable(emoji: &Emoji) -> bool {
-    emoji.unicode_version() <= emojis::UnicodeVersion::new(14, 0)
+    crate::emoji::can_draw(emoji.as_str())
 }
 
 fn groups(section: usize) -> &'static [Group] {
@@ -329,9 +329,6 @@ impl Picker {
             .justify_center()
             .size(px(CELL))
             .rounded(px(8.))
-            .text_size(px(23.))
-            .font_family(EMOJI)
-            .line_height(px(30.))
             .cursor_pointer()
             .role(Role::Button)
             .aria_label(name)
@@ -339,7 +336,7 @@ impl Picker {
             .when(self.at == Some(cell) && self.in_grid, |el| el.border_1().border_color(ring))
             .hover(move |s| s.bg(hover))
             .active(|s| s.opacity(0.6))
-            .children(self.glyph(cell, tone))
+            .children(self.glyph(cell, tone).map(|g| emoji(g, 26.)))
             .on_hover(cx.listener(move |this, over: &bool, _, cx| {
                 if *over && this.at != Some(cell) {
                     this.at = Some(cell);
@@ -410,8 +407,6 @@ impl Picker {
                     .rounded(px(8.))
                     .border_1()
                     .border_color(gpui::transparent_black())
-                    .text_size(px(20.))
-                    .font_family(EMOJI)
                     .cursor_pointer()
                     .tab_index(0)
                     .role(Role::RadioButton)
@@ -420,7 +415,7 @@ impl Picker {
                     .when(i as u8 == tone, |el| el.bg(t.selected))
                     .hover(move |s| s.bg(hover))
                     .focus_visible(move |s| s.border_color(ring))
-                    .children(hand.map(|h| toned(h, i as u8)))
+                    .children(hand.map(|h| emoji(toned(h, i as u8), 22.)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.tones = false;
                         cx.defer(move |cx| change(cx, |s| s.skin_tone = i as u8));
@@ -430,7 +425,7 @@ impl Picker {
         }
         let shown = self.at.and_then(|at| Some((self.glyph(at, tone)?, self.cells.get(at)?.name())));
         bar.child(match shown {
-            Some((glyph, name)) => grow().flex().items_center().gap(px(8.)).child(div().text_size(px(20.)).font_family(EMOJI).child(glyph)).child(
+            Some((glyph, name)) => grow().flex().items_center().gap(px(8.)).child(emoji(glyph, 22.)).child(
                 grow().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).text_color(t.text2).child(sentence(name)),
             ),
             None => grow().child(hint("Pick an emoji", cx)),
@@ -446,8 +441,6 @@ impl Picker {
                 .rounded(px(8.))
                 .border_1()
                 .border_color(gpui::transparent_black())
-                .text_size(px(20.))
-                .font_family(EMOJI)
                 .cursor_pointer()
                 .tab_index(0)
                 .role(Role::Button)
@@ -458,7 +451,7 @@ impl Picker {
                 })
                 .focus_visible(move |s| s.border_color(t.accent))
                 .tooltip(tip("Skin tone", None))
-                .children(hand.map(|h| toned(h, tone)))
+                .children(hand.map(|h| emoji(toned(h, tone), 22.)))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.tones = true;
                     cx.notify();

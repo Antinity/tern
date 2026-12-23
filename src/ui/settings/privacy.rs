@@ -3,13 +3,13 @@
 use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Styled, Window, div, prelude::FluentBuilder, px};
 
 use super::passcode::{self, Task};
-use super::{SettingsPane, policy_toggle, toggle};
+use super::{SettingsPane, chooser, policy_toggle, toggle};
 use crate::hub::ActiveHub;
 use crate::model::*;
 use crate::settings::{ActiveSettings, change};
 use crate::theme::ActiveLook;
 use crate::ui::kit::*;
-use crate::ui::nav::{self, Menu};
+use crate::ui::nav::Menu;
 use crate::wa::Command;
 
 /// WhatsApp's name of each account-wide rule, ours, and the values it takes.
@@ -43,16 +43,6 @@ fn after_label(minutes: u32) -> String {
         1 => "After 1 minute".into(),
         m => format!("After {m} minutes"),
     }
-}
-
-/// A button showing the current value, which opens the others.
-fn chooser(id: (&'static str, usize), label: String, menu: impl Fn() -> Menu + 'static, off: bool, cx: &App) -> AnyElement {
-    row()
-        .flex_none()
-        .relative()
-        .child(button(id, label).disabled(off).on_open(move |at, window, cx| nav::menu(menu(), at, window, cx)))
-        .child(icon("caret-down", 12., cx.look().t.text3).ml(px(6.)))
-        .into_any_element()
 }
 
 impl SettingsPane {
@@ -140,7 +130,7 @@ impl SettingsPane {
                 let menu = move || {
                     LOCK_AFTER.iter().fold(Menu::new(), |m, &v| m.item("timer", after_label(v), move |_, cx| change(cx, |s| s.lock_after = v)).checked(v == now))
                 };
-                c.row(setting("Lock automatically", "When Tern has not been used for a while", chooser(("after", 0), after_label(now), menu, false, cx), cx))
+                c.row(setting("Lock automatically", "When Tern has not been used for a while", chooser("after", "Lock automatically", after_label(now), menu, false, cx), cx))
             });
 
         vec![ghost_card.into_any_element(), here.into_any_element(), lock.into_any_element(), account_rules(cx), blocked(cx)]
@@ -177,7 +167,7 @@ fn account_rules(cx: &App) -> AnyElement {
                 .checked(now == v)
             })
         };
-        Some(setting(*label, *about, chooser(("rule", i), value_label(category, &value).to_owned(), menu, !online, cx), cx).into_any_element())
+        Some(setting(*label, *about, chooser(("rule", i), label, value_label(category, &value), menu, !online, cx), cx).into_any_element())
     });
     let rows: Vec<_> = rows.collect();
     card.rows(rows).into_any_element()

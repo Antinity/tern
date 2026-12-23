@@ -20,7 +20,7 @@ const TICKS: f64 = 10_000_000.;
 const LARGEST: u32 = 1600;
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 
-fn start() -> Result<()> {
+pub fn start() -> Result<()> {
     static STARTED: OnceLock<Result<(), String>> = OnceLock::new();
     // SAFETY: plain initialisation; this thread may already be in an apartment, which is fine too.
     unsafe {
@@ -30,7 +30,7 @@ fn start() -> Result<()> {
 }
 
 /// Scales a size down to fit `most`, to even numbers, which every converter accepts.
-fn bounded(w: u32, h: u32, most: u32) -> (u32, u32) {
+pub fn bounded(w: u32, h: u32, most: u32) -> (u32, u32) {
     let long = w.max(h).max(1);
     let share = (most as f64 / long as f64).min(1.);
     let even = |v: u32| (((v as f64 * share).round() as u32) & !1).max(2);

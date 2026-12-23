@@ -11,7 +11,7 @@ use super::*;
 use crate::store::NewMessage;
 use crate::wa::{Upload, convert};
 
-/// Unsent messages older than this stay pending until the person retries them.
+/// Messages that could not be sent for this long are left for the person to send again.
 const FRESH: i64 = 86_400;
 
 /// Where a stored message lives, in the form the server knows it by.
@@ -117,6 +117,8 @@ impl Live {
         if text.trim().is_empty() {
             return Ok(());
         }
+        // The number behind a hidden id may have been learned since the chat was opened.
+        let chat = self.store.canonical(&chat);
         let ephemeral = self.ephemeral(&chat);
         let (quote, context) = self.context(&chat, quote.as_deref(), &mentions, ephemeral);
         let detail = Detail {
@@ -137,6 +139,7 @@ impl Live {
     }
 
     pub async fn send_media(self: &Arc<Self>, chat: String, upload: Upload, quote: Option<String>) -> Result<()> {
+        let chat = self.store.canonical(&chat);
         let id = self.new_id();
         let prepared = {
             let _turn = self.prepare.lock().await;
@@ -157,8 +160,6 @@ impl Live {
         Ok(())
     }
 
-    /// Polls get their id and secret from the library when they are sent, so there is no raw
-    /// message yet.
     pub async fn send_poll(self: &Arc<Self>, chat: String, question: String, options: Vec<String>, multiple: bool) -> Result<()> {
         let mut seen = HashSet::new();
         let options: Vec<String> =
@@ -166,15 +167,14 @@ impl Live {
         if question.trim().is_empty() || options.len() < 2 {
             return Err(anyhow!("A poll needs a question and at least two different options."));
         }
-        let poll = Poll { options, selectable: if multiple { 0 } else { 1 } };
-        let id = self.new_id();
-        self.file(&chat, &id, Kind::Poll, question, Detail { poll: Some(poll), ..Default::default() }, None, None);
-        self.deliver(chat, id, None).await;
+        let selectable = if multiple { options.len() as u32 } else { 1 };
+        self.send_ready(chat, poll_message(&question, &options, selectable), None).await;
         Ok(())
     }
 
     /// A message that needs no upload: contact cards, places, forwards and status posts.
     pub async fn send_ready(self: &Arc<Self>, chat: String, mut message: wa::Message, source: Option<&Message>) {
+        let chat = self.store.canonical(&chat);
         let ephemeral = self.ephemeral(&chat);
         if ephemeral > 0 {
             message.set_ephemeral_expiration(ephemeral);
@@ -203,51 +203,57 @@ impl Live {
 
     /// Sends what was written while offline, also before the last restart.
     pub fn deliver_waiting(self: &Arc<Self>) {
-        let me = self.me();
         let since = now() - FRESH;
-        let mut chats: Vec<String> = self
-            .keep(self.store.chats(&me))
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|c| c.last_ts >= since)
-            .map(|c| c.jid)
-            .collect();
-        chats.push(STATUS_CHAT.into());
-        for chat in chats {
-            let page = self.keep(self.store.page_before(&chat, None, 100)).unwrap_or_default();
-            let waiting: Vec<String> = page
-                .into_iter()
-                .filter(|m| m.from_me && m.status == Delivery::Pending && m.ts >= since && m.kind != Kind::Notice)
-                .map(|m| m.id)
-                .collect();
-            if waiting.is_empty() {
+        let mut chats: HashMap<String, Vec<String>> = HashMap::new();
+        for (chat, id, ts) in self.keep(self.store.pending()).unwrap_or_default() {
+            if ts >= since {
+                chats.entry(chat).or_default().push(id);
                 continue;
             }
+            // Out of the blue days later it would only confuse; the person may still send it.
+            let why = "This message could not be sent for a day. Send it again if it still matters.".to_owned();
+            self.keep(self.store.set_status(&chat, &id, Delivery::Failed));
+            self.keep(self.store.update_detail(&chat, &id, |d| d.error = Some(why)));
+            self.emit(Out::Messages(chat));
+        }
+        for (chat, waiting) in chats {
             let app = self.clone();
             tokio::spawn(async move {
+                // One turn for all of them, so that nothing written now gets in between.
+                let turn = app.turn(&chat);
+                let _turn = turn.lock().await;
                 for id in waiting {
-                    app.deliver(chat.clone(), id, None).await;
+                    app.deliver_next(&chat, &id, None).await;
                 }
             });
         }
     }
 
+    fn turn(&self, chat: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.outbox.lock().entry(chat.to_owned()).or_default().clone()
+    }
+
     /// Takes one pending message to the server. Does nothing while offline: the row stays
     /// pending and [`Self::deliver_waiting`] picks it up.
     pub async fn deliver(&self, chat: String, id: String, link: Option<String>) {
-        let turn = self.outbox.lock().entry(chat.clone()).or_default().clone();
+        let turn = self.turn(&chat);
         let _turn = turn.lock().await;
+        self.deliver_next(&chat, &id, link).await;
+    }
+
+    /// The same for who has the turn of this chat.
+    async fn deliver_next(&self, chat: &str, id: &str, link: Option<String>) {
         let Ok(client) = self.client() else { return };
         // It may have been sent, or deleted, while this waited for its turn.
-        let Some(row) = self.keep(self.store.message(&chat, &id)).flatten().filter(|m| m.from_me && m.status == Delivery::Pending) else {
+        let Some(row) = self.keep(self.store.message(chat, id)).flatten().filter(|m| m.from_me && m.status == Delivery::Pending) else {
             return;
         };
         if let Some(link) = link {
             self.add_preview(&row, &link).await;
         }
         let failure = match self.transmit(&client, &row).await {
-            Ok(id) => {
-                self.keep(self.store.set_status(&chat, &id, Delivery::Sent));
+            Ok(()) => {
+                self.keep(self.store.mark_sent(chat, id));
                 None
             }
             // A dropped connection is not the message's fault; it goes out after reconnecting.
@@ -255,24 +261,15 @@ impl Live {
             Err(error) => Some(error.to_string()),
         };
         if let Some(error) = failure {
-            self.keep(self.store.set_status(&chat, &id, Delivery::Failed));
-            self.keep(self.store.update_detail(&chat, &id, |d| d.error = Some(error)));
+            self.keep(self.store.set_status(chat, id, Delivery::Failed));
+            self.keep(self.store.update_detail(chat, id, |d| d.error = Some(error)));
         }
-        self.changed(&chat);
+        self.changed(chat);
     }
 
-    /// Returns the id the message ended up with.
-    async fn transmit(&self, client: &Client, row: &Message) -> Result<String> {
+    async fn transmit(&self, client: &Client, row: &Message) -> Result<()> {
         const UNSENT: &str = "WhatsApp did not accept this message. Try again in a moment.";
         let to = parse_jid(&row.chat)?;
-        if let Some(poll) = row.detail.poll.as_ref().filter(|_| row.kind == Kind::Poll) {
-            let sent = client.polls().create(&to, &row.text, &poll.options, poll.selectable).await.say(UNSENT)?;
-            let sent = sent.send_result();
-            let id = sent.message_id.as_str().to_owned();
-            self.keep(self.store.replace_id(&row.chat, &row.id, &id, row.ts));
-            self.keep(self.store.set_raw(&row.chat, &id, &convert::encode(&sent.message)));
-            return Ok(id);
-        }
         let raw = self.keep(self.store.raw(&row.chat, &row.id)).flatten().and_then(|r| convert::decode(&r));
         let mut message = raw.ok_or_else(|| anyhow!("This message is damaged and cannot be sent. Write it again."))?;
         if self.upload(client, row, &mut message).await? {
@@ -293,7 +290,7 @@ impl Live {
             }
             let options = StatusSendOptions::default().with_privacy(StatusPrivacySetting::Contacts).with_message_id(id);
             client.status().send_raw(message, &viewers, options).await.say(UNSENT)?;
-            return Ok(row.id.clone());
+            return Ok(());
         }
         if to.is_group() {
             self.hide_numbers(client, &to, &mut message).await;
@@ -305,7 +302,7 @@ impl Live {
         let sent = client.send(SendRequest::new(&to, message).with_options(options)).await.say(UNSENT)?;
         // The sent form carries the secret that later edits and replies need.
         self.keep(self.store.set_raw(&row.chat, &row.id, &convert::encode(&sent.message)));
-        Ok(row.id.clone())
+        Ok(())
     }
 
     /// In groups that hide numbers, people are quoted and mentioned by their hidden id.
@@ -379,6 +376,34 @@ impl Live {
         self.keep(self.store.update_detail(&row.chat, &row.id, |d| d.link = Some(link)));
         self.emit(Out::Messages(row.chat.clone()));
     }
+}
+
+/// A poll as WhatsApp's own clients write it. The library could make one too, but only under an id
+/// of its own: a poll sent again after a lost connection would then be there twice.
+fn poll_message(question: &str, options: &[String], selectable: u32) -> wa::Message {
+    let mut poll = wa::message::PollCreationMessage::default();
+    poll.name = Some(question.to_owned());
+    poll.options = options
+        .iter()
+        .map(|name| {
+            let mut option = wa::message::poll_creation_message::Option::default();
+            option.option_name = Some(name.clone());
+            option
+        })
+        .collect();
+    poll.selectable_options_count = Some(selectable);
+    poll.poll_content_type = Some(wa::message::PollContentType::TEXT);
+    let mut message = wa::Message::default();
+    if selectable == 1 {
+        message.poll_creation_message_v3 = MessageField::some(poll);
+    } else {
+        message.poll_creation_message = MessageField::some(poll);
+    }
+    // Votes are locked with this.
+    let mut context = wa::MessageContextInfo::default();
+    context.message_secret = Some(rand::random::<[u8; 32]>().to_vec());
+    message.message_context_info = MessageField::some(context);
+    message
 }
 
 macro_rules! each_file {

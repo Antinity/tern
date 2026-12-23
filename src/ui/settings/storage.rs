@@ -119,7 +119,7 @@ impl SettingsPane {
         let total = section("Space used", cx)
             .row(
                 col()
-                    .p(px(16.))
+                    .p(px(14.))
                     .gap(px(12.))
                     .child(
                         row()
@@ -178,7 +178,7 @@ impl SettingsPane {
                                     .child(
                                         row()
                                             .gap(px(8.))
-                                            .child(grow().overflow_hidden().whitespace_nowrap().text_ellipsis().child(shown))
+                                            .child(grow().overflow_hidden().whitespace_nowrap().text_ellipsis().child(words(shown)))
                                             .child(div().flex_none().text_size(px(12.)).text_color(t.text2).child(format!("{amount}, {}", plural(*n as usize, "file")))),
                                     )
                                     .child(

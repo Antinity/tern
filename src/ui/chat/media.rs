@@ -459,7 +459,6 @@ pub fn audio(ctx: &Ctx, m: &Arc<Message>, c: &Colors, hide: bool, cx: &mut App) 
     let media = m.detail.media.clone().unwrap_or_default();
     let state = cx.hub().read(cx).voice(&m.chat, &m.id);
     let name = if media.file_name.is_empty() { "Audio".into() } else { media.file_name.clone() };
-    let name = if hide { private(&name, cx) } else { name };
     let time = match state {
         Some((share, _)) => format!("{} / {}", clock((share * media.seconds as f32) as u32), clock(media.seconds)),
         None => format!("{} · {}", clock(media.seconds), human_size(media.size)),
@@ -471,7 +470,7 @@ pub fn audio(ctx: &Ctx, m: &Arc<Message>, c: &Colors, hide: bool, cx: &mut App) 
         .child(round_play(format!("play-{}", m.id), state.is_some_and(|s| s.1), is_loading(m, cx), media.path.is_none(), c, play(ctx, m), cx))
         .child(
             grow()
-                .child(one_line(name).font_weight(FontWeight::MEDIUM).text_color(c.text))
+                .child(one_line(text::say(name, c.veil(hide))).font_weight(FontWeight::MEDIUM).text_color(c.text))
                 .child(
                     div().h(px(3.)).my(px(5.)).rounded(px(2.)).bg(c.quiet.opacity(0.25)).child(
                         div().h_full().rounded(px(2.)).bg(c.accent).w(relative(state.map_or(0., |s| s.0))),
@@ -482,8 +481,8 @@ pub fn audio(ctx: &Ctx, m: &Arc<Message>, c: &Colors, hide: bool, cx: &mut App) 
         .into_any_element()
 }
 
-fn one_line(text: impl Into<SharedString>) -> Div {
-    div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text.into())
+fn one_line(text: AnyElement) -> Div {
+    div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text)
 }
 
 // ---- files ------------------------------------------------------------------------------------
@@ -545,7 +544,7 @@ pub fn document(ctx: &Ctx, m: &Arc<Message>, c: &Colors, hide: bool, cx: &mut Ap
         .child(div().size(px(40.)).flex_none().rounded(px(8.)).bg(tint.opacity(0.16)).flex().items_center().justify_center().child(icon(glyph, 24., tint)))
         .child(
             grow()
-                .child(one_line(if hide { private(&name, cx) } else { name }).font_weight(FontWeight::MEDIUM).text_color(c.text))
+                .child(one_line(text::say(name, c.veil(hide))).font_weight(FontWeight::MEDIUM).text_color(c.text))
                 .child(div().text_size(px(11.)).line_height(px(16.)).text_color(c.quiet).child(if loading { "Downloading".into() } else { about.join(" · ") })),
         )
         .child(end)
@@ -564,7 +563,7 @@ pub fn document(ctx: &Ctx, m: &Arc<Message>, c: &Colors, hide: bool, cx: &mut Ap
 // ---- cards ------------------------------------------------------------------------------------
 
 /// A card inside a bubble: a mark, a title, a line below, and what can be done with it.
-fn card(glyph: &str, title: String, about: String, actions: Vec<AnyElement>, c: &Colors) -> Div {
+fn card(glyph: &str, title: String, about: String, actions: Vec<AnyElement>, c: &Colors, hide: bool) -> Div {
     col()
         .w(px(270.))
         .max_w_full()
@@ -575,8 +574,8 @@ fn card(glyph: &str, title: String, about: String, actions: Vec<AnyElement>, c: 
                 .child(div().size(px(38.)).flex_none().rounded_full().bg(c.accent.opacity(0.16)).flex().items_center().justify_center().child(icon(glyph, 20., c.accent)))
                 .child(
                     grow()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).line_height(px(18.)).line_clamp(2).text_color(c.text).child(title))
-                        .when(!about.is_empty(), |el| el.child(div().text_size(px(12.)).line_height(px(16.)).line_clamp(3).text_color(c.quiet).child(about))),
+                        .child(div().font_weight(FontWeight::SEMIBOLD).line_height(px(18.)).line_clamp(2).text_color(c.text).child(text::say(title, c.veil(hide))))
+                        .when(!about.is_empty(), |el| el.child(div().text_size(px(12.)).line_height(px(16.)).line_clamp(3).text_color(c.quiet).child(text::say(about, c.veil(hide))))),
                 ),
         )
         .when(!actions.is_empty(), |el| {
@@ -616,12 +615,8 @@ fn act(id: String, label: &'static str, c: &Colors, f: impl Fn(&mut Window, &mut
 pub fn location(m: &Message, c: &Colors, hide: bool) -> AnyElement {
     let l = m.detail.location.clone().unwrap_or_default();
     let place = format!("{:.5}, {:.5}", l.lat, l.lon);
-    let title = if hide || l.name.is_empty() { "Location".into() } else { l.name.clone() };
-    let about = match (hide, l.address.is_empty()) {
-        (true, _) => String::new(),
-        (_, true) => place.clone(),
-        _ => format!("{}\n{place}", l.address),
-    };
+    let title = if l.name.is_empty() { "Location".into() } else { l.name.clone() };
+    let about = if l.address.is_empty() { place.clone() } else { format!("{}\n{place}", l.address) };
     let url = format!("https://www.openstreetmap.org/?mlat={0}&mlon={1}#map=16/{0}/{1}", l.lat, l.lon);
     card(
         "map-pin-fill",
@@ -632,11 +627,12 @@ pub fn location(m: &Message, c: &Colors, hide: bool) -> AnyElement {
             act(format!("coords-{}", m.id), "Copy coordinates", c, move |window, cx| nav::copy(place.clone(), "Coordinates", window, cx)),
         ],
         c,
+        hide,
     )
     .into_any_element()
 }
 
-pub fn contacts(m: &Message, c: &Colors, hide: bool, cx: &App) -> AnyElement {
+pub fn contacts(m: &Message, c: &Colors, hide: bool) -> AnyElement {
     col()
         .gap(px(10.))
         .children(m.detail.contacts.iter().enumerate().map(|(i, p)| {
@@ -649,25 +645,22 @@ pub fn contacts(m: &Message, c: &Colors, hide: bool, cx: &App) -> AnyElement {
                     act(format!("num-{}-{i}", m.id), "Copy number", c, move |window, cx| nav::copy(phone.clone(), "Number", window, cx)),
                 ]
             };
-            let (name, number) = if hide { (private(&p.name, cx), private(&p.phone, cx)) } else { (p.name.clone(), p.phone.clone()) };
-            card("user-fill", name, number, actions, c)
+            card("user-fill", p.name.clone(), p.phone.clone(), actions, c, hide)
         }))
         .into_any_element()
 }
 
 pub fn event(m: &Message, c: &Colors, hide: bool, cx: &App) -> AnyElement {
-    let mut about = m.detail.event_at.map(|at| fmt::moment(at, now(), cx.settings().clock_24h)).unwrap_or_default();
+    let when = m.detail.event_at.map(|at| fmt::moment(at, now(), cx.settings().clock_24h)).unwrap_or_default();
     let link = m.detail.link.clone().unwrap_or_default();
-    if !hide {
-        about = [about, link.title, link.description].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
-    }
+    let about = [when, link.title, link.description].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
     let join = Some(link.url).filter(|u| !u.is_empty());
     let actions = join.map(|u| act(format!("event-{}", m.id), "Open call link", c, move |_, _| text::open_url(&u))).into_iter().collect();
     let title = if m.text.is_empty() { "Event".to_owned() } else { m.text.clone() };
-    card("calendar-blank", if hide { private(&title, cx) } else { title }, about, actions, c).into_any_element()
+    card("calendar-blank", title, about, actions, c, hide).into_any_element()
 }
 
-pub fn invite(m: &Message, c: &Colors, hide: bool, cx: &App) -> AnyElement {
+pub fn invite(m: &Message, c: &Colors, hide: bool) -> AnyElement {
     let url = m.detail.link.as_ref().map(|l| l.url.clone()).filter(|u| !u.is_empty());
     let title = if m.text.is_empty() { "Group invitation".to_owned() } else { m.text.clone() };
     let actions = url
@@ -679,8 +672,8 @@ pub fn invite(m: &Message, c: &Colors, hide: bool, cx: &App) -> AnyElement {
         })
         .into_iter()
         .collect();
-    let about = m.detail.link.as_ref().map(|l| l.description.clone()).filter(|d| !d.is_empty() && !hide).unwrap_or_else(|| "Invitation to a group".into());
-    card("users-three-fill", if hide { private(&title, cx) } else { title }, about, actions, c).into_any_element()
+    let about = m.detail.link.as_ref().map(|l| l.description.clone()).filter(|d| !d.is_empty()).unwrap_or_else(|| "Invitation to a group".into());
+    card("users-three-fill", title, about, actions, c, hide).into_any_element()
 }
 
 pub fn call(m: &Message, c: &Colors) -> AnyElement {
@@ -730,7 +723,6 @@ pub fn poll(ctx: &Ctx, m: &Arc<Message>, c: &Colors, hide: bool, mut window: Opt
     let mine: Vec<String> = m.votes.iter().filter(|v| cx.hub().read(cx).is_me(&v.voter)).flat_map(|v| v.options.clone()).collect();
     let voters = m.votes.iter().filter(|v| !v.options.is_empty()).count();
     let many = p.selectable != 1;
-    let title = if hide { private(&m.text, cx) } else { m.text.clone() };
     let options: Vec<AnyElement> = p
         .options
         .iter()
@@ -769,7 +761,7 @@ pub fn poll(ctx: &Ctx, m: &Arc<Message>, c: &Colors, hide: bool, mut window: Opt
                     row()
                         .gap(px(8.))
                         .child(icon(if on { "check-circle-fill" } else if many { "square" } else { "circle-dashed" }, 18., if on { c.accent } else { c.quiet }))
-                        .child(grow().text_color(c.text).child(if hide { private(option, cx) } else { option.clone() }))
+                        .child(grow().text_color(c.text).child(text::say(option.clone(), c.veil(hide))))
                         .child(div().text_size(px(12.)).text_color(c.quiet).child(who.len().to_string())),
                 )
                 .child(
@@ -789,7 +781,7 @@ pub fn poll(ctx: &Ctx, m: &Arc<Message>, c: &Colors, hide: bool, mut window: Opt
         .w(px(290.))
         .max_w_full()
         .gap(px(2.))
-        .child(div().font_weight(FontWeight::SEMIBOLD).text_color(c.text).child(title))
+        .child(div().font_weight(FontWeight::SEMIBOLD).text_color(c.text).child(text::say(m.text.clone(), c.veil(hide))))
         .child(div().text_size(px(12.)).text_color(c.quiet).pb(px(4.)).child(match p.selectable {
             1 => "Choose one".to_owned(),
             0 => "Choose one or more".to_owned(),

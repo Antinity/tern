@@ -217,7 +217,7 @@ impl Render for StarredPane {
             list(self.state.clone(), cx.processor(|this, i: usize, _, cx| this.card(i, cx))).flex_1().min_h_0().w_full().into_any_element()
         };
         let searching = !self.query.is_empty();
-        col().size_full().child(header("Starred", div(), window, cx)).when(!self.all.is_empty(), |el| {
+        col().size_full().child(header("Starred", div(), cx)).when(!self.all.is_empty(), |el| {
             el.child(
                 div()
                     .flex_none()

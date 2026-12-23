@@ -270,7 +270,7 @@ impl Render for StatusPane {
             .on_click(|_, window, cx| dialogs::new_status(window, cx));
         let label = |text: &'static str| heading(text, cx).px(px(GUTTER)).pt(px(16.)).pb(px(4.));
         let none = old.is_empty() && new.is_empty();
-        col().size_full().child(header("Status", add, window, cx)).child(
+        col().size_full().child(header("Status", add, cx)).child(
             col()
                 .id("statuses")
                 .flex_1()

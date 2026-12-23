@@ -1,5 +1,7 @@
 //! Drives the worker without a connection: what it files, and what it tells the interface.
 
+use whatsapp_rust::HistorySyncCaptureHook;
+use whatsapp_rust::types::events::LazyHistorySync;
 use whatsapp_rust::types::message::MessageSource;
 
 use super::*;
@@ -14,13 +16,29 @@ struct Fixture {
     app: Arc<Live>,
     client: Arc<Client>,
     events: async_channel::Receiver<Out>,
-    root: std::path::PathBuf,
     _commands: Commands,
+    /// Last, because fields are dropped in this order and Windows does not delete open files.
+    root: Root,
 }
 
-impl Drop for Fixture {
+struct Root(std::path::PathBuf);
+
+impl std::ops::Deref for Root {
+    type Target = std::path::Path;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for Root {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
+        // The library closes its database a moment after its client is gone.
+        for _ in 0..40 {
+            if std::fs::remove_dir_all(&self.0).is_ok() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
     }
 }
 
@@ -48,18 +66,23 @@ async fn fixture(name: &str) -> Fixture {
         policy: RwLock::new(policy),
         client: RwLock::new(None),
         online: AtomicBool::new(false),
+        trouble: AtomicBool::new(false),
+        warned: AtomicBool::new(false),
+        network: AtomicBool::new(true),
+        front: AtomicBool::new(false),
         me: RwLock::new(Me { jid: ME.into(), ..Default::default() }),
         state: Mutex::default(),
         prepare: Default::default(),
         outbox: Mutex::default(),
         avatars: AtomicBool::new(false),
+        epoch: AtomicU64::new(0),
         history,
     });
-    Fixture { app, client, events, root, _commands: rx }
+    Fixture { app, client, events, _commands: rx, root: Root(root) }
 }
 
 impl Fixture {
-    fn receive(&self, chat: &str, sender: &str, alt: Option<&str>, id: &str, ts: i64, message: wa::Message) {
+    fn inbound(&self, chat: &str, sender: &str, alt: Option<&str>, id: &str, ts: i64, message: wa::Message) -> InboundMessage {
         let source = MessageSource {
             chat: chat.parse().unwrap(),
             sender: sender.parse().unwrap(),
@@ -75,7 +98,11 @@ impl Fixture {
             timestamp: whatsapp_rust::wacore::time::from_secs(ts).unwrap(),
             ..Default::default()
         };
-        let inbound = InboundMessage::builder().message(Arc::new(message)).info(Arc::new(info)).build();
+        InboundMessage::builder().message(Arc::new(message)).info(Arc::new(info)).build()
+    }
+
+    fn receive(&self, chat: &str, sender: &str, alt: Option<&str>, id: &str, ts: i64, message: wa::Message) {
+        let inbound = self.inbound(chat, sender, alt, id, ts, message);
         let batch = MessageBatch::builder().messages(vec![inbound].into()).origin(BatchOrigin::Live).hook_committed(false).build();
         self.app.on_event(Arc::new(Event::Messages(batch)), self.client.clone());
     }
@@ -123,6 +150,41 @@ fn jids_lose_devices_and_reject_nonsense() {
 }
 
 #[tokio::test]
+async fn messages_are_acknowledged_only_once_they_are_stored() {
+    let f = fixture("commit").await;
+    // The library takes the hook with this kind of session.
+    let (to, _from) = unbounded_channel();
+    f.app.build(1, to).await.unwrap();
+
+    let offer = |id: &str| {
+        let (done, stored) = oneshot::channel();
+        let batch = vec![f.inbound(MAYA, MAYA, None, id, 100, wa::Message::text("hi"))];
+        f.app.take_in((7, Inbound::Messages(batch, done), f.client.clone()), 8);
+        stored
+    };
+    // Also from a connection that has been replaced since.
+    assert!(offer("A").await.is_ok());
+    assert_eq!(f.message(MAYA, "A").text, "hi");
+    let broken = archive_of(&f);
+    broken.execute_batch("ALTER TABLE messages RENAME TO gone").unwrap();
+    f.drain();
+    assert!(offer("B").await.is_err(), "the server must keep what could not be stored");
+    assert!(offer("B").await.is_err());
+    assert_eq!(f.drain().iter().filter(|e| matches!(e, Out::Error(_))).count(), 1, "said once");
+    broken.execute_batch("ALTER TABLE gone RENAME TO messages").unwrap();
+    assert!(offer("B").await.is_ok());
+    // After logging out nothing of the old account is stored any more.
+    f.app.forget_everything().await;
+    assert!(offer("C").await.is_err());
+    assert!(f.app.store.message(MAYA, "C").unwrap().is_none());
+}
+
+/// A second way into the archive, to break it.
+fn archive_of(f: &Fixture) -> rusqlite::Connection {
+    rusqlite::Connection::open(f.app.paths.archive()).unwrap()
+}
+
+#[tokio::test]
 async fn hidden_ids_are_filed_under_the_phone_number() {
     let f = fixture("lid").await;
     f.receive(MAYA_LID, "900000000002:3@lid", None, "A", 100, wa::Message::text("first"));
@@ -134,6 +196,32 @@ async fn hidden_ids_are_filed_under_the_phone_number() {
     assert_eq!(f.message(MAYA, "A").sender, MAYA);
     let arrived = f.drain().into_iter().filter(|e| matches!(e, Out::Arrived { .. })).count();
     assert_eq!(arrived, 2);
+}
+
+#[tokio::test]
+async fn an_open_chat_follows_its_person() {
+    let f = fixture("follow").await;
+    f.receive(MAYA_LID, MAYA_LID, None, "A", 100, wa::Message::text("who am I?"));
+    f.app.launch(Command::Open(MAYA_LID.into())).await;
+    f.drain();
+    f.receive(MAYA_LID, MAYA_LID, Some(MAYA), "B", 101, wa::Message::text("Maya"));
+    assert!(f.drain().contains(&Out::OpenChat(MAYA.into())));
+    // Written in the window that still showed the old chat.
+    f.app.launch(Command::Send { chat: MAYA_LID.into(), text: "hi".into(), quote: None, mentions: vec![], preview: false }).await;
+    assert!(f.app.store.chat(ME, MAYA_LID).unwrap().is_none());
+    assert_eq!(f.app.store.page_before(MAYA, None, 9).unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn a_timer_comes_with_the_first_message() {
+    let f = fixture("timer").await;
+    let mut context = wa::ContextInfo::default();
+    context.expiration = Some(86_400);
+    f.receive(MAYA, MAYA, None, "A", now(), wa::Message::text_with_context("hi", context));
+    assert_eq!(f.app.store.chat(ME, MAYA).unwrap().unwrap().ephemeral, 86_400);
+    f.app.launch(Command::Send { chat: MAYA.into(), text: "hello".into(), quote: None, mentions: vec![], preview: false }).await;
+    let sent = f.app.store.page_before(MAYA, None, 1).unwrap().pop().unwrap();
+    assert_eq!((sent.text.as_str(), sent.detail.ephemeral), ("hello", 86_400));
 }
 
 #[tokio::test]
@@ -174,25 +262,67 @@ async fn mentions_and_replies_in_groups_are_for_me() {
     context.mentioned_jid = vec![ME.into()];
     f.receive(GROUP, MAYA, None, "A", 100, wa::Message::text_with_context("@15550000001 look", context));
     f.receive(GROUP, MAYA, None, "B", 101, wa::Message::text("no"));
+    // Somebody whose number is not known must not be shown with a made-up one.
+    let mut context = wa::ContextInfo::default();
+    context.mentioned_jid = vec!["777000111@lid".into()];
+    f.receive(GROUP, MAYA, None, "C", 102, wa::Message::text_with_context("@777000111 hi", context));
+    assert_eq!(f.message(GROUP, "C").detail.mentions, [("777000111".to_owned(), "Unknown contact".to_owned())]);
     let flags: Vec<bool> =
         f.drain().into_iter().filter_map(|e| if let Out::Arrived { mentions_me, .. } = e { Some(mentions_me) } else { None }).collect();
-    assert_eq!(flags, [true, false]);
+    assert_eq!(flags, [true, false, false]);
     assert_eq!(f.app.store.chat(ME, GROUP).unwrap().unwrap().mentions, 1);
 }
 
-#[tokio::test]
-async fn a_late_key_replaces_the_placeholder() {
-    let f = fixture("late").await;
+/// The stand-in for a message from Maya that could not be read yet.
+fn unread(f: &Fixture, id: &str, ts: i64) {
     let row = crate::store::NewMessage {
-        id: "A".into(),
+        id: id.into(),
         chat: MAYA.into(),
         sender: MAYA.into(),
-        ts: 100,
+        ts,
         kind: Kind::Unsupported,
         text: WAITING.into(),
         ..Default::default()
     };
     f.app.store.insert(&row, true, false).unwrap();
+}
+
+#[tokio::test]
+async fn edits_and_deletions_may_come_before_their_message() {
+    use wa::message::protocol_message::Type;
+    let f = fixture("early").await;
+    f.receive(MAYA, MAYA, None, "E", 101, protocol(Type::MESSAGE_EDIT, "A", Some("hello!")));
+    f.receive(MAYA, MAYA, None, "R", 102, protocol(Type::REVOKE, "B", None));
+    f.receive(MAYA, MAYA, None, "F", 103, protocol(Type::MESSAGE_EDIT, "MINE", Some("forged")));
+    f.receive(MAYA, MAYA, None, "G", 104, protocol(Type::REVOKE, "MINE", None));
+    f.receive(MAYA, MAYA, None, "A", 100, wa::Message::text("hello"));
+    f.receive(MAYA, MAYA, None, "B", 100, wa::Message::text("a mistake"));
+    f.receive(MAYA, ME, None, "MINE", 100, wa::Message::text("mine"));
+    assert_eq!((f.message(MAYA, "A").text.as_str(), f.message(MAYA, "A").edited), ("hello!", true));
+    assert_eq!((f.message(MAYA, "B").text.as_str(), f.message(MAYA, "B").deleted), ("", true));
+    assert_eq!((f.message(MAYA, "MINE").text.as_str(), f.message(MAYA, "MINE").deleted), ("mine", false));
+    // The same when only a stand-in is there.
+    unread(&f, "C", 105);
+    f.receive(MAYA, MAYA, None, "H", 106, protocol(Type::MESSAGE_EDIT, "C", Some("fixed")));
+    f.receive(MAYA, MAYA, None, "C", 105, wa::Message::text("typo"));
+    assert_eq!((f.message(MAYA, "C").text.as_str(), f.message(MAYA, "C").kind), ("fixed", Kind::Text));
+}
+
+#[tokio::test]
+async fn a_stand_in_goes_when_it_was_no_message() {
+    let f = fixture("standin").await;
+    f.receive(MAYA, ME, None, "MINE", 100, wa::Message::text("mine"));
+    unread(&f, "A", 101);
+    f.receive(MAYA, MAYA, None, "A", 101, reaction("MINE", "👍"));
+    assert!(f.app.store.message(MAYA, "A").unwrap().is_none());
+    assert_eq!(f.app.store.chat(ME, MAYA).unwrap().unwrap().unread, 0);
+    assert_eq!(f.message(MAYA, "MINE").reactions.len(), 1);
+}
+
+#[tokio::test]
+async fn a_late_key_replaces_the_placeholder() {
+    let f = fixture("late").await;
+    unread(&f, "A", 100);
     f.receive(MAYA, MAYA, None, "A", 100, wa::Message::text("here at last"));
     let m = f.message(MAYA, "A");
     assert_eq!((m.kind, m.text.as_str()), (Kind::Text, "here at last"));
@@ -250,6 +380,114 @@ async fn attachments_and_forwards_are_filed_with_their_files() {
     let copy = f.app.store.page_before(GROUP, None, 1).unwrap().pop().unwrap();
     assert!(copy.detail.forwarded && copy.status == Delivery::Pending);
     assert_eq!(copy.detail.media, Some(media));
+}
+
+#[tokio::test]
+async fn what_waited_for_days_is_not_sent_out_of_the_blue() {
+    let f = fixture("stale").await;
+    f.app.launch(Command::Send { chat: MAYA.into(), text: "now".into(), quote: None, mentions: vec![], preview: false }).await;
+    let fresh = f.app.store.page_before(MAYA, None, 1).unwrap().pop().unwrap();
+    let old = crate::store::NewMessage {
+        id: "OLD".into(),
+        chat: GROUP.into(),
+        sender: ME.into(),
+        from_me: true,
+        ts: now() - 3 * 86_400,
+        text: "three days ago".into(),
+        ..Default::default()
+    };
+    f.app.store.insert(&old, false, false).unwrap();
+    f.app.deliver_waiting();
+    let stale = f.message(GROUP, "OLD");
+    assert_eq!(stale.status, Delivery::Failed, "it can be sent again by hand");
+    assert!(stale.detail.error.is_some());
+    assert_eq!(f.message(MAYA, &fresh.id).status, Delivery::Pending);
+}
+
+#[tokio::test]
+async fn a_refused_message_says_so() {
+    use whatsapp_rust::types::events::ServerAck;
+    let f = fixture("ack").await;
+    f.app.launch(Command::Send { chat: MAYA.into(), text: "hi".into(), quote: None, mentions: vec![], preview: false }).await;
+    let id = f.app.store.page_before(MAYA, None, 1).unwrap().pop().unwrap().id;
+    let ack = |error: Option<&str>| {
+        let ack = ServerAck::builder().id(id.clone()).class("message".into()).from(MAYA.parse().unwrap()).maybe_error(error.map(str::to_owned)).build();
+        f.app.on_event(Arc::new(Event::ServerAck(ack)), f.client.clone());
+    };
+    // The refusal may come before the send call returns.
+    ack(Some("479"));
+    f.app.store.mark_sent(MAYA, &id).unwrap();
+    let refused = f.message(MAYA, &id);
+    assert_eq!(refused.status, Delivery::Failed);
+    assert!(refused.detail.error.is_some());
+}
+
+#[tokio::test]
+async fn waiting_for_the_code_is_not_a_lost_connection() {
+    // The archive of this account is here, but the phone unlinked this computer.
+    let f = fixture("relink").await;
+    f.app.state.lock().linked = true;
+    f.app.show_pairing(|s| s.qr = Some("2@code".into()));
+    assert!(!f.app.has_session(), "or the code would be replaced by \"cannot be reached\" after 20 seconds");
+}
+
+#[tokio::test]
+async fn i_am_only_online_while_tern_is_in_front() {
+    let f = fixture("front").await;
+    assert!(!f.app.appears_online(), "started beside the clock");
+    f.app.launch(Command::Front(true)).await;
+    assert!(f.app.appears_online());
+    let policy = f.app.policy.read().clone();
+    f.app.launch(Command::Policy(Policy { appear_online: false, ..policy.clone() })).await;
+    assert!(!f.app.appears_online());
+    f.app.launch(Command::Policy(policy)).await;
+    f.app.launch(Command::Front(false)).await;
+    assert!(!f.app.appears_online());
+}
+
+#[tokio::test]
+async fn polls_are_complete_before_they_are_sent() {
+    let f = fixture("poll").await;
+    for (multiple, selectable) in [(false, 1), (true, 3)] {
+        let options = ["Yes", "No", " Maybe ", "No", ""].map(str::to_owned).to_vec();
+        f.app.act(Command::SendPoll { chat: MAYA.into(), question: "Coming?".into(), options, multiple }).await.unwrap();
+        let sent = f.app.store.page_before(MAYA, None, 1).unwrap().pop().unwrap();
+        assert_eq!((sent.kind, sent.text.as_str(), sent.status), (Kind::Poll, "Coming?", Delivery::Pending));
+        let poll = sent.detail.poll.unwrap();
+        assert_eq!((poll.options, poll.selectable), (vec!["Yes".to_owned(), "No".into(), "Maybe".into()], selectable));
+        // With its secret in place it goes out under the id of its row, however often that takes.
+        assert!(f.app.poll_secret(MAYA, &sent.id).is_some());
+    }
+}
+
+#[tokio::test]
+async fn files_go_with_the_last_message_that_uses_them() {
+    let f = fixture("files").await;
+    let source = f.root.join("notes.pdf");
+    std::fs::write(&source, b"%PDF").unwrap();
+    let upload = Upload::File { path: source.clone(), caption: String::new(), as_document: false };
+    f.app.act(Command::SendMedia { chat: MAYA.into(), upload, quote: None }).await.unwrap();
+    let sent = f.app.store.page_before(MAYA, None, 1).unwrap().pop().unwrap();
+    let copy = std::path::PathBuf::from(sent.detail.media.unwrap().path.unwrap());
+    f.app.act(Command::Forward { from: MAYA.into(), ids: vec![sent.id.clone()], to: vec![GROUP.into()] }).await.unwrap();
+    let gone = || async {
+        for _ in 0..40 {
+            if !copy.exists() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        false
+    };
+    f.app.discard(f.app.store.delete_message(MAYA, &sent.id));
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(copy.exists(), "the forwarded copy still uses it");
+    f.app.act(Command::DeleteChat { chat: GROUP.into() }).await.unwrap();
+    assert!(gone().await);
+    // The file that was attached is not Tern's to delete.
+    f.app.discard(Ok(vec![source.to_string_lossy().into_owned()]));
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(source.exists());
 }
 
 /// zlib without compressing: stored blocks between the header and the checksum.
@@ -329,9 +567,16 @@ async fn history_from_the_phone_fills_the_archive() {
     sync.pushnames = vec![name];
     let bytes = sync.encode_to_vec();
 
-    let chunk = whatsapp_rust::types::events::LazyHistorySync::new(zlib(&bytes).into(), bytes.len(), 0, Some(1), Some(100));
+    // Taken in through the folder where chunks wait, as after a restart.
+    let dir = f.root.join(history::SPOOL);
+    let capture = history::Capture(dir.clone());
+    let kind = wa::message::HistorySyncType::INITIAL_BOOTSTRAP;
+    capture.on_history_sync(f.client.clone(), "id", Some(kind), &zlib(&bytes)).await.unwrap();
+    std::fs::write(dir.join("half.part"), b"x").unwrap();
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
     let app = f.app.clone();
-    tokio::task::spawn_blocking(move || app.import(&chunk)).await.unwrap().unwrap();
+    tokio::task::spawn_blocking(move || app.resume()).await.unwrap();
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "nothing waits any more");
 
     let chats = f.app.store.chats(ME).unwrap();
     assert_eq!(chats.iter().map(|c| c.jid.as_str()).collect::<Vec<_>>(), [MAYA, GROUP], "the unreadable chat is skipped, the rest arrives");
@@ -345,4 +590,134 @@ async fn history_from_the_phone_fills_the_archive() {
     let asked = f.message(GROUP, "G1");
     assert_eq!(asked.sender, MAYA, "hidden members are filed under their number");
     assert_eq!(asked.reactions.iter().map(|r| (r.emoji.as_str(), r.from_me)).collect::<Vec<_>>(), [("🧗", true)]);
+
+    // The same chats come again in later chunks, packed before Maya's message was read here.
+    f.app.launch(Command::MarkRead(MAYA.into())).await;
+    f.app.launch(Command::Archive { chat: GROUP.into(), on: false }).await;
+    let import = |kind: i32, epoch: u64| {
+        let (app, chunk) = (f.app.clone(), LazyHistorySync::new(zlib(&bytes).into(), 0, kind, None, None));
+        tokio::task::spawn_blocking(move || app.import(&chunk, epoch))
+    };
+    import(3, 0).await.unwrap().unwrap();
+    let chats = f.app.store.chats(ME).unwrap();
+    assert_eq!((chats[0].unread, chats[1].archived), (0, false));
+
+    // What is left of an import when the account is logged out stays out.
+    f.app.wipe();
+    assert!(import(0, 0).await.unwrap().is_err());
+    assert!(f.app.store.chats(ME).unwrap().is_empty());
+}
+
+// ---- calls --------------------------------------------------------------------------------
+
+fn offer(id: &str, from: &str, offline: bool) -> whatsapp_rust::types::call::IncomingCall {
+    let from: Jid = from.parse().unwrap();
+    let action = whatsapp_rust::types::call::CallAction::Offer {
+        call_id: id.into(),
+        call_creator: from.clone(),
+        caller_pn: None,
+        caller_country_code: None,
+        device_class: None,
+        joinable: false,
+        is_video: true,
+        audio: vec![],
+        group_jid: None,
+    };
+    stanza(from, offline, action)
+}
+
+fn stanza(from: Jid, offline: bool, action: whatsapp_rust::types::call::CallAction) -> whatsapp_rust::types::call::IncomingCall {
+    whatsapp_rust::types::call::IncomingCall::builder()
+        .from(from)
+        .stanza_id("S".into())
+        .timestamp(whatsapp_rust::wacore::time::from_secs(now()).unwrap())
+        .offline(offline)
+        .notify("Maya".into())
+        .action(action)
+        .build()
+}
+
+fn hung_up(id: &str, from: &str, reason: Option<&str>) -> whatsapp_rust::types::call::IncomingCall {
+    let from: Jid = from.parse().unwrap();
+    let action = whatsapp_rust::types::call::CallAction::Terminate {
+        call_id: id.into(),
+        call_creator: from.clone(),
+        reason: reason.map(Into::into),
+        duration: None,
+        audio_duration: None,
+    };
+    stanza(from, false, action)
+}
+
+impl Fixture {
+    fn missed(&self, id: &str) -> bool {
+        self.app.store.calls().unwrap().into_iter().find(|c| c.id == id).unwrap().missed
+    }
+}
+
+#[tokio::test]
+async fn a_call_rings_until_the_caller_gives_up() {
+    let f = fixture("ring").await;
+    f.app.on_call(&offer("C1", MAYA, false));
+    let events = f.drain();
+    let Some(Out::Call(call)) = events.iter().find(|e| matches!(e, Out::Call(_))) else { panic!("{events:?}") };
+    assert_eq!((call.id.as_str(), call.chat.as_str(), call.name.as_str(), call.video), ("C1", MAYA, "Maya", true));
+    assert_eq!(call.phase, CallPhase::Ringing);
+    // The same offer again is no second call.
+    f.app.on_call(&offer("C1", MAYA, false));
+    assert!(f.drain().is_empty());
+
+    f.app.on_call(&hung_up("C1", MAYA, None));
+    let events = f.drain();
+    assert!(matches!(&events[..], [Out::Call(c)] if c.phase == CallPhase::Ended("Missed call".into())), "{events:?}");
+    assert!(f.missed("C1"));
+    tokio::time::sleep(Duration::from_millis(2700)).await;
+    assert_eq!(f.drain(), [Out::CallGone("C1".into())]);
+}
+
+#[tokio::test]
+async fn a_call_taken_on_the_phone_is_not_missed() {
+    let f = fixture("elsewhere").await;
+    f.app.on_call(&offer("C1", MAYA, false));
+    f.app.on_call(&hung_up("C1", MAYA, Some("accepted_elsewhere")));
+    assert!(f.drain().iter().any(|e| matches!(e, Out::Call(c) if c.phase == CallPhase::Ended("Answered on another device".into()))));
+    assert!(!f.missed("C1"));
+}
+
+#[tokio::test]
+async fn a_second_call_is_left_to_the_phone() {
+    let f = fixture("second").await;
+    f.app.on_call(&offer("C1", MAYA, false));
+    f.drain();
+    f.app.on_call(&offer("C2", "15550000003@s.whatsapp.net", false));
+    let events = f.drain();
+    assert!(matches!(&events[..], [Out::Notice(text)] if text.contains("on your phone")), "{events:?}");
+    assert!(f.missed("C2"));
+    f.app.on_call(&hung_up("C2", "15550000003@s.whatsapp.net", Some("accepted_elsewhere")));
+    assert!(!f.missed("C2") && f.drain().is_empty(), "the first call goes on");
+}
+
+#[tokio::test]
+async fn old_calls_are_filed_and_do_not_ring() {
+    let f = fixture("stale").await;
+    f.app.on_call(&offer("C1", MAYA, true));
+    assert!(f.missed("C1") && !f.drain().iter().any(|e| matches!(e, Out::Call(_))));
+}
+
+#[tokio::test]
+async fn declining_works_at_once_and_calling_needs_a_connection() {
+    let f = fixture("decline").await;
+    f.app.on_call(&offer("C1", MAYA, false));
+    f.drain();
+    let offline = f.app.act(Command::RejectCall("C1".into())).await;
+    assert!(offline.unwrap_err().to_string().contains("offline"));
+    assert_eq!(f.drain(), [Out::CallGone("C1".into())]);
+    assert!(!f.missed("C1"));
+
+    let error = f.app.act(Command::Call { chat: MAYA.into(), video: false }).await.unwrap_err();
+    assert!(error.to_string().contains("offline"));
+    assert!(f.app.state.lock().call.is_none() && f.app.store.calls().unwrap().len() == 1);
+    // Buttons of a call that is gone do nothing.
+    f.app.act(Command::MuteCall { id: "C1".into(), on: true }).await.unwrap();
+    f.app.act(Command::CameraCall { id: "C1".into(), on: true }).await.unwrap();
 }

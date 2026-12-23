@@ -10,7 +10,7 @@ use super::fmt::{self, plural, thousands};
 use super::kit::*;
 use super::nav::{self, Toast};
 use super::settings::looks::parse_hex;
-use super::settings::{accents, documents, file_name, mini_bubble, pick_picture, swatch, wallpaper_tile};
+use super::settings::{Cells, HIGH, accents, documents, entry, file_name, mini_bubble, pick_picture, settled, steady, swatch, tile, tile_label, wallpaper_tile};
 use crate::hub::ActiveHub;
 use crate::model::*;
 use crate::settings::ActiveSettings;
@@ -36,6 +36,10 @@ pub fn stats(chat: String, window: &mut Window, cx: &mut App) {
 /// A dialog no wider than the window has room for.
 fn fitting(width: f32, window: &Window) -> f32 {
     width.min(f32::from(window.viewport_size().width) - 48.).max(280.)
+}
+/// The width inside a dialog that is `width` wide: its padding and border are 21 on either side.
+fn inside(width: f32) -> f32 {
+    width - 42.
 }
 
 // ---- its own look -------------------------------------------------------------------------------
@@ -78,33 +82,7 @@ impl ChatLookDialog {
 
 /// An option of this dialog: a picture and its name, ringed when chosen.
 fn option(id: (&'static str, usize), label: &'static str, on: bool, picture: AnyElement, cx: &App) -> gpui::Stateful<Div> {
-    let t = &cx.look().t;
-    let (hover, ring) = (t.hover, t.accent);
-    col()
-        .id(id)
-        .flex_none()
-        .items_center()
-        .p(px(4.))
-        .gap(px(3.))
-        .rounded(px(11.))
-        .border_2()
-        .border_color(if on { t.accent } else { gpui::transparent_black() })
-        .cursor_pointer()
-        .tab_index(0)
-        .focus_visible(move |s| s.border_color(ring.opacity(0.7)))
-        .when(!on, |el| el.hover(move |s| s.bg(hover)))
-        .role(gpui::Role::RadioButton)
-        .aria_selected(on)
-        .aria_label(label)
-        .child(picture)
-        .child(
-            div()
-                .text_size(px(11.))
-                .line_height(px(14.))
-                .whitespace_nowrap()
-                .text_color(if on { t.accent_ink } else { t.text2 })
-                .child(label),
-        )
+    tile(id, label, on, cx).child(picture).child(tile_label(label, on, cx))
 }
 
 impl Render for ChatLookDialog {
@@ -113,17 +91,22 @@ impl Render for ChatLookDialog {
         let look = app.with_chat(&self.over);
         let t = app.t.clone();
         let preview = chat::preview(&look, cx);
+        let width = fitting(560., window);
+        // The same columns for all three, so that their tiles stand below each other.
+        let cells = Cells::fit(inside(width), 64.);
+        let w = cells.picture;
         let palettes = Palette::ALL.iter().enumerate().map(|(i, &p)| {
-            option(("palette", i), p.label(), self.over.palette == Some(p), swatch(p, app.dark).into_any_element(), cx)
+            option(("palette", i), p.label(), self.over.palette == Some(p), swatch(p, app.dark, w).into_any_element(), cx)
                 .on_click(cx.listener(move |this, _, _, cx| this.set(cx, |o| o.palette = (o.palette != Some(p)).then_some(p))))
+                .into_any_element()
         });
         let palettes: Vec<_> = palettes.collect();
         let shapes = BubbleShape::ALL.iter().enumerate().map(|(i, &b)| {
             let mut l = look.clone();
             (l.a.bubble, l.a.radius) = (b, 14.);
             let picture = col()
-                .w(px(72.))
-                .h(px(42.))
+                .w(px(w))
+                .h(px(HIGH))
                 .p(px(6.))
                 .gap(px(4.))
                 .justify_center()
@@ -131,17 +114,18 @@ impl Render for ChatLookDialog {
                 .bg(l.t.chat)
                 .border_1()
                 .border_color(t.line)
-                .child(mini_bubble(&l, false, 36., 12.))
-                .child(row().justify_end().child(mini_bubble(&l, true, 40., 12.)));
+                .child(mini_bubble(&l, false, w * 0.5, 13.))
+                .child(row().justify_end().child(mini_bubble(&l, true, w * 0.56, 13.)));
             option(("shape", i), b.label(), self.over.bubble == Some(b), picture.into_any_element(), cx)
                 .on_click(cx.listener(move |this, _, _, cx| this.set(cx, |o| o.bubble = (o.bubble != Some(b)).then_some(b))))
+                .into_any_element()
         });
         let shapes: Vec<_> = shapes.collect();
-        let papers = Wallpaper::ALL.iter().enumerate().map(|(i, &w)| {
-            let picture = wallpaper_tile(w, &look, look.a.wallpaper_image.as_deref(), 72., 46.).into_any_element();
-            option(("paper", i), w.label(), self.over.wallpaper == Some(w), picture, cx).on_click(cx.listener(move |this, _, window, cx| {
-                if w != Wallpaper::Image {
-                    return this.set(cx, |o| (o.wallpaper, o.wallpaper_image) = ((o.wallpaper != Some(w)).then_some(w), None));
+        let papers = Wallpaper::ALL.iter().enumerate().map(|(i, &paper)| {
+            let picture = wallpaper_tile(paper, &look, look.a.wallpaper_image.as_deref(), w, HIGH).into_any_element();
+            option(("paper", i), paper.label(), self.over.wallpaper == Some(paper), picture, cx).on_click(cx.listener(move |this, _, window, cx| {
+                if paper != Wallpaper::Image {
+                    return this.set(cx, |o| (o.wallpaper, o.wallpaper_image) = ((o.wallpaper != Some(paper)).then_some(paper), None));
                 }
                 let view = cx.entity().downgrade();
                 let picked = move |path: String, _: &mut Window, cx: &mut App| {
@@ -149,6 +133,7 @@ impl Render for ChatLookDialog {
                 };
                 pick_picture(picked, window, cx)
             }))
+            .into_any_element()
         });
         let papers: Vec<_> = papers.collect();
         let view = cx.entity().downgrade();
@@ -156,16 +141,23 @@ impl Render for ChatLookDialog {
             view.update(cx, |this, cx| this.set(cx, |o| o.accent = v)).ok();
         });
         let part = |label: &'static str, items: Div| col().gap(px(6.)).child(heading(label, cx)).child(items);
-        let wrap = || row().flex_wrap().gap(px(4.));
         let plain = self.over == ChatLook::default();
         div().track_focus(&self.focus).child(
-            dialog("Look of this chat", fitting(560., window), cx)
-                .child(div().relative().flex_none().h(px(210.)).w_full().rounded(px(12.)).overflow_hidden().border_1().border_color(t.line).bg(look.t.chat).child(preview))
+            dialog("Look of this chat", width, cx)
+                .child(div().relative().flex_none().h(px(210.)).w_full().rounded(px(12.)).overflow_hidden().border_1().border_color(t.line).bg(look.t.chat).child(settled(preview)))
                 .child(hint("Only you see this. Click a choice again to go back to the app's own.", cx))
-                .child(part("Colours", wrap().children(palettes)))
-                .child(part("Accent", wrap().children(accents).child(div().flex_none().w(px(120.)).ml(px(6.)).child(field(&self.hex, Some("hash"), cx)))))
-                .child(part("Bubbles", wrap().children(shapes)))
-                .child(part("Wallpaper", wrap().children(papers)))
+                .child(part("Colours", cells.grid(palettes)))
+                .child(part(
+                    "Accent",
+                    row()
+                        .flex_wrap()
+                        .gap(px(8.))
+                        .child(row().ml(px(-4.)).gap(px(3.)).children(accents))
+                        .child(div().flex_1())
+                        .child(div().flex_none().w(px(108.)).child(entry(&self.hex, Some("hash"), cx))),
+                ))
+                .child(part("Bubbles", cells.grid(shapes)))
+                .child(part("Wallpaper", cells.grid(papers)))
                 .action(button("reset", "Use the app's look").disabled(plain).on_click(cx.listener(|this, _, _, cx| this.set(cx, |o| *o = ChatLook::default()))))
                 .action(button("done", "Done").primary().on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))),
         )
@@ -449,13 +441,13 @@ impl Render for ExportDialog {
         div()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
-                if e.keystroke.key == "enter" {
+                if e.keystroke.key == "enter" && this.focus.is_focused(window) {
                     this.go(window, cx)
                 }
             }))
             .child(
                 dialog("Export chat", fitting(440., window), cx)
-                    .child(div().text_color(t.text2).line_height(px(19.)).child(format!("Saves your messages with {name} as a file. It is not protected, so keep it somewhere safe.")))
+                    .child(div().text_color(t.text2).line_height(px(19.)).child(words(format!("Saves your messages with {name} as a file. It is not protected, so keep it somewhere safe."))))
                     .child(col().gap(px(6.)).child(heading("Format", cx)).child(segmented("format", ["Web page", "Text", "JSON"], at, move |i, _, cx| a(Box::new(move |d| d.format = Format::ALL[i]), cx))).child(hint(self.format.about(), cx)))
                     .child(col().gap(px(6.)).child(heading("Messages", cx)).child(segmented("range", ["All", "Last 30 days", "This year"], range, move |i, _, cx| b(Box::new(move |d| d.range = Range::ALL[i]), cx))))
                     .child(row().gap(px(12.)).child(grow().child("Names of files").child(hint("Only the names, not the photos and videos themselves", cx))).child(switch("media", "Names of files", self.media, move |on, _, cx| c(Box::new(move |d| d.media = on), cx))))
@@ -547,7 +539,8 @@ fn columns(id: &'static str, values: &[u32], label: impl Fn(usize) -> String, na
 impl Render for StatsDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.look().t.clone();
-        let frame = dialog("Chat statistics", fitting(560., window), cx).action(button("done", "Done").primary().on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))));
+        let width = fitting(560., window);
+        let frame = dialog("Chat statistics", width, cx).action(button("done", "Done").primary().on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))));
         let frame = match &self.stats {
             None => frame.child(row().h(px(260.)).justify_center().child(spinner(24., t.text3, cx))),
             Some(Err(error)) => frame.child(
@@ -570,8 +563,7 @@ impl Render for StatsDialog {
                 let days = ((now() - s.first_ts) / 86_400 + 1).max(1);
                 let fact = |value: String, label: &'static str| {
                     col()
-                        .flex_1()
-                        .min_w(px(112.))
+                        .min_w_0()
                         .px(px(12.))
                         .py(px(10.))
                         .rounded(px(10.))
@@ -600,7 +592,7 @@ impl Render for StatsDialog {
                                     .min_w_0()
                                     .gap(px(6.))
                                     .child(div().flex_none().size(px(9.)).rounded(px(3.)).bg(quiet))
-                                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(name))
+                                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(words(name)))
                                     .child(div().flex_none().child(format!("{}, {:.0} %", thousands(theirs as usize), (1. - mine) * 100.))),
                             ),
                     );
@@ -610,7 +602,7 @@ impl Render for StatsDialog {
                         .gap(px(10.))
                         .child(div().flex_none().w(px(130.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(shown(who, cx)))
                         .child(div().flex_1().min_w_0().h(px(8.)).child(div().h_full().rounded(px(3.)).bg(t.accent.opacity(0.7)).w(gpui::relative((*n as f32 / most).max(0.01)))))
-                        .child(div().flex_none().w(px(52.)).text_right().text_color(t.text2).child(thousands(*n as usize)))
+                        .child(div().flex_none().w(px(52.)).text_right().font_features(steady()).text_color(t.text2).child(thousands(*n as usize)))
                 }));
                 let emoji = row().flex_wrap().gap(px(6.)).children(s.top_emoji.iter().map(|(e, n)| {
                     row()
@@ -619,18 +611,19 @@ impl Render for StatsDialog {
                         .gap(px(6.))
                         .rounded(px(16.))
                         .bg(t.field)
-                        .child(div().text_size(px(17.)).line_height(px(22.)).child(e.clone()))
+                        .child(crate::ui::kit::emoji(e.clone(), 20.))
                         .child(div().text_size(px(12.)).text_color(t.text2).child(thousands(*n as usize)))
                 }));
                 frame
                     .child(
-                        row()
-                            .flex_wrap()
+                        div()
+                            .grid()
+                            .grid_cols(if width < 480. { 2 } else { 4 })
                             .gap(px(8.))
                             .child(fact(thousands(s.total as usize), "messages"))
                             .child(fact(format!("{:.1}", s.total as f64 / days as f64), "a day on average"))
                             .child(fact(thousands(s.media as usize), "photos and files"))
-                            .child(fact(talk(s.voice_seconds), "of voice messages")),
+                            .child(fact(talk(s.voice_seconds), "of voice")),
                     )
                     .child(hint(format!("Since {}, {} in all", fmt::local(s.first_ts).format("%-d %B %Y"), plural(s.words as usize, "word")), cx))
                     .child(part("Who writes", split.into_any_element()))

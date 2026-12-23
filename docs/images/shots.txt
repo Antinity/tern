@@ -1,0 +1,98 @@
+# The pictures of README.md, taken from the made-up account. From the root of the repository:
+#
+#   cargo dev
+#   $env:TERN_DEMO_STILL = 1
+#   .\target\debug\tern.exe --demo --shots docs/images/shots.txt docs/images
+#
+# The commands are explained at the top of src/shots.rs. A click needs a place in the window; each one below
+# says which button it is meant for, so that it can be found again when the button has moved.
+
+# The demo needs a moment to fill its archive, and a busy computer needs more than a moment.
+wait 4000
+
+# ---- the main window: light.png, dark.png ----
+size 1280 820
+mode light
+open Kanaalstraat
+wait 400
+# To the frog on the balcony: the search finds the place whatever is above or below it. The pause lets the
+# mark on the message that was found fade.
+key ctrl-f
+type Gerrit
+wait 1200
+key escape
+wait 2500
+shot light
+mode dark
+wait 200
+shot dark
+
+# ---- the same chat in six styles: style-*.png ----
+size 960 680
+set {"sidebar_width": 280}
+open Janssen
+mode light
+style WhatsApp iPhone
+wait 300
+shot style-whatsapp-iphone
+style Telegram
+wait 300
+shot style-telegram
+style Slack
+wait 300
+shot style-slack
+mode dark
+style iMessage
+wait 300
+shot style-imessage
+style Discord
+wait 300
+shot style-discord
+style Tern
+wait 300
+shot style-tern
+
+# ---- the appearance studio: studio.png ----
+style WhatsApp
+mode light
+set {"sidebar_width": 320}
+size 1280 820
+settings appearance
+wait 400
+shot studio
+
+# ---- emoji and a photo, side by side in the README: emoji.png, viewer.png ----
+size 860 620
+open Priya
+wait 300
+# The face at the end of the message field; then the pointer leaves, or its label covers the picker.
+click 776 588
+move 600 90
+wait 400
+shot emoji
+key escape
+open Kanaalstraat
+dialog viewer
+wait 500
+shot viewer
+key escape
+
+# ---- a narrow window, with a chat that has a look of its own: narrow.png ----
+size 480 720
+style WhatsApp iPhone
+open Noor
+wait 400
+shot narrow
+
+# ---- the window of a video call: call.png ----
+size 1280 820
+style WhatsApp
+open Caleb
+wait 300
+# The camera in the header of the chat. The other side answers after four seconds.
+click 1009 28
+wait 7000
+# The buttons of the call show themselves when the pointer moves.
+callmove 196 330
+wait 300
+callshot call
