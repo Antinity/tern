@@ -590,11 +590,12 @@ impl Live {
             return;
         }
         let name = call.notify.clone().filter(|_| self.store.contact(&from).ok().flatten().is_none()).unwrap_or_else(|| self.name(&from));
+        let shown = Call::incoming(id.clone(), entry.chat.clone(), name, video);
         let ring = Ring { from: call.from.clone(), creator, entry };
         if self.state.lock().calls.insert(id.clone(), ring).is_some() {
             return;
         }
-        self.emit(Out::Ringing { id: id.clone(), from, name, video });
+        self.emit(Out::Call(shown));
         let app = self.clone();
         tokio::spawn(async move {
             tokio::time::sleep(RING).await;
@@ -605,7 +606,7 @@ impl Live {
     fn stop_ringing(&self, id: &str, missed: bool) {
         let Some(ring) = self.state.lock().calls.remove(id) else { return };
         self.keep(self.store.log_call(&CallEntry { missed, ..ring.entry }));
-        self.emit(Out::RingEnded(id.to_owned()));
+        self.emit(Out::CallGone(id.to_owned()));
     }
 
     fn log_missed(&self, from: &Jid, id: &str, ts: i64) {

@@ -571,7 +571,7 @@ impl Viewer {
             .flex_none()
             .h(px(shell::BAR))
             .pl(px(16.))
-            .pr(shell::captions_width(cx) + px(10.))
+            .pr(shell::captions_width(cx) + px(EDGE))
             .gap(px(2.))
             .window_control_area(WindowControlArea::Drag)
             .child(

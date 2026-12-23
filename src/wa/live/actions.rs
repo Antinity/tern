@@ -317,9 +317,10 @@ impl Live {
                     .say("The privacy setting could not be changed. Try again in a moment.")?;
                 Box::pin(self.act(Command::LoadPrivacy)).await?;
             }
+            Command::Call { .. } | Command::AnswerCall { .. } | Command::HangUp(_) | Command::MuteCall { .. } | Command::CameraCall { .. } => {}
             Command::RejectCall(id) => {
                 let ring = self.state.lock().calls.remove(&id);
-                self.emit(Out::RingEnded(id.clone()));
+                self.emit(Out::CallGone(id.clone()));
                 if let Some(ring) = ring {
                     self.keep(self.store.log_call(&CallEntry { missed: false, ..ring.entry }));
                     self.client()?

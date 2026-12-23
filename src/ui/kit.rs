@@ -24,6 +24,31 @@ use crate::theme::{ActiveLook, Look};
 pub type Click = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub type OpenAt = Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)>;
 
+// ---- the grid ---------------------------------------------------------------------------------
+//
+// Columns share their horizontal lines, so that what sits side by side lines up: the centres of the
+// rail's icons, a header's controls and the window buttons are at 28; the second rail icon, search
+// fields and bars under a header at 72; the third icon and filter chips at 116; and so on every BEAT.
+// From the bottom, the composer, the profile picture and the bottom bar are centred on FOOT / 2.
+
+/// Content keeps this distance from the edges of its column.
+pub const GUTTER: f32 = 16.;
+/// Height of the strip at the top of every column, which also drags the window.
+pub const BAR: f32 = 56.;
+/// Height of a second strip directly below: a search field, the pinned message.
+pub const STRIP: f32 = 32.;
+/// From one line of the grid to the next.
+pub const BEAT: f32 = 44.;
+/// Height of the strip at the bottom of a column: the composer, the bottom bar.
+pub const FOOT: f32 = 64.;
+/// An icon button this far from an edge has its glyph on the gutter.
+pub const EDGE: f32 = GUTTER - (32. - 19.) / 2.;
+
+/// The strip at the top of a column. Buttons on it use `on_bar`, because the strip drags the window.
+pub fn bar() -> Div {
+    row().flex_none().w_full().h(px(BAR)).px(px(GUTTER)).gap(px(8.)).window_control_area(gpui::WindowControlArea::Drag)
+}
+
 // ---- layout -----------------------------------------------------------------------------------
 
 pub fn row() -> Div {
@@ -514,7 +539,7 @@ impl RenderOnce for Switch {
         let shift = gpui_base::spring(
             ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "knob".into()),
             if self.on { 1. } else { 0. },
-            gpui_base::Spring::new(look.duration(220)).with_damping(0.85),
+            look.spring(220),
             window,
             cx,
         );
@@ -567,7 +592,7 @@ impl RenderOnce for Segmented {
         let at = gpui_base::spring(
             ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "thumb".into()),
             self.selected as f32,
-            gpui_base::Spring::new(look.duration(260)).with_damping(0.9),
+            look.spring(260),
             window,
             cx,
         );

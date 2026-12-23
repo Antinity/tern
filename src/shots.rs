@@ -3,7 +3,7 @@
 //! `tern --demo --shots script.txt out/` never shows a window. One command per line:
 //!
 //! ```text
-//! size 1180 780          resize the window
+//! size 1180 780          resize the window          zoom 1.6     draw everything larger, for a close look
 //! mode light|dark        style <name>      set <json of Settings fields>
 //! open <chat name>       pane chats|status|calls|starred   settings <section>
 //! dialog poll|contact|location|schedule|remind|mute|folders|chat-folders|status|forward   opens it for the open chat
@@ -78,6 +78,11 @@ async fn run(window: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncAp
             "size" => {
                 let v = at(&words)?;
                 window.update(cx, |_, w, _| w.resize(size(px(v[0]), px(v[1]))))?;
+            }
+            "zoom" => {
+                let zoom = rest.parse()?;
+                window.update(cx, |_, w, cx| crate::ui::zoom::set(zoom, w, cx))?;
+                frames(window, 100, cx).await?;
             }
             "mode" => {
                 let mode = if rest == "dark" { Mode::Dark } else { Mode::Light };
@@ -234,7 +239,7 @@ async fn run(window: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncAp
                 let (image, scale) = window.update(cx, |_, w, cx| {
                     w.refresh();
                     w.draw(cx).clear(cx);
-                    (w.render_to_image(), w.scale_factor())
+                    (w.render_to_image(), crate::platform::handle(w).map_or(1., crate::platform::system_scale))
                 })?;
                 let mut image = image?;
                 if scale > 1.01 {

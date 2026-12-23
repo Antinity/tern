@@ -56,7 +56,7 @@ impl CallsPane {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hub = cx.hub();
         cx.subscribe_in(&hub, window, |this, _, event: &HubEvent, _, cx| {
-            if matches!(event, HubEvent::Chats | HubEvent::Ringing) {
+            if matches!(event, HubEvent::Chats | HubEvent::Call) {
                 this.read(cx)
             }
         })

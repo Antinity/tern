@@ -328,7 +328,7 @@ impl Demo {
         let from = self.script.people.get("noor").map(|p| (p.jid.clone(), p.name.clone())).unwrap_or_default();
         self.later(6., move |demo| {
             demo.state.lock().ringing = true;
-            demo.events.emit(Event::Ringing { id: CALLER.into(), from: from.0, name: from.1, video: false });
+            demo.events.emit(Event::Call(Call::incoming(CALLER.into(), from.0, from.1, false)));
             demo.later(30., |demo| demo.hang_up());
             Ok(())
         });
@@ -338,7 +338,7 @@ impl Demo {
         if !std::mem::take(&mut self.state.lock().ringing) {
             return Ok(());
         }
-        self.events.emit(Event::RingEnded(CALLER.into()));
+        self.events.emit(Event::CallGone(CALLER.into()));
         let Some(noor) = self.script.people.get("noor") else { return Ok(()) };
         let mut m = self.draft(&noor.jid, Kind::Call, "Missed voice call")?;
         (m.sender, m.from_me) = (noor.jid.clone(), false);
@@ -582,6 +582,7 @@ impl Demo {
                 store.set("demo_privacy", &serde_json::to_string(&list)?)?;
                 self.events.emit(Event::Privacy(list));
             }
+            Command::Call { .. } | Command::AnswerCall { .. } | Command::HangUp(_) | Command::MuteCall { .. } | Command::CameraCall { .. } => {}
             Command::RejectCall(_) => self.hang_up()?,
         }
         Ok(())
@@ -1027,14 +1028,14 @@ mod tests {
             match wait(&events, |_| true).await {
                 Event::Activity { chat, activity: Activity::Typing, .. } => typed |= chat == *daniel,
                 Event::Arrived { chat, id, .. } if chat == *daniel => answer = Some(id),
-                Event::Ringing { id, .. } => call = Some(id),
+                Event::Call(c) => call = Some(c.id),
                 _ => {}
             }
         }
         assert!(typed && !store.message(daniel, &answer.unwrap()).unwrap().unwrap().from_me);
         let id = call.unwrap();
         tx.send(Command::RejectCall(id)).unwrap();
-        wait(&events, |e| matches!(e, Event::RingEnded(_))).await;
+        wait(&events, |e| matches!(e, Event::CallGone(_))).await;
         wait(&events, |e| *e == Event::Messages(noor.clone())).await;
         assert!(store.calls().unwrap()[0].missed);
 

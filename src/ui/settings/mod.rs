@@ -21,10 +21,10 @@ use gpui_component::input::{InputEvent, InputState};
 
 use crate::hub::{ActiveHub, HubEvent};
 use crate::model::*;
-use crate::settings::{Settings, change};
-use crate::theme::ActiveLook;
+use crate::settings::{ActiveSettings, Settings, change};
+use crate::theme::{ActiveLook, NavStyle};
 use crate::ui::kit::*;
-use crate::ui::shell::{BAR, captions_width};
+use crate::ui::shell::{bottom_bar, captions_width, lights_width};
 use crate::wa::Command;
 
 pub use studio::{accents, documents, file_name, mini_bubble, pick_picture, swatch, wallpaper_tile};
@@ -314,16 +314,13 @@ impl SettingsPane {
         });
         col()
             .flex_none()
-            .w(px(if narrow { 64. } else { 232. }))
+            // As wide as the list of chats when it carries the bottom bar, so that the bar stays put.
+            .w(px(if narrow { 64. } else if cx.look().a.nav == NavStyle::Bottom { cx.settings().sidebar_width.clamp(260., 460.) } else { 232. }))
             .h_full()
             .bg(t.sidebar)
             .child(
-                row()
-                    .h(px(BAR))
-                    .flex_none()
-                    .px(px(16.))
-                    .window_control_area(WindowControlArea::Drag)
-                    .when(!narrow, |el| el.child(title("Settings", cx)))
+                bar()
+                    .when(!narrow, |el| el.pl(px(GUTTER) + lights_width(false, cx)).child(title("Settings", cx)))
                     .when(narrow, |el| el.justify_center().child(icon("gear-six", 20., t.text2))),
             )
             .when(!narrow, |el| el.child(div().flex_none().px(px(12.)).pb(px(10.)).child(field(&self.fields.search, Some("magnifying-glass"), cx))))
@@ -345,6 +342,7 @@ impl SettingsPane {
                     }))
                     .children(rows),
             )
+            .children(bottom_bar(cx))
     }
 
     fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -365,7 +363,9 @@ impl Render for SettingsPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = cx.look().clone();
         let t = look.t.clone();
-        let narrow = window.viewport_size().width < px(NARROW);
+        // The bottom bar needs the width of a list, whatever the window has.
+        let bottom = look.a.nav == NavStyle::Bottom;
+        let narrow = window.viewport_size().width < px(NARROW) && !bottom;
         let query = Self::text(&self.fields.search, cx);
         let groups = if query.is_empty() { self.page(window, cx) } else { self.results(&query, cx) };
         let heading = if query.is_empty() { self.section.label() } else { "Search" };

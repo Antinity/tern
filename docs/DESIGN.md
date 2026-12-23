@@ -13,14 +13,39 @@ everything else is quiet. Customisation changes the character of the app, never 
   explicitly wherever the size is.
 * **Shape.** Controls 8, rows 10, cards and popovers 12, dialogs 16, pills and avatars round.
   Bubbles use `look.a.radius`; avatars `look.avatar_radius(size)`.
-* **Spacing** is on a 4 px grid. Pane padding 16. Headers are `shell::BAR` (56) high and drag the
-  window (`window_control_area(WindowControlArea::Drag)`; buttons on them use `.on_bar()`).
-  The rightmost header leaves `shell::captions_width(cx)` free.
+* **Spacing** is on a 4 px grid, and everything stands on the lines of the next section.
 * **Icons** are Phosphor by name (`kit::icon("star", 18., colour)`, `-fill` when active, `-bold` at
   12 px and below). No emoji in chrome. Check the name exists in `assets/icons`.
-* **Motion** goes through `motion::enter`, `Look::place`, `Look::duration`, or `gpui_base::{spring,
-  transition}` with `look.duration(ms)`. Hover and press are instant. Entrances 150 to 280 ms, exits
-  quicker. Nothing moves when `look.still`. Nothing the user is reading moves for style.
+* **Motion** goes through `motion::enter`, `Look::place`, `Look::transition(ms)`, `Look::spring(ms)` and
+  `Look::ease(t)`, which carry the chosen speed and easing. Hover and press are instant. Entrances 150
+  to 280 ms, exits quicker. Nothing moves when `look.still`.
+* **Indicators** (`nav::toast`) float in the top right corner; one that repeats has a `slot`.
+
+## The grid
+
+Things that stand beside each other line up. The constants are in `kit.rs`; do not write these numbers.
+
+* **Horizontal lines.** The centres of the rail's icons are at 28, 72, 116, 160 ... (`BEAT` = 44 apart),
+  and every column uses the same lines: a header (`kit::bar()`, `BAR` = 56) has its title and buttons
+  centred on 28, like the window buttons; what comes directly below it (search field, pinned message,
+  search bar, tabs) is `STRIP` = 32 high and starts at 56, so it is centred on 72; the row after that
+  (filter chips, first row of a menu-like list) is centred on 116, and rows of 40 with a gap of 4 stay
+  on the lines from there.
+* **From the bottom.** The composer, my picture on the rail and the bottom bar are strips of `FOOT` =
+  64 centred on 32. Round buttons and the one-line field are 40 high.
+* **Vertical lines.** Content starts and ends `GUTTER` = 16 from the edges of its column: titles, search
+  fields, chips, list pictures, times and counts, the pinned bar, message pictures, my bubbles, the
+  composer's outer buttons, panel icons. A highlight behind a row reaches 8 px further out than its
+  content (row margin 8, padding 8 including its border).
+* **Icon buttons** are 32 with a 19 px glyph. The glyph, not the button, is on the gutter: put the button
+  `EDGE` from the edge. Icons above pictures (Archived, menu rows above a list) are centred on the
+  pictures, and their labels start where the names start.
+* **Inside a row** everything is centred on one line, or on two shared lines: name and time share a
+  baseline, preview and badge share a baseline.
+* **Window buttons.** The rightmost header leaves `shell::captions_width(cx)`; the leftmost one
+  `shell::lights_width(..)`. The leftmost column ends with `shell::bottom_bar(cx)`.
+
+Check with `zoom 1.6` in the off-screen driver and by measuring the picture, not by eye alone.
 
 ## Rules of behaviour
 

@@ -743,7 +743,7 @@ pub fn poll(ctx: &Ctx, m: &Arc<Message>, c: &Colors, hide: bool, mut window: Opt
                 Some(window) => gpui_base::spring(
                     SharedString::from(format!("poll-{}-{i}", m.id)),
                     share,
-                    gpui_base::Spring::new(ctx.look.duration(320)).with_damping(0.95),
+                    ctx.look.spring(320),
                     window,
                     cx,
                 ),

@@ -30,7 +30,7 @@ use crate::ui::info::Page;
 use crate::ui::kit::*;
 use crate::ui::nav::{Menu, MenuAt, Toast};
 use crate::ui::picker::{Picked, Picker};
-use crate::ui::shell::{BAR, chat_captions_width};
+use crate::ui::shell::{chat_captions_width, lights_width};
 use crate::ui::{dialogs, extras, fmt, nav};
 use crate::wa::Command;
 
@@ -1003,17 +1003,19 @@ impl Conversation {
         let (jid, jid2) = (self.jid.clone(), self.jid.clone());
         let hover = t.hover;
         let accent = t.accent;
-        row()
-            .h(px(BAR))
-            .flex_none()
-            .w_full()
-            .pl(px(if narrow { 6. } else { 10. }))
-            .pr(px(10.) + chat_captions_width(cx))
+        let calls = chat.as_ref().is_none_or(|c| matches!(c.kind, ChatKind::Direct | ChatKind::Group)) && !cx.hub().read(cx).is_me(&self.jid);
+        let call = |video: bool| {
+            let jid = self.jid.clone();
+            move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| cx.hub().read(cx).send(Command::Call { chat: jid.clone(), video })
+        };
+        // The button around the name reaches 6 px out to both sides, so that the picture itself is on the gutter.
+        bar()
+            .pl(px(if narrow { EDGE } else { GUTTER - 7. }) + lights_width(false, cx) * if narrow { 1. } else { 0. })
+            .pr(px(EDGE) + chat_captions_width(cx))
             .gap(px(4.))
             .bg(t.panel)
             .border_b_1()
             .border_color(t.line)
-            .window_control_area(WindowControlArea::Drag)
             .when(narrow, |el| {
                 el.child(icon_button("back", "caret-left", "Back to chats").on_bar().on_click(|_, window, cx| nav::shell(window, cx, |s, w, cx| s.close_chat(w, cx))))
             })
@@ -1052,6 +1054,10 @@ impl Conversation {
                         .on_click(move |_, window, cx| nav::info(Page::Chat(jid.clone()), window, cx)),
                 ),
             )
+            .when(calls, |el| {
+                el.child(icon_button("video-call", "video-camera", "Video call").on_bar().on_click(call(true)))
+                    .child(icon_button("voice-call", "phone", "Voice call").on_bar().on_click(call(false)))
+            })
             .child(icon_button("find", "magnifying-glass", "Search in this chat").keys("Ctrl+F").on_bar().active(self.search.is_some()).on_click(cx.listener(|this, _, window, cx| {
                 if this.search.is_some() { this.end_search(window, cx) } else { this.search(window, cx) }
             })))

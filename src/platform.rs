@@ -82,6 +82,46 @@ pub fn keep_on_top(window: &Window, on: bool) {
     }
 }
 
+/// The window as a number that may be kept and used outside an update.
+pub fn handle(window: &Window) -> Option<isize> {
+    hwnd(window).map(|h| h.0 as isize)
+}
+
+/// The scale Windows asks this window to be drawn at.
+pub fn system_scale(handle: isize) -> f32 {
+    // SAFETY: a stale handle only makes this return 0.
+    let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(HWND(handle as *mut _)) };
+    if dpi == 0 { 1. } else { dpi as f32 / 96. }
+}
+
+/// Draws the whole window at `zoom` times the scale Windows asks for, keeping its size on screen.
+///
+/// The toolkit follows whatever scale a window is told its monitor has, so telling it another one makes
+/// everything larger or smaller together, text included, and as sharp as ever. Must not be called while
+/// the app is being updated: the toolkit answers at once.
+pub fn announce_scale(handle: isize, zoom: f32) {
+    use windows::Win32::Foundation::{LPARAM, RECT, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsZoomed, SWP_NOZORDER, SendMessageW, WM_DPICHANGED};
+    let h = HWND(handle as *mut _);
+    let dpi = (system_scale(handle) * zoom * 96.).round() as usize;
+    let mut rect = RECT::default();
+    // SAFETY: the rectangle outlives the call, which returns only when the message has been handled.
+    unsafe {
+        if GetWindowRect(h, &mut rect).is_err() {
+            return;
+        }
+        // The toolkit takes the new scale along with a change of size, so the size has to change for a
+        // moment. A maximised window it measures again by itself.
+        let nudge = !IsZoomed(h).as_bool();
+        rect.bottom += nudge as i32;
+        SendMessageW(h, WM_DPICHANGED, Some(WPARAM(dpi | dpi << 16)), Some(LPARAM(&raw const rect as isize)));
+        if nudge {
+            let (w, tall) = (rect.right - rect.left, rect.bottom - rect.top - 1);
+            let _ = SetWindowPos(h, None, rect.left, rect.top, w, tall, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+}
+
 /// Flashes the taskbar button until the window comes to the front.
 pub fn ask_attention(window: &Window) {
     if let Some(h) = hwnd(window) {

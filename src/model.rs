@@ -371,6 +371,56 @@ pub struct CallEntry {
     pub missed: bool,
 }
 
+/// The call this computer is part of, or that is asking for it. There is one at a time.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Call {
+    pub id: String,
+    /// The person or the group at the other end.
+    pub chat: String,
+    pub name: String,
+    pub incoming: bool,
+    /// Whether it was offered as a video call.
+    pub video: bool,
+    pub phase: CallPhase,
+    pub muted: bool,
+    /// My camera is on.
+    pub camera: bool,
+    pub peer_muted: bool,
+    pub peer_camera: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum CallPhase {
+    /// Somebody calls and has not been answered.
+    Ringing,
+    /// I call. `rings` once the other phone does.
+    Calling { rings: bool },
+    Connecting,
+    /// Connected since this moment, in Unix milliseconds.
+    Active { since: i64 },
+    /// The connection was lost and may come back.
+    Reconnecting { since: i64 },
+    /// Over, and why in a few words. Said for a moment before it goes away.
+    Ended(String),
+}
+
+impl Call {
+    pub fn incoming(id: String, chat: String, name: String, video: bool) -> Self {
+        Self {
+            id,
+            chat,
+            name,
+            incoming: true,
+            video,
+            phase: CallPhase::Ringing,
+            muted: false,
+            camera: false,
+            peer_muted: false,
+            peer_camera: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Me {
     pub jid: String,

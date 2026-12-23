@@ -131,7 +131,14 @@ pub enum Command {
     SetPhoto(Option<PathBuf>),
     LoadPrivacy,
     SetPrivacy { category: String, value: String },
+    /// Calls a person, or a group.
+    Call { chat: String, video: bool },
+    AnswerCall { id: String, video: bool },
     RejectCall(String),
+    HangUp(String),
+    MuteCall { id: String, on: bool },
+    /// Turns my camera on or off during a call.
+    CameraCall { id: String, on: bool },
     Shutdown,
 }
 
@@ -156,8 +163,10 @@ pub enum Event {
     /// The phone answered a request for older messages.
     Older { chat: String, found: bool },
     OpenChat(String),
-    Ringing { id: String, from: String, name: String, video: bool },
-    RingEnded(String),
+    /// The call as it is now, every time something about it changes.
+    Call(Call),
+    /// This call is gone, and what was said about its end has been read.
+    CallGone(String),
     DownloadFailed { chat: String, id: String, error: String },
     Notice(String),
     Error(String),

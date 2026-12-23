@@ -35,7 +35,8 @@ pub enum HubEvent {
     InviteLink { group: String, link: String },
     Number { query: String, jid: Option<String> },
     Privacy,
-    Ringing,
+    /// A call started, changed or ended.
+    Call,
     /// Voice playback started, moved or stopped.
     Voice,
     OpenChat(String),
@@ -44,14 +45,6 @@ pub enum HubEvent {
     Held(u64),
     Notice(String),
     Error(String),
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Ringing {
-    pub id: String,
-    pub from: String,
-    pub name: String,
-    pub video: bool,
 }
 
 /// A sent message inside its undo window.
@@ -89,7 +82,7 @@ pub struct Hub {
     activity: HashMap<String, Vec<(String, Activity, Instant)>>,
     pub groups: HashMap<String, Arc<GroupInfo>>,
     pub privacy: Vec<(String, String)>,
-    pub ringing: Option<Ringing>,
+    pub call: Option<Call>,
     downloading: HashSet<(String, String)>,
     pub held: Vec<Held>,
     next_token: u64,
@@ -166,7 +159,7 @@ impl Hub {
                 activity: HashMap::new(),
                 groups: HashMap::new(),
                 privacy: vec![],
-                ringing: None,
+                call: None,
                 downloading: HashSet::new(),
                 held: vec![],
                 next_token: 1,
@@ -602,15 +595,13 @@ impl Hub {
                     chats = true;
                     later.push(HubEvent::OpenChat(chat));
                 }
-                Event::Ringing { id, from, name, video } => {
-                    self.ringing = Some(Ringing { id, from, name, video });
-                    later.push(HubEvent::Ringing);
+                Event::Call(call) => {
+                    self.call = Some(call);
+                    later.push(HubEvent::Call);
                 }
-                Event::RingEnded(id) => {
-                    if self.ringing.as_ref().is_some_and(|r| r.id == id) {
-                        self.ringing = None;
-                    }
-                    later.push(HubEvent::Ringing);
+                Event::CallGone(id) => {
+                    self.call.take_if(|c| c.id == id);
+                    later.push(HubEvent::Call);
                 }
                 Event::DownloadFailed { chat, id, error } => {
                     self.downloading.remove(&(chat.clone(), id.clone()));

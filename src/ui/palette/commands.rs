@@ -91,9 +91,9 @@ pub fn all(cx: &App) -> Vec<Cmd> {
         act("palette", "Appearance studio", "ctrl-shift-a", "Colours, bubbles, motion", &["theme", "look", "style", "customise"], OpenStudio),
         act("keyboard", "Keyboard shortcuts", "ctrl-/", "", &["keys", "help"], OpenShortcuts),
         act("sidebar-simple", "Show or hide the chat list", "ctrl-\\", "", &["sidebar", "toggle"], ToggleSidebar),
-        act("text-aa", "Larger text", "ctrl-=", "", &["zoom in", "bigger", "font"], TextLarger),
-        act("text-aa", "Smaller text", "ctrl--", "", &["zoom out", "font"], TextSmaller),
-        act("text-aa", "Normal text", "ctrl-0", "", &["reset zoom", "font"], TextNormal),
+        act("magnifying-glass-plus", "Zoom in", "ctrl-+", "", &["larger", "bigger", "size"], ZoomIn),
+        act("magnifying-glass-minus", "Zoom out", "ctrl--", "", &["smaller", "size"], ZoomOut),
+        act("magnifying-glass", "Actual size", "ctrl-0", "", &["reset zoom", "normal"], ZoomReset),
         act("lock-key", "Lock Tern", "ctrl-shift-l", "", &["passcode", "secure"], LockNow),
         act("sign-out", "Quit", "ctrl-q", "Stop Tern completely", &["exit", "close"], Quit),
     ];

@@ -24,7 +24,7 @@ use crate::settings::{ActiveSettings, check_code};
 use crate::theme::{ActiveLook, Controls, Effect, ListStyle};
 use crate::ui::kit::*;
 use crate::ui::nav::{self, ShellGlobal, Toast};
-use crate::ui::shell::{BAR, Shell};
+use crate::ui::shell::{Shell, lights_width};
 use crate::ui::{Close, dialogs, fmt};
 use crate::wa::Command;
 
@@ -429,13 +429,9 @@ impl Sidebar {
         };
         let away = self.place != Place::Main;
         let state = self.state(cx);
-        row()
-            .flex_none()
-            .h(px(BAR))
-            .gap(px(8.))
-            .pl(px(if away { 10. } else { 16. }))
-            .pr(px(12.) + list_end(self.current.is_some(), window, cx))
-            .window_control_area(WindowControlArea::Drag)
+        bar()
+            .pl(px(if away { EDGE } else { GUTTER }) + lights_width(false, cx))
+            .pr(px(EDGE) + list_end(self.current.is_some(), window, cx))
             .when(away, |el| {
                 el.child(
                     icon_button("back", "caret-left", "Back to chats")

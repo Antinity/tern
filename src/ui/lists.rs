@@ -11,18 +11,14 @@ pub use status::StatusPane;
 use gpui::{App, InteractiveElement, IntoElement, ParentElement, Styled, Window, WindowControlArea, div, px};
 
 use crate::ui::kit::*;
-use crate::ui::shell::BAR;
+use crate::ui::shell::lights_width;
 use crate::ui::sidebar::{list_end, open_now};
 
 /// The strip at the top of a pane: its title, and what can be done there.
 fn header(name: &'static str, actions: impl IntoElement, window: &Window, cx: &App) -> impl IntoElement {
-    row()
-        .flex_none()
-        .h(px(BAR))
-        .gap(px(8.))
-        .pl(px(16.))
-        .pr(px(12.) + list_end(open_now(cx).is_some(), window, cx))
-        .window_control_area(WindowControlArea::Drag)
+    bar()
+        .pl(px(GUTTER) + lights_width(false, cx))
+        .pr(px(EDGE) + list_end(open_now(cx).is_some(), window, cx))
         .child(title(name, cx))
         .child(grow())
         .child(actions)

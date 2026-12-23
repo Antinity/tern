@@ -36,6 +36,9 @@ use crate::wa::{Command, Upload};
 
 actions!(composer, [Bold, Italic, Strike, Code]);
 
+/// Height of the field with one line, and of the round buttons beside it.
+const TALL: f32 = 40.;
+
 /// Marks the tokens that are emoji rather than people.
 const EMOJI_TOKEN: &str = "emoji";
 
@@ -731,7 +734,7 @@ impl Composer {
 
     fn plus(&self, look: &Look, cx: &mut Context<Self>) -> IconButton {
         let this = cx.weak_entity();
-        icon_button("attach", "plus", "Attach").round().size(36., 21.).color(look.t.text2).on_open(move |at, window, cx| {
+        icon_button("attach", "plus", "Attach").round().size(TALL, 21.).color(look.t.text2).on_open(move |at, window, cx| {
             this.update(cx, |this, cx| this.attach_menu(at, window, cx)).ok();
         })
     }
@@ -750,7 +753,7 @@ impl Composer {
         let p = gpui_base::transition(
             "send-morph",
             if something { 1f32 } else { 0. },
-            gpui_base::Transition::new(look.duration(160)),
+            look.transition(160),
             window,
             cx,
         );
@@ -862,20 +865,18 @@ impl Render for Composer {
             .children(self.render_context(&look, cx))
             .when(!self.tray.is_empty(), |el| el.child(self.render_tray(&look, cx)));
         let count = self.render_count(&look, cx);
-        let focused = self.input.read(cx).focus_handle(cx).is_focused(window) || recording;
-        let edge = if focused { t.accent.opacity(0.55) } else { t.line };
+        let edge = t.line;
 
         let body = match look.a.composer {
             ComposerStyle::Capsule => row()
                 .items_end()
-                .gap(px(6.))
-                .px(px(12.))
-                .pt(px(4.))
-                .pb(px(12.))
-                .when(!recording, |el| el.child(div().py(px(3.)).child(self.plus(&look, cx).fill(t.popover))))
+                .gap(px(8.))
+                .px(px(GUTTER))
+                .py(px((FOOT - TALL) / 2.))
+                .when(!recording, |el| el.child(self.plus(&look, cx).fill(t.popover)))
                 .child(
                     grow()
-                        .rounded(px(21.))
+                        .rounded(px(TALL / 2.))
                         .border_1()
                         .border_color(edge)
                         .bg(t.popover)
@@ -885,17 +886,17 @@ impl Render for Composer {
                         } else {
                             row()
                                 .items_end()
-                                .min_h(px(40.))
+                                .min_h(px(TALL - 2.))
                                 .pl(px(6.))
-                                .pr(px(4.))
-                                .child(self.render_field(&look, cx).py(px(2.)))
-                                .child(div().py(px(4.)).child(self.smiley(32., cx)))
+                                .pr(px(3.))
+                                .child(self.render_field(&look, cx).py(px(1.)))
+                                .child(div().py(px(3.)).child(self.smiley(32., cx)))
                                 .into_any_element()
                         })
                         .children(count),
                 )
-                .child(div().py(px(1.)).child(div().rounded_full().bg(t.popover).child(self.send_button(40., &look, window, cx)))),
-            ComposerStyle::Boxed => div().px(px(16.)).pt(px(4.)).pb(px(14.)).child(
+                .child(div().flex_none().rounded_full().bg(t.popover).child(self.send_button(TALL, &look, window, cx))),
+            ComposerStyle::Boxed => div().px(px(GUTTER)).pt(px(4.)).pb(px((FOOT - TALL) / 2.)).child(
                 col()
                     .w_full()
                     .rounded(px(10.))
@@ -931,19 +932,20 @@ impl Render for Composer {
             ComposerStyle::Flush => col().bg(t.panel).border_t_1().border_color(t.line).child(above).children(count).child(
                 row()
                     .items_end()
-                    .min_h(px(52.))
+                    // With the line above it as tall as the other strips at the bottom, glyphs on the gutter.
                     .gap(px(4.))
-                    .px(px(10.))
-                    .py(px(6.))
+                    .px(px(GUTTER - (TALL - 21.) / 2.))
+                    .pt(px((FOOT - TALL) / 2. - 1.))
+                    .pb(px((FOOT - TALL) / 2.))
                     .map(|el| {
                         if recording {
                             return el.child(grow().child(self.render_voice(&look, cx)));
                         }
-                        el.child(div().py(px(2.)).child(self.plus(&look, cx)))
+                        el.child(self.plus(&look, cx))
                             .child(self.render_field(&look, cx).py(px(2.)))
-                            .child(div().py(px(2.)).child(self.smiley(36., cx)))
+                            .child(self.smiley(TALL, cx))
                     })
-                    .child(div().py(px(2.)).child(self.send_button(36., &look, window, cx))),
+                    .child(self.send_button(TALL, &look, window, cx)),
             ),
         };
 

@@ -1,6 +1,6 @@
 [package]
 name = "tern"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -21,7 +21,7 @@ gpui_platform = { version = "=0.3.0", default-features = false, features = ["fon
 gpui-component = "1.1.0"
 gpui-base = "1.1.0"
 
-whatsapp-rust = { version = "0.9.0", default-features = false, features = ["sqlite-storage", "sqlite-storage-bundled", "tokio-transport", "tokio-runtime", "ureq-client", "tokio-native", "ring"] }
+whatsapp-rust = { version = "0.9.0", default-features = false, features = ["sqlite-storage", "sqlite-storage-bundled", "tokio-transport", "tokio-runtime", "ureq-client", "tokio-native", "ring", "voip-mlow", "voip-relay-native"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "fs"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 
@@ -38,11 +38,13 @@ chrono = "0.4"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 qrcode = { version = "0.14", default-features = false }
 emojis = "0.9"
+harfrust = "0.12"
+ttf-parser = "0.25"
+memmap2 = "0.9"
 rand = "0.10"
 sha2 = "0.11"
 directories = "6"
 rfd = { version = "0.17", default-features = false }
-arboard = "3"
 open = "5"
 mime_guess2 = "2"
 unicode-segmentation = "1"
@@ -80,6 +82,7 @@ windows = { version = "0.62", features = [
     "Win32_System_Threading",
     "Win32_System_Variant",
     "Win32_System_WinRT",
+    "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_Shell_PropertiesSystem",

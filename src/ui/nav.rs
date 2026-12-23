@@ -140,7 +140,7 @@ impl Render for Confirm {
 
 // ---- toasts -----------------------------------------------------------------------------------
 
-/// A short message at the bottom of the window.
+/// A short message in the top right corner of the window.
 #[derive(Clone)]
 pub struct Toast {
     pub text: SharedString,
@@ -148,10 +148,12 @@ pub struct Toast {
     pub bad: bool,
     pub action: Option<(SharedString, Rc<dyn Fn(&mut Window, &mut App)>)>,
     pub lasts: Duration,
+    /// An indicator with a name replaces the one it follows instead of stacking up below it.
+    pub slot: Option<&'static str>,
 }
 impl Toast {
     pub fn new(text: impl Into<SharedString>) -> Self {
-        Self { text: text.into(), icon: "check-circle".into(), bad: false, action: None, lasts: Duration::from_millis(3200) }
+        Self { text: text.into(), icon: "check-circle".into(), bad: false, action: None, lasts: Duration::from_millis(3200), slot: None }
     }
     pub fn error(text: impl Into<SharedString>) -> Self {
         Self { icon: "warning-circle".into(), bad: true, lasts: Duration::from_secs(6), ..Self::new(text) }
@@ -162,6 +164,10 @@ impl Toast {
     }
     pub fn lasts(mut self, d: Duration) -> Self {
         self.lasts = d;
+        self
+    }
+    pub fn slot(mut self, name: &'static str) -> Self {
+        self.slot = Some(name);
         self
     }
     pub fn action(mut self, label: impl Into<SharedString>, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
@@ -251,6 +257,11 @@ impl Layers {
         true
     }
 
+    /// Whether something covers the whole window, such as a picture shown large.
+    pub fn is_full(&self) -> bool {
+        self.items.iter().any(|l| l.open && matches!(l.place, Place::Full))
+    }
+
     pub fn close_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         while self.close_top(window, cx) {}
     }
@@ -263,6 +274,17 @@ impl Layers {
             cx.background_executor().timer(lasts).await;
             this.update(cx, |this, cx| this.drop_toast(id, cx)).ok();
         });
+        // The same indicator stays where it is and only says something new.
+        if let Some(shown) = self.toasts.iter_mut().find(|t| t.open && toast.slot.is_some() && t.toast.slot == toast.slot) {
+            let id = shown.id;
+            shown.toast = toast;
+            shown._timer = cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(lasts).await;
+                this.update(cx, |this, cx| this.drop_toast(id, cx)).ok();
+            });
+            cx.notify();
+            return;
+        }
         // Three at once is the most anyone reads.
         let open = self.toasts.iter().filter(|t| t.open).count();
         if open >= 3
@@ -291,7 +313,7 @@ impl Render for Layers {
         for l in &self.items {
             // Leaving is quicker than arriving: the eye has already moved on.
             let ms = if l.open { 180 } else { 110 };
-            let sample = Presence::new(("layer", SharedString::from(l.id.to_string())), l.open).transition(Transition::new(look.duration(ms))).sample(window, cx);
+            let sample = Presence::new(("layer", SharedString::from(l.id.to_string())), l.open).transition(look.transition(ms)).sample(window, cx);
             if !sample.should_render() {
                 gone.push(l.id);
                 continue;
@@ -360,7 +382,7 @@ impl Render for Layers {
             .iter()
             .filter_map(|s| {
                 let ms = if s.open { 220 } else { 130 };
-                let sample = Presence::new(("toast", SharedString::from(s.id.to_string())), s.open).transition(Transition::new(look.duration(ms))).sample(window, cx);
+                let sample = Presence::new(("toast", SharedString::from(s.id.to_string())), s.open).transition(look.transition(ms)).sample(window, cx);
                 if !sample.should_render() {
                     over.push(s.id);
                     return None;
@@ -391,7 +413,7 @@ impl Render for Layers {
                             this.drop_toast(id, cx)
                         })))
                     });
-                Some(look.place(body, look.a.motion.popover, sample.progress, 1.))
+                Some(look.place(body, look.a.motion.toast, sample.progress, 1.))
             })
             .collect();
         if !over.is_empty() {
@@ -412,10 +434,9 @@ impl Render for Layers {
                     deferred(
                         col()
                             .absolute()
-                            .bottom(px(84.))
-                            .left_0()
-                            .w_full()
-                            .items_center()
+                            .top(px(BAR + 12.))
+                            .right(px(GUTTER))
+                            .items_end()
                             .gap(px(8.))
                             .children(toasts),
                     )

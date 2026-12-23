@@ -17,7 +17,7 @@ macro_rules! choice {
 }
 pub(crate) use choice;
 
-choice!(Style { #[default] WhatsApp = "WhatsApp", IMessage = "iMessage", Telegram = "Telegram", Signal = "Signal",
+choice!(Style { #[default] WhatsApp = "WhatsApp", WhatsAppIos = "WhatsApp iPhone", IMessage = "iMessage", Telegram = "Telegram", Signal = "Signal",
     Messenger = "Messenger", Discord = "Discord", Slack = "Slack", Tern = "Tern" });
 choice!(Mode { #[default] System = "System", Light = "Light", Dark = "Dark" });
 choice!(Palette { #[default] WhatsApp = "WhatsApp", IMessage = "iMessage", Telegram = "Telegram", Signal = "Signal",
@@ -25,7 +25,7 @@ choice!(Palette { #[default] WhatsApp = "WhatsApp", IMessage = "iMessage", Teleg
     Rose = "Rose", Paper = "Paper" });
 choice!(
     /// The outline of a message.
-    BubbleShape { #[default] TopTail = "Top tail", Curl = "Curled tail", Notch = "Notched", Round = "Rounded",
+    BubbleShape { #[default] TopTail = "Top tail", Curl = "Bottom tail", Notch = "Notched", Round = "Rounded",
         Stack = "Stacked", Outline = "Outlined", Flat = "No bubble" });
 choice!(Side { Left = "Left", #[default] Right = "Right" });
 choice!(Density { Compact = "Compact", #[default] Cozy = "Cozy", Roomy = "Roomy" });
@@ -43,6 +43,14 @@ choice!(TypingStyle { #[default] Bounce = "Bounce", Pulse = "Pulse", Wave = "Wav
 choice!(
     /// How something enters.
     Effect { None = "None", Fade = "Fade", #[default] Rise = "Rise", Slide = "Slide", Spring = "Spring", Unfold = "Unfold" });
+choice!(
+    /// How movement speeds up and settles. The first three are the springs of Apple's own interfaces.
+    Easing { #[default] Apple = "Apple", Snappy = "Apple snappy", Bouncy = "Apple bouncy", Soft = "Soft landing",
+        Standard = "Material", EaseInOut = "Ease in and out", Linear = "Linear", Custom = "Custom" });
+choice!(
+    /// Whose emoji are drawn. Only the first is built in; see `emoji.rs` for where the others come from.
+    EmojiSet { #[default] Twemoji = "Twemoji", Noto = "Google Noto", OpenMoji = "OpenMoji", Windows = "Windows", Apple = "Apple",
+        Custom = "Your own" });
 choice!(ReduceMotion { #[default] System = "Follow Windows", Always = "Always", Never = "Never" });
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -56,7 +64,14 @@ pub struct Motion {
     pub panel: Effect,
     pub viewer: Effect,
     pub reaction: Effect,
+    /// Short messages and indicators in the corner.
+    pub toast: Effect,
     pub typing: TypingStyle,
+    /// Older messages glide up to make room for a new one instead of jumping.
+    pub flow: bool,
+    pub easing: Easing,
+    /// The control points of a CSS `cubic-bezier`, for [`Easing::Custom`].
+    pub curve: [f32; 4],
     /// 0.5 is half speed, 2.0 is twice as fast.
     pub speed: f32,
     pub reduce: ReduceMotion,
@@ -73,7 +88,11 @@ impl Default for Motion {
             panel: Effect::Slide,
             viewer: Effect::Fade,
             reaction: Effect::Spring,
+            toast: Effect::Slide,
             typing: TypingStyle::Bounce,
+            flow: true,
+            easing: Easing::Apple,
+            curve: [0.32, 0.72, 0., 1.],
             speed: 1.0,
             reduce: ReduceMotion::System,
         }
@@ -109,6 +128,9 @@ pub struct Appearance {
     pub controls: Controls,
     pub coloured_names: bool,
     pub big_emoji: bool,
+    pub emoji: EmojiSet,
+    /// The font file or the folder of pictures for [`EmojiSet::Custom`].
+    pub emoji_file: Option<String>,
     pub translucent: bool,
     pub motion: Motion,
 }
@@ -148,11 +170,14 @@ impl Style {
             controls: Controls::Windows,
             coloured_names: true,
             big_emoji: true,
+            emoji: EmojiSet::Twemoji,
+            emoji_file: None,
             translucent: false,
             motion: Motion::default(),
         };
         match self {
             Style::WhatsApp => base,
+            Style::WhatsAppIos => Appearance { bubble: BubbleShape::Curl, radius: 17., nav: NavStyle::Bottom, ..base },
             Style::IMessage => Appearance {
                 palette: Palette::IMessage,
                 bubble: BubbleShape::Curl,

@@ -12,10 +12,12 @@ pub mod nav;
 pub mod onboarding;
 pub mod palette;
 pub mod picker;
+pub mod profile;
 pub mod settings;
 pub mod shell;
 pub mod sidebar;
 pub mod viewer;
+pub mod zoom;
 
 use gpui::{App, KeyBinding, WindowAppearance, actions};
 use gpui_component::{Theme, ThemeMode};
@@ -28,7 +30,7 @@ actions!(
     [
         OpenPalette, NewChat, NewGroup, SearchAll, SearchChat, NextChat, PreviousChat, NextUnread, ToggleInfo, ArchiveChat,
         MuteChat, PinChat, MarkUnread, OpenSettings, OpenStudio, OpenShortcuts, LockNow, ToggleDiscreet, ToggleSidebar,
-        TextLarger, TextSmaller, TextNormal, ShowChats, ShowStatus, ShowCalls, ShowStarred, Close, Quit
+        ZoomIn, ZoomOut, ZoomReset, ShowChats, ShowStatus, ShowCalls, ShowStarred, Close, Quit
     ]
 );
 
@@ -55,9 +57,9 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ("View", "ctrl-shift-a", "Appearance studio"),
     ("View", "ctrl-/", "Keyboard shortcuts"),
     ("View", "ctrl-\\", "Show or hide the chat list"),
-    ("View", "ctrl-=", "Larger text"),
-    ("View", "ctrl--", "Smaller text"),
-    ("View", "ctrl-0", "Normal text"),
+    ("View", "ctrl-+", "Zoom in"),
+    ("View", "ctrl--", "Zoom out"),
+    ("View", "ctrl-0", "Actual size"),
     ("Privacy", "ctrl-shift-l", "Lock Tern"),
     ("Privacy", "ctrl-shift-h", "Discreet mode"),
     ("App", "ctrl-q", "Quit"),
@@ -102,9 +104,12 @@ fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-shift-a", OpenStudio, all),
         KeyBinding::new("ctrl-/", OpenShortcuts, all),
         KeyBinding::new("ctrl-\\", ToggleSidebar, all),
-        KeyBinding::new("ctrl-=", TextLarger, all),
-        KeyBinding::new("ctrl--", TextSmaller, all),
-        KeyBinding::new("ctrl-0", TextNormal, all),
+        KeyBinding::new("ctrl-=", ZoomIn, all),
+        KeyBinding::new("ctrl-+", ZoomIn, all),
+        KeyBinding::new("ctrl-shift-=", ZoomIn, all),
+        KeyBinding::new("ctrl-shift-+", ZoomIn, all),
+        KeyBinding::new("ctrl--", ZoomOut, all),
+        KeyBinding::new("ctrl-0", ZoomReset, all),
         KeyBinding::new("ctrl-shift-l", LockNow, all),
         KeyBinding::new("ctrl-shift-h", ToggleDiscreet, all),
         KeyBinding::new("escape", Close, all),

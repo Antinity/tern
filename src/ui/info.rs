@@ -316,15 +316,12 @@ impl Info {
         };
         let nested = self.members || !self.back.is_empty();
         let _ = window;
-        row()
-            .flex_none()
-            .h(px(shell::BAR))
-            .pl(px(10.))
-            .pr(shell::captions_width(cx) + px(10.))
+        bar()
+            .pl(px(EDGE))
+            .pr(shell::captions_width(cx) + px(EDGE))
             .gap(px(6.))
             .border_b_1()
             .border_color(cx.look().t.line)
-            .window_control_area(WindowControlArea::Drag)
             .child(if nested {
                 icon_button("info-back", "arrow-left", "Back")
                     .on_bar()

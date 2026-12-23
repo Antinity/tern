@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, CursorStyle, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, Role,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, WindowBounds, WindowControlArea, canvas, div,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, WindowBounds, WindowControlArea, deferred, div,
     prelude::FluentBuilder, px,
 };
 
@@ -25,9 +25,13 @@ use crate::settings::{ActiveSettings, change};
 use crate::theme::{ActiveLook, Controls, NavStyle};
 use crate::wa::Command;
 
-/// Height of the strip at the top of every column that also drags the window.
-pub const BAR: f32 = 56.;
+pub use super::kit::BAR;
 const RAIL: f32 = 72.;
+const WIDE_RAIL: f32 = 196.;
+/// Close, minimise and zoom of macOS, together.
+const LIGHTS: f32 = 3. * 12. + 2. * 8.;
+/// One of the window buttons of Windows.
+const CAPTION: f32 = 46.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pane {
@@ -37,6 +41,15 @@ pub enum Pane {
     Starred,
     Settings,
 }
+
+/// What is on screen, for whoever draws a part of it without being the shell.
+#[derive(Clone, Copy, PartialEq)]
+struct Here {
+    pane: Pane,
+    /// A panel is open beside the conversation.
+    panel: bool,
+}
+impl gpui::Global for Here {}
 
 pub struct Shell {
     focus: FocusHandle,
@@ -177,13 +190,15 @@ impl Shell {
             WindowBounds::Maximized(b) => (Some(b), true),
             WindowBounds::Fullscreen(_) => (None, false),
         };
+        zoom::keep(window, cx);
+        let scale = cx.settings().zoom;
         self.settle = Some(cx.spawn(async move |_, cx| {
             cx.background_executor().timer(Duration::from_millis(700)).await;
             cx.update(|cx| {
                 change(cx, |s| {
                     s.maximized = maximized;
                     if let Some(b) = place {
-                        s.window = Some([b.origin.x.into(), b.origin.y.into(), b.size.width.into(), b.size.height.into()]);
+                        s.window = Some([b.origin.x, b.origin.y, b.size.width, b.size.height].map(|v| f32::from(v) * scale));
                     }
                 })
             });
@@ -325,187 +340,6 @@ impl Shell {
 
     // ---- drawing ------------------------------------------------------------------------------
 
-    /// Close, minimise and zoom as macOS draws them. The glyphs appear when the group is hovered.
-    fn lights(&self) -> impl IntoElement + use<> {
-        let dot = |id: &'static str, label: &'static str, color: u32, glyph: &'static str| {
-            div()
-                .id(id)
-                .size(px(12.))
-                .rounded(px(6.))
-                .bg(gpui::rgb(color))
-                .border_1()
-                .border_color(gpui::black().opacity(0.14))
-                .flex()
-                .items_center()
-                .justify_center()
-                .role(Role::Button)
-                .aria_label(label)
-                .child(
-                    div()
-                        .opacity(0.)
-                        .group_hover("lights", |s| s.opacity(1.))
-                        .child(icon(glyph, 8., gpui::black().opacity(0.62))),
-                )
-        };
-        row()
-            .group("lights")
-            .gap(px(8.))
-            .occlude()
-            .child(dot("close", "Close", 0xff5f57, "x-bold").on_click(|_, window, cx| close_window(window, cx)))
-            .child(dot("minimise", "Minimise", 0xfebc2e, "minus-bold").on_click(|_, window, _| window.minimize_window()))
-            .child(dot("zoom", "Zoom", 0x28c840, "arrows-out-simple-bold").on_click(|_, window, _| window.zoom_window()))
-    }
-
-    /// Minimise, maximise and close as Windows has them. Windows itself acts on these areas, which is
-    /// also what shows the snap layouts of Windows 11 over the middle one, so they need no handlers.
-    fn captions(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = cx.look().t.clone();
-        let one = |id: &'static str, label: &'static str, glyph: &'static str, area: WindowControlArea| {
-            let close = area == WindowControlArea::Close;
-            div()
-                .id(id)
-                .group(id)
-                .relative()
-                .w(px(46.))
-                .h(px(34.))
-                .occlude()
-                .window_control_area(area)
-                .role(Role::Button)
-                .aria_label(label)
-                .hover(move |s| if close { s.bg(gpui::rgb(0xc42b1c)) } else { s.bg(t.press) })
-                // A glyph cannot change its colour with the button, so close has a second, white one.
-                .child(centred(icon(glyph, 12., t.text2)).when(close, |el| el.group_hover(id, |s| s.opacity(0.))))
-                .when(close, |el| el.child(centred(icon(glyph, 12., gpui::white())).opacity(0.).group_hover(id, |s| s.opacity(1.))))
-        };
-        row()
-            .child(one("minimise", "Minimise", "minus", WindowControlArea::Min))
-            .child(one("maximise", "Maximise", if window.is_maximized() { "copy-simple" } else { "square" }, WindowControlArea::Max))
-            .child(one("close", "Close", "x", WindowControlArea::Close))
-    }
-
-    fn nav_items(&self, cx: &App) -> Vec<(Pane, &'static str, &'static str, u32)> {
-        let unread = cx.hub().read(cx).unread_total();
-        vec![
-            (Pane::Chats, "chat-circle-dots", "Chats", unread),
-            (Pane::Status, "circle-dashed", "Status", 0),
-            (Pane::Calls, "phone", "Calls", 0),
-            (Pane::Starred, "star", "Starred", 0),
-        ]
-    }
-
-    fn nav_button(&self, pane: Pane, glyph: &str, label: &'static str, badge: u32, wide: bool, on_rail: bool, cx: &mut Context<Self>) -> AnyElement {
-        let mut t = cx.look().t.clone();
-        if on_rail {
-            for_rail(&mut t);
-        }
-        let on = self.pane == pane;
-        let name = if on { format!("{glyph}-fill") } else { glyph.to_owned() };
-        let number = Pane::ORDER.iter().position(|p| *p == pane).map(|i| format!("Ctrl+{}", i + 1));
-        div()
-            .id(label)
-            .relative()
-            .flex()
-            .items_center()
-            .h(px(40.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .map(|el| if wide { el.w_full().px(px(12.)).gap(px(12.)) } else { el.w(px(48.)).justify_center() })
-            .when(on, |el| el.bg(t.selected))
-            .when(!on, |el| el.hover(move |s| s.bg(t.hover)))
-            .cursor_pointer()
-            .occlude()
-            .tab_index(0)
-            .focus_visible(move |s| s.border_color(t.accent))
-            .role(Role::Tab)
-            .aria_label(label)
-            .aria_selected(on)
-            .child(icon(name, 22., if on { t.accent_ink } else { t.text2 }))
-            .when(wide, |el| {
-                el.child(grow().text_color(if on { t.text } else { t.text2 }).font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).child(label))
-            })
-            .when(badge > 0, |el| {
-                let c = count(badge, false, cx);
-                el.child(if wide { c } else { c.absolute().top(px(-1.)).right(px(0.)).min_w(px(17.)).h(px(17.)).line_height(px(17.)).text_size(px(10.)) })
-            })
-            .when(!wide, |el| el.tooltip(tip(label, number.as_deref())))
-            .on_click(cx.listener(move |this, _, window, cx| this.show(pane, window, cx)))
-            .into_any_element()
-    }
-
-    fn rail(&self, wide: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = cx.look().clone();
-        let mut t = look.t.clone();
-        for_rail(&mut t);
-        let mac = look.a.controls == Controls::Mac;
-        let me = cx.hub().read(cx).me.clone();
-        let face = cx.hub().read(cx).store.contact(&me.jid).ok().flatten().and_then(|c| c.avatar);
-        col()
-            .flex_none()
-            .h_full()
-            .w(px(if wide { 196. } else { RAIL }))
-            .bg(t.rail)
-            .border_r_1()
-            .border_color(t.line)
-            .window_control_area(WindowControlArea::Drag)
-            .child(
-                row()
-                    .h(px(if mac { BAR } else { 12. }))
-                    .flex_none()
-                    .map(|el| if wide { el.pl(px(16.)) } else { el.justify_center() })
-                    .when(mac, |el| el.child(self.lights())),
-            )
-            .child(
-                col()
-                    .id("nav")
-                    .gap(px(4.))
-                    .px(px(if wide { 10. } else { 11. }))
-                    .role(Role::TabList)
-                    .children(self.nav_items(cx).into_iter().map(|(p, g, l, n)| self.nav_button(p, g, l, n, wide, true, cx))),
-            )
-            .child(grow())
-            .child(
-                col()
-                    .gap(px(8.))
-                    .px(px(if wide { 10. } else { 11. }))
-                    .pb(px(12.))
-                    .when(!wide, |el| el.items_center())
-                    .child(self.nav_button(Pane::Settings, "gear-six", "Settings", 0, wide, true, cx))
-                    .child(
-                        row()
-                            .id("me")
-                            .gap(px(10.))
-                            .p(px(4.))
-                            .rounded(px(10.))
-                            .occlude()
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(t.hover))
-                            .role(Role::Button)
-                            .aria_label("Your profile")
-                            .when(!wide, |el| el.tooltip(tip("Your profile", None)))
-                            .child(avatar(&me.jid, &me.name, face.as_deref(), 32.))
-                            .when(wide, |el| el.child(grow().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(t.text).child(shown(&me.name, cx))))
-                            .on_click(cx.listener(|this, _, window, cx| this.open_settings(Section::Account, window, cx))),
-                    ),
-            )
-    }
-
-    fn bottom_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = cx.look().t.clone();
-        let mut items = self.nav_items(cx);
-        items.push((Pane::Settings, "gear-six", "Settings", 0));
-        row()
-            .id("nav")
-            .flex_none()
-            .justify_around()
-            .h(px(54.))
-            .px(px(6.))
-            .border_t_1()
-            .border_color(t.line)
-            .role(Role::TabList)
-            .children(items.into_iter().map(|(p, g, l, n)| self.nav_button(p, g, l, n, false, false, cx)))
-    }
-
     fn list_column(&self) -> AnyElement {
         match self.pane {
             Pane::Chats | Pane::Settings => self.sidebar.clone().into_any_element(),
@@ -513,12 +347,11 @@ impl Shell {
             Pane::Calls => self.calls.clone().map_or_else(|| div().into_any_element(), |v| v.into_any_element()),
             Pane::Starred => self.starred.clone().map_or_else(|| div().into_any_element(), |v| v.into_any_element()),
         }
-        .into_any_element()
     }
 
     fn welcome(&self, cx: &App) -> impl IntoElement {
         let t = &cx.look().t;
-        col().size_full().bg(t.chat).child(div().h(px(BAR)).w_full().window_control_area(WindowControlArea::Drag)).child(
+        col().size_full().bg(t.chat).child(bar()).child(
             col()
                 .flex_1()
                 .items_center()
@@ -538,62 +371,6 @@ impl Shell {
                         .child("starts a new one"),
                 ),
         )
-    }
-
-    /// A call that is ringing, wherever you are in the app.
-    fn ringing(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let call = cx.hub().read(cx).ringing.clone()?;
-        let look = cx.look().clone();
-        let t = look.t.clone();
-        let face = cx.hub().read(cx).store.contact(&call.from).ok().flatten().and_then(|c| c.avatar);
-        let id = call.id.clone();
-        Some(crate::motion::enter(
-            row()
-                .id("call")
-                .occlude()
-                .gap(px(12.))
-                .w(px(360.))
-                .p(px(12.))
-                .rounded(px(14.))
-                .bg(t.popover)
-                .border_1()
-                .border_color(t.line)
-                .shadow_xl()
-                .role(Role::Alert)
-                .aria_label(format!("{} is calling", call.name))
-                .child(avatar(&call.from, &call.name, face.as_deref(), 44.))
-                .child(
-                    grow()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).overflow_hidden().whitespace_nowrap().text_ellipsis().child(shown(&call.name, cx)))
-                        .child(hint(if call.video { "Video call. Answer on your phone." } else { "Voice call. Answer on your phone." }, cx)),
-                )
-                .child(
-                    icon_button("decline", "phone-disconnect-fill", "Decline")
-                        .size(38., 19.)
-                        .round()
-                        .fill(t.danger)
-                        .color(gpui::white())
-                        .on_click(move |_, _, cx| {
-                            let id = id.clone();
-                            cx.hub().update(cx, |h, cx| {
-                                h.send(Command::RejectCall(id));
-                                h.ringing = None;
-                                cx.notify()
-                            })
-                        }),
-                )
-                .child(icon_button("ignore", "x", "Ignore").on_click(|_, _, cx| {
-                    cx.hub().update(cx, |h, cx| {
-                        h.ringing = None;
-                        cx.notify()
-                    })
-                })),
-            "ringing",
-            look.a.motion.popover,
-            1.,
-            220,
-            &look,
-        ))
     }
 
     /// The menu of the whole app, from the list's header.
@@ -623,6 +400,10 @@ impl Pane {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let here = Here { pane: self.pane, panel: self.info.is_some() };
+        if cx.try_global::<Here>() != Some(&here) {
+            cx.set_global(here);
+        }
         let look = cx.look().clone();
         let t = look.t.clone();
         let base = div()
@@ -662,7 +443,6 @@ impl Render for Shell {
         } else {
             self.welcome(cx).into_any_element()
         };
-        let mac_in_list = nav == NavStyle::Bottom && look.a.controls == Controls::Mac;
         let resizing = self.resizing;
 
         base.track_focus(&self.focus)
@@ -717,13 +497,9 @@ impl Render for Shell {
                 this.sidebar_open = !this.sidebar_open;
                 cx.notify()
             }))
-            .on_action(cx.listener(|_, _: &TextLarger, _, cx| {
-                cx.defer(|cx| change(cx, |s| s.appearance.text_size = (s.appearance.text_size + 1.).min(22.)))
-            }))
-            .on_action(cx.listener(|_, _: &TextSmaller, _, cx| {
-                cx.defer(|cx| change(cx, |s| s.appearance.text_size = (s.appearance.text_size - 1.).max(11.)))
-            }))
-            .on_action(cx.listener(|_, _: &TextNormal, _, cx| cx.defer(|cx| change(cx, |s| s.appearance.text_size = 14.))))
+            .on_action(cx.listener(|_, _: &ZoomIn, window, cx| zoom::by(1, window, cx)))
+            .on_action(cx.listener(|_, _: &ZoomOut, window, cx| zoom::by(-1, window, cx)))
+            .on_action(cx.listener(|_, _: &ZoomReset, window, cx| zoom::by(0, window, cx)))
             .on_action(cx.listener(|this, _: &ShowChats, window, cx| this.show(Pane::Chats, window, cx)))
             .on_action(cx.listener(|this, _: &ShowStatus, window, cx| this.show(Pane::Status, window, cx)))
             .on_action(cx.listener(|this, _: &ShowCalls, window, cx| this.show(Pane::Calls, window, cx)))
@@ -737,7 +513,7 @@ impl Render for Shell {
                 if this.resizing {
                     let rail = match cx.look().a.nav {
                         NavStyle::Rail => RAIL,
-                        NavStyle::Labels => 196.,
+                        NavStyle::Labels => WIDE_RAIL,
                         NavStyle::Bottom => 0.,
                     };
                     let w = (f32::from(e.position.x) - rail).clamp(260., 460.).round();
@@ -759,7 +535,7 @@ impl Render for Shell {
                 div()
                     .size_full()
                     .flex()
-                    .when(nav != NavStyle::Bottom, |el| el.child(self.rail(nav == NavStyle::Labels, cx)))
+                    .when(nav != NavStyle::Bottom, |el| el.child(rail(nav == NavStyle::Labels, cx)))
                     .when(show_list, |el| {
                         el.child(
                             col()
@@ -767,11 +543,8 @@ impl Render for Shell {
                                 .h_full()
                                 .map(|el| if narrow { el.flex_1() } else { el.w(px(width)) })
                                 .bg(t.sidebar)
-                                .when(mac_in_list, |el| {
-                                    el.child(row().h(px(30.)).pl(px(16.)).pt(px(8.)).flex_none().window_control_area(WindowControlArea::Drag).child(self.lights()))
-                                })
                                 .child(div().flex_1().min_h_0().child(self.list_column()))
-                                .when(nav == NavStyle::Bottom, |el| el.child(self.bottom_bar(cx))),
+                                .children(bottom_bar(cx)),
                         )
                         .when(!narrow, |el| {
                             el.child(
@@ -807,10 +580,9 @@ impl Render for Shell {
                         })
                     }),
             )
-            .when(look.a.controls == Controls::Windows, |el| el.child(div().absolute().top_0().right_0().child(self.captions(window, cx))))
             .child(self.layers.clone())
-            .when_some(self.ringing(cx), |el, call| el.child(div().absolute().top(px(if look.a.controls == Controls::Windows { 46. } else { 14. })).right(px(14.)).child(call)))
-            .child(canvas(|_, _, _| {}, |_, _, _, _| {}).absolute())
+            // Above everything that floats: the window can always be moved out of the way or closed.
+            .child(deferred(window_buttons(window, cx)).with_priority(60))
             .into_any_element()
     }
 }
@@ -838,17 +610,233 @@ fn for_rail(t: &mut crate::theme::Tokens) {
     }
 }
 
+// ---- window buttons -------------------------------------------------------------------------------
+
+/// The buttons of the window in the chosen style, in their corner.
+fn window_buttons(window: &Window, cx: &App) -> gpui::Div {
+    let look = cx.look();
+    match look.a.controls {
+        Controls::Windows => div().absolute().top_0().right_0().child(captions(window, cx)),
+        Controls::Mac => {
+            // Centred over an icon rail; otherwise on the gutter, as in every Mac app.
+            let left = if look.a.nav == NavStyle::Rail { (RAIL - LIGHTS) / 2. } else { GUTTER };
+            div().absolute().top(px((BAR - 12.) / 2.)).left(px(left)).child(lights())
+        }
+    }
+}
+
+/// Close, minimise and zoom as macOS draws them. The glyphs appear when the group is hovered.
+pub fn lights() -> gpui::Div {
+    let dot = |id: &'static str, label: &'static str, color: u32, glyph: &'static str| {
+        div()
+            .id(id)
+            .size(px(12.))
+            .rounded(px(6.))
+            .bg(gpui::rgb(color))
+            .border_1()
+            .border_color(gpui::black().opacity(0.14))
+            .flex()
+            .items_center()
+            .justify_center()
+            .role(Role::Button)
+            .aria_label(label)
+            .child(div().opacity(0.).group_hover("lights", |s| s.opacity(1.)).child(icon(glyph, 8., gpui::black().opacity(0.62))))
+    };
+    row()
+        .group("lights")
+        .gap(px(8.))
+        .occlude()
+        .child(dot("close", "Close", 0xff5f57, "x-bold").on_click(|_, window, cx| close_window(window, cx)))
+        .child(dot("minimise", "Minimise", 0xfebc2e, "minus-bold").on_click(|_, window, _| window.minimize_window()))
+        .child(dot("zoom", "Zoom", 0x28c840, "arrows-out-simple-bold").on_click(|_, window, _| window.zoom_window()))
+}
+
+/// Minimise, maximise and close as Windows has them, as high as the headers they stand beside, so that
+/// their glyphs are on one line with the other controls and the corner of a maximised window is close.
+///
+/// Windows itself acts on these areas, which is also what shows the snap layouts of Windows 11 over the
+/// middle one, so they need no handlers.
+pub fn captions(window: &Window, cx: &App) -> gpui::Div {
+    let t = cx.look().t.clone();
+    let one = |id: &'static str, label: &'static str, glyph: &'static str, area: WindowControlArea| {
+        let close = area == WindowControlArea::Close;
+        div()
+            .id(id)
+            .group(id)
+            .relative()
+            .w(px(CAPTION))
+            .h(px(BAR))
+            .occlude()
+            .window_control_area(area)
+            .role(Role::Button)
+            .aria_label(label)
+            .hover(move |s| if close { s.bg(gpui::rgb(0xc42b1c)) } else { s.bg(t.press) })
+            // A glyph cannot change its colour with the button, so close has a second, white one.
+            .child(centred(icon(glyph, 15., t.text2)).when(close, |el| el.group_hover(id, |s| s.opacity(0.))))
+            .when(close, |el| el.child(centred(icon(glyph, 15., gpui::white())).opacity(0.).group_hover(id, |s| s.opacity(1.))))
+    };
+    row()
+        .child(one("minimise", "Minimise", "minus", WindowControlArea::Min))
+        .child(one("maximise", "Maximise", if window.is_maximized() { "copy-simple" } else { "square" }, WindowControlArea::Max))
+        .child(one("close", "Close", "x", WindowControlArea::Close))
+}
+
+// ---- navigation -----------------------------------------------------------------------------------
+
+fn nav_items(cx: &App) -> [(Pane, &'static str, &'static str, u32); 4] {
+    [
+        (Pane::Chats, "chat-circle-dots", "Chats", cx.hub().read(cx).unread_total()),
+        (Pane::Status, "circle-dashed", "Status", 0),
+        (Pane::Calls, "phone", "Calls", 0),
+        (Pane::Starred, "star", "Starred", 0),
+    ]
+}
+
+fn nav_button((to, glyph, label, badge): (Pane, &str, &'static str, u32), wide: bool, on_rail: bool, cx: &App) -> AnyElement {
+    let mut t = cx.look().t.clone();
+    if on_rail {
+        for_rail(&mut t);
+    }
+    let on = cx.try_global::<Here>().is_some_and(|h| h.pane == to);
+    let name = if on { format!("{glyph}-fill") } else { glyph.to_owned() };
+    let number = Pane::ORDER.iter().position(|p| *p == to).map(|i| format!("Ctrl+{}", i + 1));
+    div()
+        .id(label)
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(40.))
+        .rounded(px(10.))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .map(|el| if wide { el.w_full().px(px(11.)).gap(px(12.)) } else { el.w(px(48.)).justify_center() })
+        .when(on, |el| el.bg(t.selected))
+        .when(!on, |el| el.hover(move |s| s.bg(t.hover)))
+        .cursor_pointer()
+        .occlude()
+        .tab_index(0)
+        .focus_visible(move |s| s.border_color(t.accent))
+        .role(Role::Tab)
+        .aria_label(label)
+        .aria_selected(on)
+        .child(icon(name, 22., if on { t.accent_ink } else { t.text2 }))
+        .when(wide, |el| {
+            el.child(grow().text_color(if on { t.text } else { t.text2 }).font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).child(label))
+        })
+        .when(badge > 0, |el| {
+            let c = count(badge, false, cx);
+            el.child(if wide { c } else { c.absolute().top(px(-1.)).right(px(0.)).min_w(px(17.)).h(px(17.)).line_height(px(17.)).text_size(px(10.)) })
+        })
+        .when(!wide, |el| el.tooltip(tip(label, number.as_deref())))
+        .on_click(move |_, window, cx| nav::shell(window, cx, move |s, window, cx| s.show(to, window, cx)))
+        .into_any_element()
+}
+
+fn rail(wide: bool, cx: &App) -> impl IntoElement {
+    let look = cx.look();
+    let mut t = look.t.clone();
+    for_rail(&mut t);
+    let hub = cx.hub();
+    let me = &hub.read(cx).me;
+    let face = hub.read(cx).store.contact(&me.jid).ok().flatten().and_then(|c| c.avatar);
+    // The first icon is on the line of the headers. With the lights of macOS above it, one line lower.
+    let top = if look.a.controls == Controls::Mac { BAR } else { (BAR - 40.) / 2. };
+    let side = px(if wide { 12. } else { (RAIL - 1. - 48.) / 2. });
+    col()
+        .flex_none()
+        .h_full()
+        .w(px(if wide { WIDE_RAIL } else { RAIL }))
+        .bg(t.rail)
+        .border_r_1()
+        .border_color(t.line)
+        .window_control_area(WindowControlArea::Drag)
+        .child(
+            col()
+                .id("nav")
+                .pt(px(top))
+                .px(side)
+                .gap(px(BEAT - 40.))
+                .role(Role::TabList)
+                .children(nav_items(cx).into_iter().map(|item| nav_button(item, wide, true, cx))),
+        )
+        .child(grow())
+        .child(
+            col()
+                .px(side)
+                .pb(px((FOOT - 40.) / 2.))
+                .gap(px(BEAT - 40.))
+                .child(nav_button((Pane::Settings, "gear-six", "Settings", 0), wide, true, cx))
+                .child(me_button(&me.jid, &me.name, face.as_deref(), wide, &t, cx)),
+        )
+}
+
+/// My picture, which opens a card about me and this account.
+fn me_button(jid: &str, name: &str, face: Option<&str>, wide: bool, t: &crate::theme::Tokens, cx: &App) -> impl IntoElement {
+    let (hover, ring) = (t.hover, t.accent);
+    let at = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
+    let spot = at.clone();
+    row()
+        .id("me")
+        .relative()
+        .h(px(40.))
+        .rounded(px(10.))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .map(|el| if wide { el.w_full().px(px(5.)).gap(px(10.)) } else { el.w(px(48.)).justify_center() })
+        .occlude()
+        .cursor_pointer()
+        .tab_index(0)
+        .focus_visible(move |s| s.border_color(ring))
+        .hover(move |s| s.bg(hover))
+        .role(Role::Button)
+        .aria_label("Your profile")
+        .when(!wide, |el| el.tooltip(tip("Your profile", None)))
+        .child(gpui::canvas(move |b, _, _| spot.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+        .child(avatar(jid, name, face, 32.))
+        .when(wide, |el| el.child(grow().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(t.text).child(shown(name, cx))))
+        .on_click(move |_, window, cx| profile::open(at.get(), window, cx))
+}
+
+/// The navigation at the bottom of the leftmost column; nothing in the other styles. Whoever draws
+/// that column ends it with this, so the way to the rest of the app is on every page.
+pub fn bottom_bar(cx: &App) -> Option<AnyElement> {
+    let look = cx.look();
+    if look.a.nav != NavStyle::Bottom {
+        return None;
+    }
+    let bar = row()
+        .id("nav")
+        .flex_none()
+        .w_full()
+        .justify_around()
+        .h(px(FOOT))
+        .px(px(8.))
+        .border_t_1()
+        .border_color(look.t.line)
+        .role(Role::TabList)
+        .children(nav_items(cx).into_iter().chain([(Pane::Settings, "gear-six", "Settings", 0)]).map(|item| nav_button(item, false, false, cx)));
+    Some(bar.into_any_element())
+}
+
 fn centred(child: impl IntoElement) -> gpui::Div {
     div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().child(child)
 }
 
-/// [`captions_width`] for the conversation, which is not the rightmost column while a panel is open.
-pub fn chat_captions_width(cx: &App) -> Pixels {
-    let panel = cx.global::<ShellGlobal>().0.upgrade().is_some_and(|s| s.read(cx).info.is_some());
-    if panel { px(0.) } else { captions_width(cx) }
-}
-
 /// Space the header of the rightmost column leaves for the window buttons.
 pub fn captions_width(cx: &App) -> Pixels {
-    px(if cx.look().a.controls == Controls::Windows { 138. } else { 0. })
+    px(if cx.look().a.controls == Controls::Windows { 3. * CAPTION } else { 0. })
+}
+
+/// [`captions_width`] for the conversation, which is not the rightmost column while a panel is open.
+pub fn chat_captions_width(cx: &App) -> Pixels {
+    if cx.try_global::<Here>().is_some_and(|h| h.panel) { px(0.) } else { captions_width(cx) }
+}
+
+/// Space the header of the leftmost column leaves for the lights of macOS. With a rail they are on the
+/// rail, except above something that covers the whole window (`over_all`).
+pub fn lights_width(over_all: bool, cx: &App) -> Pixels {
+    let look = cx.look();
+    let here = look.a.controls == Controls::Mac && (over_all || look.a.nav == NavStyle::Bottom);
+    px(if here { LIGHTS + GUTTER } else { 0. })
 }

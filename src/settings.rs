@@ -51,10 +51,19 @@ pub struct Settings {
     pub auto_documents: bool,
     pub auto_limit_mb: u32,
 
+    /// Names of the devices calls use; `None` is whatever Windows uses.
+    pub microphone: Option<String>,
+    pub speaker: Option<String>,
+    pub camera: Option<String>,
+    pub ringtone: bool,
+
     pub close_to_tray: bool,
     pub start_hidden: bool,
     pub on_top: bool,
     pub sidebar_width: f32,
+    /// How large the whole interface is drawn; 1 is the size Windows asks for.
+    pub zoom: f32,
+    /// Place and size in the pixels of the monitor at zoom 1.
     pub window: Option<[f32; 4]>,
     pub maximized: bool,
     pub voice_speed: f32,
@@ -94,10 +103,15 @@ impl Default for Settings {
             auto_video: false,
             auto_documents: false,
             auto_limit_mb: 16,
+            microphone: None,
+            speaker: None,
+            camera: None,
+            ringtone: true,
             close_to_tray: true,
             start_hidden: false,
             on_top: false,
             sidebar_width: 320.,
+            zoom: 1.,
             window: None,
             maximized: false,
             voice_speed: 1.,
