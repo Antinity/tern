@@ -97,9 +97,10 @@ fn follow(cx: &mut App) {
         let hour = chrono::Timelike::hour(&crate::ui::fmt::local(now()));
         is_offer(c) && !off_screen() && rings(cx.settings(), chat.as_deref(), hour)
     });
+    let own = crate::call::own_ringtone(&hub.read(cx).root);
     let calls = cx.global_mut::<Calls>();
     match (ringing, &calls.sound) {
-        (true, None) => calls.sound = Some(crate::call::ring()),
+        (true, None) => calls.sound = Some(crate::call::ring(own)),
         (false, Some(_)) => calls.sound = None,
         _ => {}
     }

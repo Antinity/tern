@@ -6,12 +6,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::{App, AppContext, Global};
 use parking_lot::Mutex;
+use serde::de::{DeserializeOwned, Deserializer};
 use serde::{Deserialize, Serialize};
 
 use crate::icon::AppIcon;
 use crate::theme::{Appearance, choice};
 
 choice!(DoubleClick { #[default] React = "React", Reply = "Reply", Nothing = "Nothing" });
+choice!(
+    /// What rings when somebody calls. `call/tones.rs` makes all of them but the last, which is a file.
+    Ringtone { #[default] Marimba = "Marimba", Bells = "Glass bells", Piano = "Electric piano", Tern = "Little tern",
+        Telephone = "Telephone", Pulse = "Pulse", Custom = "Your own" });
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -62,6 +67,14 @@ pub struct Settings {
     pub speaker: Option<String>,
     pub camera: Option<String>,
     pub ringtone: bool,
+    #[serde(deserialize_with = "known")]
+    pub ringtone_sound: Ringtone,
+    /// What the file of one's own was called; the part of it that rings is kept beside this one.
+    #[serde(deserialize_with = "known")]
+    pub ringtone_file: Option<String>,
+    /// From 0 to 1.
+    #[serde(deserialize_with = "share")]
+    pub ringtone_volume: f32,
 
     pub close_to_tray: bool,
     pub start_hidden: bool,
@@ -114,6 +127,9 @@ impl Default for Settings {
             speaker: None,
             camera: None,
             ringtone: true,
+            ringtone_sound: Ringtone::Marimba,
+            ringtone_file: None,
+            ringtone_volume: 1.,
             close_to_tray: true,
             start_hidden: false,
             on_top: false,
@@ -124,6 +140,16 @@ impl Default for Settings {
             voice_speed: 1.,
         }
     }
+}
+
+/// A value this Tern does not know, such as a ringtone of a later one, counts as not set: without this it
+/// would cost all the other settings too.
+fn known<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(from: D) -> Result<T, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(from)?).unwrap_or_default())
+}
+/// The same for a part of a whole, which is all of it when it is not set.
+fn share<'de, D: Deserializer<'de>>(from: D) -> Result<f32, D::Error> {
+    Ok(known::<D, Option<f32>>(from)?.map_or(1., |v| v.clamp(0., 1.)))
 }
 
 fn parse(bytes: &[u8]) -> serde_json::Result<Settings> {
@@ -138,12 +164,6 @@ fn parse(bytes: &[u8]) -> serde_json::Result<Settings> {
         }
     }
     serde_json::from_value(all)
-}
-
-/// A choice that is not known here, such as one a newer Tern has, is the usual one. Without this it would be
-/// an error, and all the other settings would be set aside with it.
-fn known<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + Default>(from: D) -> Result<T, D::Error> {
-    Ok(serde_json::from_value(serde_json::Value::deserialize(from)?).unwrap_or_default())
 }
 
 impl Settings {
@@ -302,6 +322,21 @@ mod tests {
         assert_eq!((m.popover, m.viewer, m.dialog), (Grow, Grow, Grow));
         assert_eq!(motion(r#"{"popover":"Spring"}"#).popover, Spring);
         assert_eq!(motion(r#"{"popover":"Rise","dialog":"Fade"}"#).popover, Rise);
+    }
+
+    #[test]
+    fn an_unknown_ringtone_costs_no_other_setting() {
+        let read = |json: &str| parse(json.as_bytes()).unwrap();
+        let ring = |s: &Settings| (s.ringtone_sound, s.ringtone_file.clone(), s.ringtone_volume);
+        assert_eq!(ring(&read("{}")), (Ringtone::Marimba, None, 1.));
+        let s = read(r#"{"ringtone_sound":"Foghorn","ringtone_file":7,"ringtone_volume":"loud","undo_send":5}"#);
+        assert_eq!((ring(&s), s.undo_send), ((Ringtone::Marimba, None, 1.), 5));
+        assert_eq!(read(r#"{"ringtone_volume":-3}"#).ringtone_volume, 0.);
+        assert_eq!(read(r#"{"ringtone_volume":1e60}"#).ringtone_volume, 1.);
+        for sound in Ringtone::ALL {
+            let s = Settings { ringtone_sound: *sound, ringtone_file: Some("Morning.mp3".into()), ringtone_volume: 0.35, ..Default::default() };
+            assert_eq!(parse(&serde_json::to_vec(&s).unwrap()).unwrap(), s);
+        }
     }
 
     #[test]

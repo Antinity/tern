@@ -221,6 +221,9 @@ impl Shell {
         let visible = window.is_window_active() && self.lock.is_none() && self.pane != Pane::Settings && !behind;
         let open = self.chat.as_ref().filter(|_| visible).map(|c| c.read(cx).jid().to_owned());
         cx.hub().update(cx, |h, cx| h.set_open(open, cx));
+        if let Some(settings) = self.settings.as_ref().filter(|_| self.pane != Pane::Settings || self.lock.is_some()) {
+            settings.update(cx, |s, _| s.hush());
+        }
     }
 
     fn remember_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
