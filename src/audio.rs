@@ -355,7 +355,8 @@ fn output<T: SizedSample + FromSample<f32>>(
 pub struct Recorder {
     samples: Arc<Mutex<Vec<f32>>>,
     rate: u32,
-    _stream: cpal::Stream,
+    /// None while pictures are taken.
+    _stream: Option<cpal::Stream>,
 }
 
 pub struct Recording {
@@ -366,6 +367,13 @@ pub struct Recording {
 
 impl Recorder {
     pub fn start() -> Result<Self> {
+        // The off-screen driver listens to nobody: twelve seconds that go up and down as speech does.
+        #[cfg(feature = "shots")]
+        if crate::shots::playing() {
+            let hum = |t: f32| (t * 2.3).sin().abs() * (t * 0.7 + 1.).sin().abs() * (t * 900.).sin() * 0.14;
+            let samples = (0..12 * RATE).map(|i| hum(i as f32 / RATE as f32)).collect();
+            return Ok(Self { samples: Arc::new(Mutex::new(samples)), rate: RATE, _stream: None });
+        }
         let device = cpal::default_host().default_input_device().context("No microphone found")?;
         let config = device
             .default_input_config()
@@ -381,7 +389,7 @@ impl Recorder {
             other => bail!("this microphone uses an unusual format ({other})"),
         }?;
         stream.play()?;
-        Ok(Self { samples, rate, _stream: stream })
+        Ok(Self { samples, rate, _stream: Some(stream) })
     }
 
     pub fn seconds(&self) -> f32 {

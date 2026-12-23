@@ -850,7 +850,9 @@ impl Composer {
         let ring = t.accent;
         let hover = t.hover;
         div()
-            .id("send")
+            // To GPUI it is another button when it does something else. As the same one it would go on showing the
+            // tooltip of what it was before the click.
+            .id(label)
             .relative()
             .flex_none()
             .size(px(size))
