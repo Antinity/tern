@@ -3,7 +3,45 @@
 //! The engine behind it is shared by the real account and the made-up one; the call window only reads
 //! what is here and never waits for it.
 
+mod aec;
+pub mod audio;
+mod resample;
+pub mod tones;
+pub mod video;
+
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
+use parking_lot::RwLock;
+
+/// WhatsApp speaks 16 kHz in frames of 60 ms.
+pub const RATE: u32 = 16_000;
+pub const FRAME: usize = 960;
+
+/// What the person chose for calls. `None` is whatever Windows uses.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Preferences {
+    pub microphone: Option<String>,
+    pub speaker: Option<String>,
+    pub camera: Option<String>,
+    pub ringtone: bool,
+}
+
+static PREFERENCES: RwLock<Preferences> =
+    RwLock::new(Preferences { microphone: None, speaker: None, camera: None, ringtone: true });
+static THEIRS: RwLock<Option<Frame>> = RwLock::new(None);
+static MINE: RwLock<Option<Frame>> = RwLock::new(None);
+static SERIAL: AtomicU64 = AtomicU64::new(1);
+/// Both levels as the bits of an `f32`: mine, theirs.
+static LEVELS: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+
+/// Takes over what is set; the next call, or the next ring, uses it.
+pub fn prefer(preferences: Preferences) {
+    *PREFERENCES.write() = preferences;
+}
+pub fn preferences() -> Preferences {
+    PREFERENCES.read().clone()
+}
 
 /// A picture of one side, upright, as the window paints it.
 #[derive(Clone)]
@@ -16,17 +54,44 @@ pub struct Frame {
     pub bgra: Arc<Vec<u8>>,
 }
 
+impl Frame {
+    pub fn new(width: u32, height: u32, bgra: Vec<u8>) -> Self {
+        Self { serial: SERIAL.fetch_add(1, Ordering::Relaxed), width, height, bgra: Arc::new(bgra) }
+    }
+}
+
 /// The newest picture of the other side, when its camera is on.
 pub fn theirs() -> Option<Frame> {
-    None
+    THEIRS.read().clone()
 }
 /// The newest picture of my own camera.
 pub fn mine() -> Option<Frame> {
-    None
+    MINE.read().clone()
 }
 /// How loud I and the other side are right now, from 0 to 1.
 pub fn levels() -> (f32, f32) {
-    (0., 0.)
+    let level = |i: usize| f32::from_bits(LEVELS[i].load(Ordering::Relaxed));
+    (level(0), level(1))
+}
+
+pub fn show_theirs(frame: Option<Frame>) {
+    *THEIRS.write() = frame;
+}
+pub fn show_mine(frame: Option<Frame>) {
+    *MINE.write() = frame;
+}
+pub fn set_my_level(level: f32) {
+    LEVELS[0].store(level.clamp(0., 1.).to_bits(), Ordering::Relaxed);
+}
+pub fn set_their_level(level: f32) {
+    LEVELS[1].store(level.clamp(0., 1.).to_bits(), Ordering::Relaxed);
+}
+/// Leaves nothing of a call that is over behind.
+pub fn clear() {
+    show_theirs(None);
+    show_mine(None);
+    set_my_level(0.);
+    set_their_level(0.);
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -37,13 +102,24 @@ pub struct Devices {
 }
 /// The devices there are, by the names Windows shows. May take a moment; not for the interface thread.
 pub fn devices() -> Devices {
-    Devices::default()
+    let (microphones, speakers) = audio::devices();
+    Devices { microphones, speakers, cameras: video::cameras() }
 }
 
 /// Sounds that go on until this is dropped.
-pub struct Sound {}
+pub struct Sound {
+    _playing: Option<tones::Playing>,
+}
 
-/// The ringtone for somebody calling me.
+/// The ringtone for somebody calling me; silent when it is turned off in the settings.
 pub fn ring() -> Sound {
-    Sound {}
+    Sound { _playing: preferences().ringtone.then(|| tones::play(tones::ringtone, true)) }
+}
+/// What the caller hears while the other phone rings.
+pub fn ringback() -> Sound {
+    Sound { _playing: Some(tones::play(tones::ringback, true)) }
+}
+/// A short falling tone: the call is over. Plays to its end by itself.
+pub fn over() {
+    tones::play(tones::over, false).detach();
 }
