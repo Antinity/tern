@@ -89,6 +89,8 @@ pub enum Command {
     Logout,
     /// The conversation on screen; presence and pictures follow it.
     Open(String),
+    /// Tern's window came to the front, or left it.
+    Front(bool),
     MarkRead(String),
     MarkUnread(String),
     Send { chat: String, text: String, quote: Option<String>, mentions: Vec<String>, preview: bool },

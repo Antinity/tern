@@ -761,6 +761,7 @@ mod tests {
             favorite: false,
             avatar: None,
             draft: String::new(),
+            draft_quote: None,
             note: String::new(),
             folders: vec![],
             ephemeral: 0,

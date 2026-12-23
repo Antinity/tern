@@ -1,7 +1,7 @@
 //! Where messages are written: text, attachments, voice notes, replies and edits.
 
 mod popup;
-mod text;
+pub(crate) mod text;
 mod tray;
 mod voice;
 
@@ -24,7 +24,7 @@ use self::popup::Popup;
 use self::tray::Item;
 use self::voice::Voice;
 use crate::hub::{ActiveHub, HubEvent};
-use crate::model::{Activity, ChatKind, Message};
+use crate::model::{Activity, ChatKind, Message, Written};
 use crate::motion::enter;
 use crate::settings::ActiveSettings;
 use crate::store::name_mentions;
@@ -372,7 +372,8 @@ impl Composer {
         };
         let text = if text.trim().is_empty() { String::new() } else { text };
         let chat = self.chat.clone();
-        cx.hub().update(cx, |hub, cx| hub.set_draft(&chat, &text, cx));
+        let quote = self.reply.as_ref().map(|r| r.message.id.clone());
+        cx.hub().update(cx, |hub, cx| hub.set_draft(&chat, &text, quote.as_deref(), cx));
     }
 
     fn typed(&mut self, cx: &mut Context<Self>) {
@@ -494,14 +495,19 @@ impl Composer {
     }
 
     fn schedule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.input.read(cx).value().trim().to_owned();
-        self.scheduling = Some((text.clone(), self.waiting(&text, cx)));
-        dialogs::schedule(self.chat.clone(), text, window, cx);
+        let input = self.input.read(cx);
+        let shown = input.value();
+        let people = input.tokens().iter().filter(|s| s.token().id().as_ref() != EMOJI_TOKEN);
+        let people = people.map(|s| (shown[s.range()].trim_start_matches('@').to_owned(), s.token().id().to_string())).collect();
+        let text = shown.trim().to_owned();
+        let quote = self.reply.as_ref().map(|r| r.message.id.clone());
+        self.scheduling = Some((text.clone(), self.waiting(cx)));
+        dialogs::schedule(Written { chat: self.chat.clone(), text, people, quote }, window, cx);
     }
 
-    fn waiting(&self, text: &str, cx: &App) -> usize {
+    fn waiting(&self, cx: &App) -> usize {
         let list = cx.hub().read(cx).store.scheduled().unwrap_or_default();
-        list.iter().filter(|s| s.chat == self.chat && s.text == text).count()
+        list.iter().filter(|s| s.chat == self.chat).count()
     }
 
     /// The dialog does not say what became of it, so look: a scheduled text leaves the field.
@@ -509,8 +515,9 @@ impl Composer {
         if let Some((text, before)) = self.scheduling.take()
             && !text.is_empty()
             && self.input.read(cx).value().trim() == text
-            && self.waiting(&text, cx) > before
+            && self.waiting(cx) > before
         {
+            self.reply = None;
             self.empty(window, cx);
         }
     }

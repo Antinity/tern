@@ -157,8 +157,6 @@ impl Live {
         Ok(())
     }
 
-    /// Polls get their id and secret from the library when they are sent, so there is no raw
-    /// message yet.
     pub async fn send_poll(self: &Arc<Self>, chat: String, question: String, options: Vec<String>, multiple: bool) -> Result<()> {
         let mut seen = HashSet::new();
         let options: Vec<String> =
@@ -166,10 +164,8 @@ impl Live {
         if question.trim().is_empty() || options.len() < 2 {
             return Err(anyhow!("A poll needs a question and at least two different options."));
         }
-        let poll = Poll { options, selectable: if multiple { 0 } else { 1 } };
-        let id = self.new_id();
-        self.file(&chat, &id, Kind::Poll, question, Detail { poll: Some(poll), ..Default::default() }, None, None);
-        self.deliver(chat, id, None).await;
+        let selectable = if multiple { options.len() as u32 } else { 1 };
+        self.send_ready(chat, poll_message(&question, &options, selectable), None).await;
         Ok(())
     }
 
@@ -246,8 +242,8 @@ impl Live {
             self.add_preview(&row, &link).await;
         }
         let failure = match self.transmit(&client, &row).await {
-            Ok(id) => {
-                self.keep(self.store.set_status(&chat, &id, Delivery::Sent));
+            Ok(()) => {
+                self.keep(self.store.mark_sent(&chat, &id));
                 None
             }
             // A dropped connection is not the message's fault; it goes out after reconnecting.
@@ -261,18 +257,9 @@ impl Live {
         self.changed(&chat);
     }
 
-    /// Returns the id the message ended up with.
-    async fn transmit(&self, client: &Client, row: &Message) -> Result<String> {
+    async fn transmit(&self, client: &Client, row: &Message) -> Result<()> {
         const UNSENT: &str = "WhatsApp did not accept this message. Try again in a moment.";
         let to = parse_jid(&row.chat)?;
-        if let Some(poll) = row.detail.poll.as_ref().filter(|_| row.kind == Kind::Poll) {
-            let sent = client.polls().create(&to, &row.text, &poll.options, poll.selectable).await.say(UNSENT)?;
-            let sent = sent.send_result();
-            let id = sent.message_id.as_str().to_owned();
-            self.keep(self.store.replace_id(&row.chat, &row.id, &id, row.ts));
-            self.keep(self.store.set_raw(&row.chat, &id, &convert::encode(&sent.message)));
-            return Ok(id);
-        }
         let raw = self.keep(self.store.raw(&row.chat, &row.id)).flatten().and_then(|r| convert::decode(&r));
         let mut message = raw.ok_or_else(|| anyhow!("This message is damaged and cannot be sent. Write it again."))?;
         if self.upload(client, row, &mut message).await? {
@@ -293,7 +280,7 @@ impl Live {
             }
             let options = StatusSendOptions::default().with_privacy(StatusPrivacySetting::Contacts).with_message_id(id);
             client.status().send_raw(message, &viewers, options).await.say(UNSENT)?;
-            return Ok(row.id.clone());
+            return Ok(());
         }
         if to.is_group() {
             self.hide_numbers(client, &to, &mut message).await;
@@ -305,7 +292,7 @@ impl Live {
         let sent = client.send(SendRequest::new(&to, message).with_options(options)).await.say(UNSENT)?;
         // The sent form carries the secret that later edits and replies need.
         self.keep(self.store.set_raw(&row.chat, &row.id, &convert::encode(&sent.message)));
-        Ok(row.id.clone())
+        Ok(())
     }
 
     /// In groups that hide numbers, people are quoted and mentioned by their hidden id.
@@ -379,6 +366,34 @@ impl Live {
         self.keep(self.store.update_detail(&row.chat, &row.id, |d| d.link = Some(link)));
         self.emit(Out::Messages(row.chat.clone()));
     }
+}
+
+/// A poll as WhatsApp's own clients write it. The library could make one too, but only under an id
+/// of its own: a poll sent again after a lost connection would then be there twice.
+fn poll_message(question: &str, options: &[String], selectable: u32) -> wa::Message {
+    let mut poll = wa::message::PollCreationMessage::default();
+    poll.name = Some(question.to_owned());
+    poll.options = options
+        .iter()
+        .map(|name| {
+            let mut option = wa::message::poll_creation_message::Option::default();
+            option.option_name = Some(name.clone());
+            option
+        })
+        .collect();
+    poll.selectable_options_count = Some(selectable);
+    poll.poll_content_type = Some(wa::message::PollContentType::TEXT);
+    let mut message = wa::Message::default();
+    if selectable == 1 {
+        message.poll_creation_message_v3 = MessageField::some(poll);
+    } else {
+        message.poll_creation_message = MessageField::some(poll);
+    }
+    // Votes are locked with this.
+    let mut context = wa::MessageContextInfo::default();
+    context.message_secret = Some(rand::random::<[u8; 32]>().to_vec());
+    message.message_context_info = MessageField::some(context);
+    message
 }
 
 macro_rules! each_file {
