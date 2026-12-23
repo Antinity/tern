@@ -14,6 +14,7 @@ use gpui::{
 };
 use gpui_base::{FocusTrapElement, motion::Presence};
 
+use super::glass::{self, Part};
 use super::kit::*;
 use super::popout;
 use super::shell::{self, Shell};
@@ -415,14 +416,15 @@ impl Render for Layers {
                 if effect != Effect::Grow || p == 1. {
                     return look.place(content, effect, p, 1.);
                 }
-                let frame = crate::motion::Frame { radius, ground: t.popover, line: t.line };
+                let part = if matches!(l.place, Place::Centre) { Part::Dialog } else { Part::Menu };
+                let frame = crate::motion::Frame { radius, ground: t.popover, line: t.line, pane: glass::pane(part, radius, &look) };
                 crate::motion::grow(content.opacity(((p - 0.12) / 0.5).clamp(0., 1.)), from, p, frame).into_any_element()
             };
             let id = l.id;
             let close = cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| this.close(id, window, cx));
             // One that is on its way out no longer keeps the pointer from what is below it.
             let open = l.open;
-            let content = div().when(open, |el| el.occlude()).child(Within(l.view.clone().into_any_element())).focus_trap(("trap", l.id), &l.trap);
+            let content = div().when(open, |el| el.occlude()).child(Within(glass::lying(l.view.clone(), !matches!(l.place, Place::Full | Place::Flight)).into_any_element())).focus_trap(("trap", l.id), &l.trap);
             let el = match l.place {
                 Place::Flight if open && effect == Effect::Grow => div().size_full().occlude().child(content.size_full()).into_any_element(),
                 Place::Full | Place::Flight => div().size_full().when(open, |el| el.occlude()).child(look.place(content.size_full(), effect, p, 1.)).into_any_element(),
@@ -472,6 +474,8 @@ impl Render for Layers {
         }
 
         let mut over = vec![];
+        let look = look.on_glass();
+        let t = look.t.clone();
         let widest = (f32::from(window.viewport_size().width) - 2. * GUTTER).min(460.);
         let toasts: Vec<_> = self
             .toasts
@@ -485,7 +489,7 @@ impl Render for Layers {
                 }
                 let id = s.id;
                 let ink = if s.toast.bad { t.danger } else { t.accent_ink };
-                let body = row()
+                let body = glass::card(row(), Part::Menu, 12., &look)
                     .id(("toast", id))
                     .occlude()
                     .gap(px(9.))
@@ -494,11 +498,6 @@ impl Render for Layers {
                     .pl(px(13.))
                     .pr(px(if s.toast.action.is_some() { 6. } else { 15. }))
                     .py(px(5.))
-                    .rounded(px(12.))
-                    .bg(t.popover)
-                    .border_1()
-                    .border_color(t.line)
-                    .shadow_lg()
                     .role(Role::Status)
                     .aria_label(s.toast.text.clone())
                     .child(icon(&s.toast.icon, 17., ink))

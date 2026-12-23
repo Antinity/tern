@@ -400,7 +400,7 @@ fn stage(s: &Stage, look: &Look, w: f32) -> AnyElement {
             el.child(div().absolute().top_0().right_0().w(px(w * 0.32)).h_full().child(come(panel, "stage-panel", m.panel, 1., 220)))
         })
         .when(s.step >= 3, |el| {
-            let menu = surface(look).rounded(px(8.)).w(px(96.)).p(px(9.)).gap(px(9.)).child(line(58., t.text3)).child(line(72., t.text3)).child(line(44., t.text3));
+            let menu = div().child(surface(look).rounded(px(8.)).w(px(96.)).p(px(9.)).gap(px(9.)).child(line(58., t.text3)).child(line(72., t.text3)).child(line(44., t.text3)));
             el.child(div().absolute().top(px(12.)).left(px(12.)).child(come(menu, "stage-menu", m.popover, 1., 180)))
         })
         .into_any_element()

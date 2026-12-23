@@ -36,13 +36,14 @@ use crate::hub::{ActiveHub, Hub, HubEvent};
 use crate::model::*;
 use crate::motion;
 use crate::settings::ActiveSettings;
-use crate::theme::{ActiveLook, ComposerStyle, Look, Material};
+use crate::theme::{ActiveLook, ComposerStyle, Look};
 use crate::ui::info::Page;
 use crate::ui::kit::*;
 use crate::ui::nav::{Menu, MenuAt, Toast};
 use crate::ui::picker::{Picked, Picker};
+use crate::ui::glass::{self, Part};
 use crate::ui::shell::{captions_width, chat_captions_width, lights_width};
-use crate::ui::{ArchiveChat, GoToDay, PinChat, SearchChat, ToggleInfo, dialogs, extras, fmt, glass, keys, nav, popout};
+use crate::ui::{ArchiveChat, GoToDay, PinChat, SearchChat, ToggleInfo, dialogs, extras, fmt, keys, nav, popout};
 use crate::wa::Command;
 
 /// How much further out than its content a highlight reaches.
@@ -393,8 +394,9 @@ pub struct Conversation {
     list: ListState,
     /// Older messages on their way up to make room.
     glide: Rc<RefCell<flow::Glide>>,
-    /// How high the field that floats over the messages is.
+    /// How high the field that floats over the messages is, and the header where that does.
     foot: Rc<Cell<f32>>,
+    head: Rc<Cell<f32>>,
     unread: Option<(String, usize)>,
     past: Past,
     /// An old part of the chat is shown: the archive has newer messages than the last one here.
@@ -505,6 +507,7 @@ impl Conversation {
             list,
             glide: Rc::default(),
             foot: Rc::new(Cell::new(FOOT)),
+            head: Rc::new(Cell::new(BAR)),
             unread: line,
             past,
             below: false,
@@ -536,8 +539,10 @@ impl Conversation {
             _subs: subs,
         };
         this.read_pins(cx);
-        if let Some(id) = at {
-            this.reveal(&id, window, cx);
+        match at {
+            Some(id) => this.reveal(&id, window, cx),
+            None if this.unread.is_some() => this.clear_of_head(window, cx),
+            None => {}
         }
         this
     }
@@ -842,10 +847,35 @@ impl Conversation {
         self.scrolled(0..1, cx);
     }
 
+    /// How much of the upper end of the messages the header lies over.
+    fn head_height(&self) -> f32 {
+        if glass::is_on(&self.ctx.look) { self.head.get() } else { 0. }
+    }
+
+    /// Where messages can be read: the list without what the header lies over.
+    fn view(&self) -> Bounds<Pixels> {
+        let mut view = self.list.viewport_bounds();
+        let head = px(self.head_height()).min(view.size.height);
+        view.origin.y += head;
+        view.size.height -= head;
+        view
+    }
+
+    /// Moves what was put at the upper edge of the list out from under the header. What is above it is only known
+    /// once it was drawn.
+    fn clear_of_head(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.head_height() > 0. {
+            cx.on_next_frame(window, |this, _, cx| {
+                this.list.scroll_by(px(-this.head_height()));
+                cx.notify();
+            });
+        }
+    }
+
     /// Moves by about what is on screen.
     fn page(&mut self, down: bool, cx: &mut Context<Self>) {
         let view = self.list.viewport_bounds();
-        let by = view.size.height * STEP;
+        let by = self.view().size.height * STEP;
         let seen = self.glide.borrow().seen(view);
         if seen.is_empty() {
             return;
@@ -956,7 +986,7 @@ impl Conversation {
     fn centre(&self, id: String, tries: u8, window: &mut Window, cx: &mut Context<Self>) {
         cx.on_next_frame(window, move |this, window, cx| {
             let Some(i) = this.row_of(&id) else { return };
-            let view = this.list.viewport_bounds();
+            let view = this.view();
             match this.list.bounds_for_item(i) {
                 Some(b) => this.list.scroll_by(b.center().y - view.center().y),
                 None => this.list.scroll_to(ListOffset { item_ix: i, offset_in_item: px(0.) }),
@@ -1318,7 +1348,7 @@ impl Conversation {
             .pl(px(if back { EDGE } else { GUTTER - 7. }) + lights)
             .pr(px(EDGE) + captions)
             .gap(px(4.))
-            .bg(t.panel)
+            .when(!look.on_glass, |el| el.bg(t.panel))
             .when(back, |el| el.child(icon_button("back", "caret-left", "Back to chats").on_bar().on_click(|_, window, cx| nav::leave_chat(window, cx))))
             .child(
                 grow().child(
@@ -1574,7 +1604,9 @@ impl Conversation {
         let pad = if i + 1 == self.rows.len() { 14. } else { 0. };
         match row_ {
             Row::Top => {
-                let el = row().w_full().h(px(48.)).justify_center();
+                // It ends below the header, when the conversation is at its beginning.
+                let head = self.head_height();
+                let el = row().w_full().h(px(48. + head)).pt(px(head)).justify_center();
                 match self.past {
                     _ if self.msgs.is_empty() => el.h(px(1.)).into_any_element(),
                     Past::Here => el.into_any_element(),
@@ -1775,12 +1807,16 @@ impl Render for Conversation {
         // The box goes by the frame that is on screen, whose places are then forgotten for those of this one.
         self.follow_band(window, cx);
         self.ctx.drawn.take();
-        // The field floats over the messages, which go on behind it; a strip of its own colour does not.
-        let floats = self.chosen.is_none() && look.a.composer != ComposerStyle::Flush && !self.composer.read(cx).is_closed(cx);
+        // The field floats over the messages, which go on behind it. A strip does so only when it is of glass, and
+        // so does the header.
+        let glass = glass::is_on(&look);
+        let on = if glass { look.on_glass() } else { look.clone() };
+        let floats = match self.chosen {
+            Some(_) => glass,
+            None => (glass || look.a.composer != ComposerStyle::Flush) && !self.composer.read(cx).is_closed(cx),
+        };
         let foot_height = if floats { self.foot.get() } else { 0. };
-        let below = self.composer.read(cx).below.clone();
-        below.borrow_mut().clear();
-        self.ctx.below = (floats && look.a.material != Material::Solid).then(|| below.clone());
+        let head_height = self.head_height();
         let t = look.t.clone();
         let away = (self.below || !self.at_end()) && !self.msgs.is_empty();
         let waiting = self.waiting;
@@ -1811,54 +1847,81 @@ impl Render for Conversation {
             .child(motion::enter(div().size_full().child(messages), SharedString::from(format!("open-{}-{}", self.jid, self.opened)), look.a.motion.chat_open, 1., 200, &look))
             .when(!self.msgs.is_empty(), |el| el.child(self.sheet(&look, cx)))
             .when_some(day.filter(|_| away), |el, ts| {
-                let chip = div().id("day-now").px(px(11.)).py(px(3.)).rounded(px(13.)).bg(over(t.other.opacity(0.95), t.chat)).shadow_md().text_size(px(12.)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).text_color(t.text2).child(fmt::day(ts, now()));
+                let chip = div()
+                    .id("day-now")
+                    .px(px(11.))
+                    .py(px(3.))
+                    .rounded(px(13.))
+                    .map(|el| if glass { el.child(glass::sheet(Part::Field, 13., &look).inset(px(-1.))) } else { el.bg(over(t.other.opacity(0.95), t.chat)).shadow_md() })
+                    .text_size(px(12.))
+                    .line_height(px(18.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(on.t.text2)
+                    .child(div().relative().child(fmt::day(ts, now())));
                 let chip = self.day_chip(chip, ts, cx).occlude().on_hover(cx.listener(|this, on: &bool, _, cx| {
                     this.on_day = *on;
                     this.hide_day(cx)
                 }));
-                el.child(row().absolute().top(px(8.)).left_0().w_full().justify_center().child(motion::enter(chip, "day-chip", crate::theme::Effect::Fade, 0., 140, &look)))
+                el.child(row().absolute().top(px(8. + head_height)).left_0().w_full().justify_center().child(motion::enter(chip, "day-chip", crate::theme::Effect::Fade, 0., 140, &look)))
             })
             .when(away, |el| {
                 let button = div()
                     .relative()
                     .child(
-                        div().relative().rounded_full().block_mouse_except_scroll().child(glass::surface("end-glass", 20., &look, &below)).child(
-                            icon_button("to-end", "caret-down", "Newest messages").round().size(40., 18.).color(t.text2).on_click(cx.listener(|this, _, _, cx| this.go_to_end(cx))),
+                        div().relative().rounded_full().block_mouse_except_scroll().child(glass::sheet(Part::Field, 20., &look)).child(
+                            icon_button("to-end", "caret-down", "Newest messages").round().size(40., 18.).color(on.t.text2).on_click(cx.listener(|this, _, _, cx| this.go_to_end(cx))),
                         ),
                     )
                     .when(waiting > 0, |el| el.child(count(waiting as u32, false, cx).absolute().top(px(-8.)).right(px(-2.))));
                 el.child(div().absolute().bottom(px(12. + foot_height)).right(px(GUTTER)).child(motion::enter(button, "to-end-in", crate::theme::Effect::Fade, 0., 140, &look)))
             });
+        // Something over one end of the messages, which have to begin or end beside it.
+        let above = |known: &Rc<Cell<f32>>, what: AnyElement, cx: &Context<Self>| {
+            let (known, weak) = (known.clone(), cx.weak_entity());
+            let measure = move |b: Bounds<Pixels>, window: &mut Window, _: &mut App| {
+                let height = f32::from(b.size.height);
+                if (known.replace(height) - height).abs() > 0.5 {
+                    window.on_next_frame(move |_, cx| {
+                        weak.update(cx, |this, cx| {
+                            // The first row reaches below the header.
+                            let first = this.rows.len().min(1);
+                            this.list.splice(0..first, first);
+                            cx.notify()
+                        })
+                        .ok();
+                    });
+                }
+            };
+            div()
+                .absolute()
+                .left_0()
+                .w_full()
+                // The wheel still turns the conversation; nothing else reaches what is behind.
+                .block_mouse_except_scroll()
+                .child(glass::lying(what, glass))
+                .child(canvas(measure, |_, _, _, _| {}).absolute().inset_0().size_full())
+        };
         let foot = match self.chosen {
-            Some(_) => self.selection_bar(&look, cx),
-            None if floats => {
-                let (known, weak) = (self.foot.clone(), cx.weak_entity());
-                let measure = move |b: Bounds<Pixels>, window: &mut Window, _: &mut App| {
-                    let height = f32::from(b.size.height);
-                    if (known.replace(height) - height).abs() > 0.5 {
-                        window.on_next_frame(move |_, cx| {
-                            weak.update(cx, |_, cx| cx.notify()).ok();
-                        });
-                    }
-                };
-                div()
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .w_full()
-                    // The wheel still turns the conversation; nothing else reaches what is behind.
-                    .block_mouse_except_scroll()
-                    .child(self.composer.clone())
-                    .child(canvas(measure, |_, _, _, _| {}).absolute().inset_0().size_full())
-                    .into_any_element()
-            }
+            Some(_) => self.selection_bar(&on, cx),
             None => self.composer.clone().into_any_element(),
         };
+        let foot = if floats { above(&self.foot, foot, cx).bottom_0().into_any_element() } else { foot };
         // Below the header: first what tints the whole width, then strips on the lines of the grid.
-        let washes: Vec<_> = self.call_strip(&look, cx).into_iter().chain(self.connection(&look, cx)).collect();
-        let strips: Vec<_> = [self.search_bar(&look, cx), self.player(&look, cx), self.pinned(&look, cx)].into_iter().flatten().collect();
+        let washes: Vec<_> = self.call_strip(&on, cx).into_iter().chain(self.connection(&on, cx)).collect();
+        let strips: Vec<_> = [self.search_bar(&on, cx), self.player(&on, cx), self.pinned(&on, cx)].into_iter().flatten().collect();
         let after = !washes.is_empty();
+        let head = col().relative().flex_none().w_full().child(self.header(&on, narrow, popout::is_on_top(window, cx), cx)).children(washes).when(!strips.is_empty(), |el| {
+            el.child(col().flex_none().w_full().gap(px(BEAT - STRIP)).when(after, |el| el.pt(px(BEAT - STRIP))).pb(px(8.)).when(!glass, |el| el.bg(t.panel)).children(strips))
+        });
+        // Of glass it is drawn after the messages, over their upper end.
+        let (head, over_them) = if glass {
+            let head = div().relative().w_full().child(glass::sheet(Part::Strip, 0., &look)).child(head).child(hairline(cx).absolute().bottom_0().left_0());
+            (None, Some(above(&self.head, head.into_any_element(), cx).top_0()))
+        } else {
+            (Some(head), None)
+        };
         col()
+            .relative()
             .size_full()
             .min_w_0()
             .bg(t.chat)
@@ -1886,20 +1949,17 @@ impl Render for Conversation {
             .on_key_down(cx.listener(Self::on_key))
             // A key can change what a box does while the pointer rests.
             .when(self.band.is_some(), |el| el.on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify())))
-            .child(self.header(&look, narrow, popout::is_on_top(window, cx), cx))
-            .children(washes)
-            .when(!strips.is_empty(), |el| {
-                el.child(col().flex_none().w_full().gap(px(BEAT - STRIP)).when(after, |el| el.pt(px(BEAT - STRIP))).pb(px(8.)).bg(t.panel).children(strips))
-            })
+            .children(head)
             .child(
                 col()
                     .relative()
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .child(body.child(hairline(cx).absolute().top_0().left_0()))
+                    .child(body.when(!glass, |el| el.child(hairline(cx).absolute().top_0().left_0())))
                     .child(foot),
             )
+            .children(over_them)
             .children(self.who_card(window, cx))
     }
 }

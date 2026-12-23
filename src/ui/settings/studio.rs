@@ -1,6 +1,7 @@
 //! Appearance: a live preview, whole styles to start from, and every part on its own.
 
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use gpui::{
@@ -15,6 +16,7 @@ use crate::motion;
 use crate::settings::{ActiveSettings, change};
 use crate::theme::*;
 use crate::ui::chat::{self, wallpaper};
+use crate::ui::glass::{self, Part};
 use crate::ui::kit::*;
 use crate::ui::nav::{self, Menu, Toast};
 use crate::ui::{ZoomIn, ZoomOut, ZoomReset, keys, zoom};
@@ -383,17 +385,15 @@ fn material_picture(v: Material, look: &Look, w: f32) -> AnyElement {
     let bubble = |left: f32, top: f32, width: f32, own: bool| {
         div().absolute().left(px(left)).top(px(top)).w(px(width)).h(px(17.)).rounded(px(6.)).bg(if own { t.accent } else { t.other })
     };
-    let (ground, line) = match v {
-        Material::Solid => (t.popover, t.line),
-        Material::Frosted => (t.popover.opacity(0.74), gpui::white().opacity(if look.dark { 0.14 } else { 0.7 })),
-        Material::Liquid => (t.popover.opacity(0.34), gpui::white().opacity(if look.dark { 0.4 } else { 1. })),
-    };
-    let field = div().absolute().left(px(6.)).right(px(6.)).bottom(px(6.)).h(px(20.)).rounded(px(10.)).bg(ground).border_1().border_color(line).shadow_sm();
+    // The real thing, only small.
+    let mut of = look.clone();
+    of.a.material = v;
+    let field = div().absolute().left(px(6.)).right(px(6.)).bottom(px(6.)).h(px(20.)).child(glass::sheet(Part::Field, 10., &of));
     stage(look, w, HIGH)
         .relative()
         .child(bubble(10., 9., w * 0.42, false))
         .child(bubble(w * 0.48, 21., w * 0.4, true))
-        .child(field.flex().items_center().px(px(7.)).child(bar(30., t.text3.opacity(0.6))))
+        .child(field.flex().items_center().px(px(7.)).child(bar(30., t.text3.opacity(0.6)).relative()))
         .into_any_element()
 }
 
@@ -947,7 +947,15 @@ fn layout(cells: Cells, cx: &App) -> AnyElement {
             cx,
         ))
         .row(part_row("Composer", "", looks::origin(&a, |a| a.composer), cx).child(options("composer", cells, ComposerStyle::ALL, a.composer, ComposerStyle::label, |v, w| composer_picture(v, &look, w), |a, v| a.composer = v, cx)))
-        .row(plain_row("Surface", "What the message field and the buttons over the conversation are made of", cx).child(options("material", cells, Material::ALL, a.material, Material::label, |v, w| material_picture(v, &look, w), |a, v| a.material = v, cx)))
+        .row(plain_row("Surface", if PLAIN.load(Ordering::Relaxed) { "Stays solid on this computer, which draws without a graphics card" } else { "What menus, dialogs, the message field and everything else that floats are made of" }, cx).child(options("material", cells, Material::ALL, a.material, Material::label, |v, w| material_picture(v, &look, w), |a, v| a.material = v, cx)))
+        .when(a.material == Material::Liquid, |el| {
+            el.row(setting(
+                "Clarity",
+                "How much can be seen through the glass",
+                slider_with_value(slider("clarity", "Clarity", a.clarity, 0.0..1., 0.05, |v, _, cx| edit(cx, |a| a.clarity = v)), format!("{:.0}%", a.clarity * 100.), cx),
+                cx,
+            ))
+        })
         .row(part_row("Chat list", "", looks::origin(&a, |a| a.list), cx).child(options("list", cells, ListStyle::ALL, a.list, ListStyle::label, |v, w| list_picture(v, &look, w), |a, v| a.list = v, cx)))
         .row(part_row("Chat list spacing", "", looks::origin(&a, |a| a.list_density), cx).child(options("list-density", cells, Density::ALL, a.list_density, Density::label, |v, w| density_picture(v, &look, true, w), |a, v| a.list_density = v, cx)))
         .row(part_row("Navigation", "", looks::origin(&a, |a| a.nav), cx).child(options("nav", cells, NavStyle::ALL, a.nav, NavStyle::label, |v, w| nav_picture(v, &look, w), |a, v| a.nav = v, cx)))

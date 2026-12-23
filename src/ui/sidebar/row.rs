@@ -16,6 +16,7 @@ use crate::theme::{ActiveLook, Density, ListStyle, Look, Ticks, readable};
 use crate::ui::info::Page;
 use crate::ui::kit::*;
 use crate::ui::nav::{self, Menu, Toast};
+use crate::ui::glass::{self, Part};
 use crate::ui::{dialogs, fmt, popout};
 use crate::wa::Command;
 
@@ -103,18 +104,14 @@ pub struct Ghost {
 }
 impl Render for Ghost {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = cx.look().t.clone();
+        let look = cx.look().on_glass();
+        let t = &look.t;
         div().pl(self.at.x + px(10.)).pt(self.at.y + px(6.)).child(
-            row()
+            glass::card(row(), Part::Menu, 16., &look)
                 .gap(px(7.))
                 .h(px(32.))
                 .max_w(px(220.))
                 .px(px(11.))
-                .rounded(px(16.))
-                .bg(t.popover)
-                .border_1()
-                .border_color(t.line)
-                .shadow_lg()
                 .font(crate::ui::font())
                 .text_size(px(13.))
                 .text_color(t.text)

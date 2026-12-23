@@ -9,8 +9,10 @@ use gpui::{
     Animation, AnimationExt, AnyElement, App, Bounds, BoxShadow, ContentMask, Corners, Element, ElementId, GlobalElementId, Hsla,
     InspectorElementId, IntoElement, LayoutId, Pixels, Point, Styled, Window, point, px,
 };
+use gpui_renderer_d3d11::Glass;
 
 use crate::theme::{Easing, Effect, Look};
+use crate::ui::glass::HELD;
 
 impl Easing {
     /// How far along something is at `t`, both from 0 to 1. Springs may pass 1 on the way.
@@ -182,6 +184,8 @@ pub struct Frame {
     pub radius: f32,
     pub ground: Hsla,
     pub line: Hsla,
+    /// What it is made of instead, when that is glass.
+    pub pane: Option<Glass>,
 }
 
 /// Lets a card grow out of `from`, the place it was asked for, to its own place and size. `p` is 0 when it
@@ -229,13 +233,20 @@ impl Element for Grow {
             spread_radius: px(0.),
             inset: false,
         };
-        window.paint_drop_shadows(*now, Corners::all(round), &[shadow(8., 24., 0.14), shadow(2., 6., 0.1)]);
-        let ground = self.frame.ground.opacity(self.frame.ground.a * solid);
-        window.paint_quad(gpui::fill(*now, ground).corner_radii(round).border_widths(px(1.)).border_color(self.frame.line.opacity(self.frame.line.a * solid)));
+        if let Some(pane) = self.frame.pane {
+            pane.paint(*now, solid, window);
+        } else {
+            window.paint_drop_shadows(*now, Corners::all(round), &[shadow(8., 24., 0.14), shadow(2., 6., 0.1)]);
+            let ground = self.frame.ground.opacity(self.frame.ground.a * solid);
+            window.paint_quad(gpui::fill(*now, ground).corner_radii(round).border_widths(px(1.)).border_color(self.frame.line.opacity(self.frame.line.a * solid)));
+        }
         // Far enough inside for the corners of the content, which is cut square, not to show in the round ones.
         let inside = now.inset(px(1.) + round * 0.3);
         if inside.size.width > px(0.) && inside.size.height > px(0.) {
+            // The frame is the pane of glass, so the card must not lay its own over it.
+            let before = HELD.replace(true);
             window.with_content_mask(Some(ContentMask { bounds: inside }), |window| self.card.paint(window, cx));
+            HELD.set(before);
         }
     }
 }

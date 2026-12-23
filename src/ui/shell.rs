@@ -125,6 +125,10 @@ impl Shell {
                 this.remember_place(window, cx)
             }),
         ];
+        if window.gpu_specs().is_some_and(|gpu| gpu.is_software_emulated) {
+            crate::theme::PLAIN.store(true, std::sync::atomic::Ordering::Relaxed);
+            super::apply_look(cx);
+        }
         update::follow(window, cx);
         let lock = cx.settings().lock_code.is_some().then(|| cx.new(|cx| Lock::new(window, cx)));
         hub.update(cx, |h, cx| h.set_locked_up(lock.is_some(), cx));

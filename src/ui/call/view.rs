@@ -19,7 +19,7 @@ use crate::platform;
 use crate::settings::ActiveSettings;
 use crate::theme::{ActiveLook, Look};
 use crate::ui::kit::*;
-use crate::ui::nav;
+use crate::ui::{glass, nav};
 use crate::ui::sidebar::row::line;
 use crate::wa::Command;
 
@@ -932,7 +932,14 @@ impl CallView {
                         .bg(shade(0.))
                         .opacity(shown)
                         .when_some(self.menu, |el, which| el.child(self.menu(which, (w - 2. * GUTTER).min(300.), cx)))
-                        .child(self.keys(glass, white, white, gpui::black(), cx).max_w(px(328.))),
+                        .map(|el| {
+                            if !glass::is_on(&look) {
+                                return el.child(self.keys(glass, white, white, gpui::black(), cx).max_w(px(328.)));
+                            }
+                            // One piece of glass for all of them, as they belong together.
+                            let keys = self.keys(gpui::transparent_black(), white, white, gpui::black(), cx);
+                            el.child(glass::over(div(), KEY / 2. + 6., glass, &look).w_full().max_w(px(340.)).p(px(6.)).child(keys.relative()))
+                        }),
                 )
             })
     }

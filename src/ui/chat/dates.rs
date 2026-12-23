@@ -276,7 +276,7 @@ impl Dates {
 impl Conversation {
     /// Opens the calendar beside what was clicked, or over the messages, at a day or at the one that is being read.
     pub fn dates(&mut self, at: Option<Bounds<Pixels>>, day: Option<i64>, window: &mut Window, cx: &mut Context<Self>) {
-        let view = self.list.viewport_bounds();
+        let view = self.view();
         let over = || Bounds::new(point(view.center().x - px(WIDE / 2.), view.top()), size(px(WIDE), px(2.)));
         let day = day.or_else(|| self.day_in_sight()).unwrap_or_else(now);
         let (chat, jid) = (cx.weak_entity(), self.jid.clone());
@@ -286,7 +286,7 @@ impl Conversation {
 
     /// The day of the uppermost message on screen.
     fn day_in_sight(&self) -> Option<i64> {
-        let first = self.glide.borrow().seen(self.list.viewport_bounds()).start;
+        let first = self.glide.borrow().seen(self.view()).start;
         self.rows.iter().skip(first).find_map(|r| self.day_of_row(r))
     }
 
@@ -307,6 +307,7 @@ impl Conversation {
         let ts = self.day_of_row(&self.rows[row]).unwrap_or_default();
         let heading = self.rows[..row].iter().rposition(|r| matches!(r, Row::Day(day) if same_day(*day, ts)));
         self.list.scroll_to(ListOffset { item_ix: heading.unwrap_or(row), offset_in_item: px(0.) });
+        self.clear_of_head(window, cx);
         self.light(id, cx);
     }
 

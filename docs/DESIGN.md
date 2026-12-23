@@ -15,8 +15,12 @@ everything else is quiet. Customisation changes the character of the app, never 
 * **Shape.** Controls 8, rows 10, cards and popovers 12, dialogs 16, pills and avatars round.
   Bubbles use `look.a.radius`; avatars `look.avatar_radius(size)`.
 * **Spacing** is on a 4 px grid, and everything stands on the lines of the next section.
-* **What floats over the conversation** stands on `glass::surface`, which is solid, frosted or liquid as chosen.
-  What is drawn below it says where it is (`Ctx::below`), because GPUI cannot blur what it has drawn.
+* **What floats** is solid, frosted glass or liquid glass, as chosen, and gets that from `ui/glass.rs`: a card is
+  `glass::card(div, part, radius, look)` (`kit::surface`, dialogs, tooltips and notices are), a ground of its own
+  `glass::sheet`, controls over a picture `glass::over`. The renderer shows what was drawn before the pane, so it is
+  painted after that. No border and no shadow on glass: its rim is light, and its shadow belongs to it.
+  Quiet text on glass is stronger (`Look::on_glass`); wrap what lies on it in `glass::lying`. Never glass on glass,
+  and never bubbles, rows or pages: inside a pane there are only translucent fills.
 * **Icons** are Phosphor by name (`kit::icon("star", 18., colour)`, `-fill` when active, `-bold` at
   12 px and below). No emoji in chrome. Check the name exists in `assets/icons`.
 * **Emoji** follow the chosen set, so nothing draws them by font: anything people wrote goes through
