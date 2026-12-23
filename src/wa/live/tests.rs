@@ -391,9 +391,10 @@ async fn i_am_only_online_while_tern_is_in_front() {
     assert!(!f.app.appears_online(), "started beside the clock");
     f.app.launch(Command::Front(true)).await;
     assert!(f.app.appears_online());
-    f.app.launch(Command::Policy(Policy { appear_online: false, ..f.app.policy.read().clone() })).await;
+    let policy = f.app.policy.read().clone();
+    f.app.launch(Command::Policy(Policy { appear_online: false, ..policy.clone() })).await;
     assert!(!f.app.appears_online());
-    f.app.launch(Command::Policy(Policy { appear_online: true, ..f.app.policy.read().clone() })).await;
+    f.app.launch(Command::Policy(policy)).await;
     f.app.launch(Command::Front(false)).await;
     assert!(!f.app.appears_online());
 }
