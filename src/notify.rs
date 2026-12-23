@@ -1,5 +1,6 @@
 //! Which messages are worth interrupting someone for, and telling Windows about them.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui::{App, SystemNotification, SystemNotificationAction};
@@ -24,13 +25,12 @@ pub fn should_notify(s: &Settings, f: &Facts) -> bool {
     if !s.notify || f.seen || f.chat.jid == STATUS_CHAT {
         return false;
     }
-    let keyword = {
-        let text = f.text.to_lowercase();
-        s.keywords.iter().any(|k| !k.trim().is_empty() && text.contains(&k.trim().to_lowercase()))
-    };
+    let keyword = names_any(f.text, &s.keywords);
     match f.chat.alert {
         AlertRule::Never => return false,
         AlertRule::Always => return true,
+        // Being mentioned brings a message through a mute, but not through the focus hours, in this
+        // chat or any other.
         AlertRule::MentionsOnly => return keyword || (f.mentions_me && !s.is_quiet(f.hour)),
         AlertRule::Default => {}
     }
@@ -40,6 +40,27 @@ pub fn should_notify(s: &Settings, f: &Facts) -> bool {
     let muted = f.chat.is_muted(f.now) && !f.mentions_me;
     let group_off = f.chat.is_group() && !s.notify_groups && !f.mentions_me;
     !muted && !f.chat.archived && !group_off && !s.is_quiet(f.hour)
+}
+
+/// Whether one of the words stands in the text as a word: "art" is not in "party".
+fn names_any(text: &str, words: &[String]) -> bool {
+    use unicode_segmentation::UnicodeSegmentation;
+    if words.is_empty() {
+        return false;
+    }
+    let text = text.to_lowercase();
+    // Where Unicode says that words begin, which also works for scripts without spaces.
+    let edges: HashSet<usize> = text.split_word_bound_indices().map(|(at, _)| at).chain([text.len()]).collect();
+    words.iter().map(|w| w.trim().to_lowercase()).filter(|w| !w.is_empty()).any(|word| {
+        let mut from = 0;
+        while let Some(at) = text[from..].find(&word).map(|i| from + i) {
+            if edges.contains(&at) && edges.contains(&(at + word.len())) {
+                return true;
+            }
+            from = at + text[at..].chars().next().map_or(1, char::len_utf8);
+        }
+        false
+    })
 }
 
 /// A reaction matters less than a message: only a chat that may always ring brings it through.
@@ -73,6 +94,17 @@ pub fn parse_tag(tag: &str) -> Option<(&str, &str)> {
     tag.split_once('\n')
 }
 
+/// Whether a notification may not say who it is about and what was said.
+pub fn hides(chat: &str, cx: &App) -> bool {
+    let hub = cx.hub();
+    let hub = hub.read(cx);
+    must_hide(cx.settings(), hub.chat(chat).is_some_and(|c| c.locked), hub.locked)
+}
+
+fn must_hide(s: &Settings, locked_chat: bool, locked_tern: bool) -> bool {
+    !s.notify_preview || s.discreet || locked_chat || locked_tern
+}
+
 /// The message, when it is worth interrupting for.
 pub fn worth(chat_jid: &str, id: &str, mentions_me: bool, cx: &App) -> Option<(Arc<Chat>, Message)> {
     let hub = cx.hub();
@@ -93,8 +125,7 @@ pub fn worth(chat_jid: &str, id: &str, mentions_me: bool, cx: &App) -> Option<(A
 
 fn arrived(chat_jid: &str, id: &str, mentions_me: bool, cx: &mut App) {
     let Some((chat, m)) = worth(chat_jid, id, mentions_me, cx) else { return };
-    let s = cx.settings();
-    let hidden = !s.notify_preview || s.discreet || chat.locked;
+    let hidden = hides(chat_jid, cx);
     let what = if m.text.is_empty() { m.kind.label().to_owned() } else { name_mentions(&m.text, &m.detail.mentions) };
     let (title, body) = match (hidden, chat.is_group()) {
         (true, _) => ("Tern".to_owned(), "New message".to_owned()),
@@ -114,7 +145,7 @@ fn reacted(chat_jid: &str, id: &str, who: &str, emoji: &str, cx: &mut App) {
     if emoji.is_empty() || h.open_chat() == Some(chat_jid) || !should_notify_reaction(s, &chat, now, hour) {
         return;
     }
-    let hidden = !s.notify_preview || s.discreet || chat.locked;
+    let hidden = hides(chat_jid, cx);
     let (title, body) =
         if hidden { ("Tern".to_owned(), "New reaction".to_owned()) } else { (h.name(who), format!("Reacted {emoji} to your message")) };
     show(tag(chat_jid, id), title, body, false, cx);
@@ -186,6 +217,37 @@ mod tests {
         assert!(should_notify_reaction(&s, &c, 100, 23));
         c.alert = AlertRule::MentionsOnly;
         assert!(!ask(&s, &c, "hi", true, 23) && ask(&s, &c, "hi", true, 12));
+    }
+
+    #[test]
+    fn mentions_wait_for_the_end_of_the_focus_hours_everywhere() {
+        let s = Settings { focus_hours: true, focus_from: 22, focus_to: 7, keywords: vec!["fire".into()], ..Default::default() };
+        for alert in [AlertRule::Default, AlertRule::MentionsOnly] {
+            let c = Chat { alert, ..chat() };
+            assert!(ask(&s, &c, "hi", true, 12) && !ask(&s, &c, "hi", true, 23), "{alert:?}");
+            assert!(ask(&s, &c, "Fire!", false, 23), "{alert:?}");
+        }
+    }
+
+    #[test]
+    fn keywords_are_whole_words() {
+        let has = |text: &str, word: &str| names_any(text, &[word.to_owned()]);
+        assert!(has("Modern ART, tonight", "art") && has("art", " Art ") && has("the (art)", "art"));
+        assert!(!has("party at the start", "art") && !has("artist", "art"));
+        // The first place it is found need not be the right one.
+        assert!(has("party art", "art"));
+        assert!(has("learn C++ now", "c++") && has("on sale today", "sale today") && !has("wholesale today", "sale today"));
+        assert!(has("今天会议取消", "会议") && has("Zoë kommt", "zoë"));
+        assert!(!has("anything", "  ") && !names_any("anything", &[]));
+    }
+
+    #[test]
+    fn a_locked_tern_names_nobody() {
+        let s = Settings::default();
+        assert!(!must_hide(&s, false, false));
+        assert!(must_hide(&s, false, true) && must_hide(&s, true, false));
+        assert!(must_hide(&Settings { notify_preview: false, ..Default::default() }, false, false));
+        assert!(must_hide(&Settings { discreet: true, ..Default::default() }, false, false));
     }
 
     #[test]

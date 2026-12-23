@@ -229,13 +229,13 @@ impl Info {
         let name = if media.file_name.is_empty() { "Document".to_owned() } else { media.file_name.clone() };
         let when = fmt::row(m.ts, now(), cx.settings().clock_24h);
         let about = if failed { "Could not be downloaded. Click to try again.".to_owned() } else { format!("{}, {}, {when}", human_size(media.size), Self::who(m, cx)) };
-        let (chat, id, path) = (m.chat.clone(), m.id.clone(), media.path.clone());
+        let (chat, id, path, title) = (m.chat.clone(), m.id.clone(), media.path.clone(), name.clone());
         let have = path.is_some();
         Self::shelf_line(m, Self::sign(file_icon(&name), cx).into_any_element(), private(&name, cx), about, cx)
             .when(busy, |el| el.child(spinner(16., t.accent_ink, cx)))
             .when(!busy && !have, |el| el.child(icon("download-simple", 17., t.text2)))
             .on_click(cx.listener(move |this, _, window, cx| match &path {
-                Some(p) if std::path::Path::new(p).exists() => cx.open_with_system(p.as_ref()),
+                Some(p) if std::path::Path::new(p).exists() => crate::ui::chat::media::open_file(p, &title, window, cx),
                 Some(_) => nav::toast(nav::Toast::error("This file was moved or deleted."), window, cx),
                 None => {
                     this.failed.remove(&id);

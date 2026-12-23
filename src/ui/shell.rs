@@ -70,6 +70,8 @@ pub struct Shell {
     info: Option<Entity<Info>>,
     onboarding: Option<Entity<Onboarding>>,
     lock: Option<Entity<Lock>>,
+    /// The chat, and perhaps the message, that was asked for while the passcode was.
+    after_unlock: Option<(String, Option<String>)>,
     pub layers: Entity<Layers>,
     sidebar_open: bool,
     /// Which of the two a narrow window shows: the list, or the chat that is open.
@@ -106,6 +108,7 @@ impl Shell {
             }),
         ];
         let lock = cx.settings().lock_code.is_some().then(|| cx.new(|cx| Lock::new(window, cx)));
+        hub.update(cx, |h, _| h.locked = lock.is_some());
         // Locks after a while without input, checked often enough to feel exact.
         cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -136,6 +139,7 @@ impl Shell {
             info: None,
             onboarding: None,
             lock,
+            after_unlock: None,
             layers,
             sidebar_open: true,
             list_in_front: true,
@@ -225,6 +229,10 @@ impl Shell {
     // ---- moving around ------------------------------------------------------------------------
 
     pub fn open_chat(&mut self, jid: &str, at: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lock.is_some() {
+            self.after_unlock = Some((jid.to_owned(), at));
+            return;
+        }
         self.layers.update(cx, |l, cx| l.close_all(window, cx));
         // A notification, a search or a dialog may lead to a chat that is behind the passcode.
         let on_screen = self.chat.as_ref().is_some_and(|c| c.read(cx).jid() == jid);
@@ -329,18 +337,23 @@ impl Shell {
         }
         self.layers.update(cx, |l, cx| l.close_all(window, cx));
         self.lock = Some(cx.new(|cx| Lock::new(window, cx)));
+        cx.hub().update(cx, |h, _| h.locked = true);
         self.sync_open(window, cx);
         cx.notify();
     }
 
     pub fn unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.lock = None;
+        cx.hub().update(cx, |h, _| h.locked = false);
         self.last_input = Instant::now();
         match self.chat.clone().filter(|_| self.pane != Pane::Settings) {
             Some(chat) => chat.update(cx, |c, cx| c.focus_composer(window, cx)),
             None => self.focus.focus(window, cx),
         }
         self.sync_open(window, cx);
+        if let Some((jid, at)) = self.after_unlock.take() {
+            self.open_chat(&jid, at, window, cx);
+        }
         cx.notify();
     }
 
@@ -817,8 +830,7 @@ fn rail(wide: bool, cx: &App) -> impl IntoElement {
     let mut t = look.t.clone();
     for_rail(&mut t);
     let hub = cx.hub();
-    let me = &hub.read(cx).me;
-    let face = hub.read(cx).store.contact(&me.jid).ok().flatten().and_then(|c| c.avatar);
+    let (me, face) = (&hub.read(cx).me, &hub.read(cx).face);
     // The first icon is on the line of the headers. With the lights of macOS above it, one line lower.
     let top = (BAR - 40.) / 2. + if look.a.controls == Controls::Mac { BEAT } else { 0. };
     let side = px(if wide { 12. } else { (RAIL - 1. - 48.) / 2. });
