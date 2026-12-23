@@ -386,7 +386,6 @@ impl Render for SettingsPane {
                             .h(px(BAR))
                             .flex_none()
                             .px(px(24.))
-                            .gap(px(16.))
                             .window_control_area(WindowControlArea::Drag)
                             .child(row().w_full().max_w(px(PAGE)).mx_auto().child(grow().child(title(heading, cx))).when(narrow, |el| {
                                 el.child(div().w(px(220.)).occlude().child(field(&self.fields.search, Some("magnifying-glass"), cx)))
