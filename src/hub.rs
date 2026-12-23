@@ -473,9 +473,21 @@ impl Hub {
     }
 
     pub fn set_voice_speed(&mut self, speed: f32, cx: &mut Context<Self>) {
-        self.player.set_speed(speed);
         crate::settings::change(cx, |s| s.voice_speed = speed);
-        cx.emit(HubEvent::Voice);
+        let (key, samples) = (self.player.key.clone(), self.player.original());
+        let stretched = cx.background_spawn(async move { audio::stretch(&samples, speed) });
+        cx.spawn(async move |this, cx| {
+            let stretched = stretched.await;
+            this.update(cx, |hub, cx| {
+                // Another note or another speed may have been chosen meanwhile.
+                if hub.player.key == key && cx.settings().voice_speed == speed {
+                    hub.player.set_speed(stretched, speed);
+                    cx.emit(HubEvent::Voice);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// (share played, whether sound is coming out), for the note with this id.

@@ -279,13 +279,18 @@ impl Player {
         *self.track.lock() = Track::default();
     }
 
-    pub fn set_speed(&mut self, speed: f32) {
+    /// The sound at its own speed, for [`stretch`].
+    pub fn original(&self) -> Arc<Vec<f32>> {
+        self.original.clone()
+    }
+
+    /// Goes on at another speed. `stretched` is [`Self::original`] at that speed.
+    pub fn set_speed(&mut self, stretched: Vec<f32>, speed: f32) {
         let at = self.progress();
         self.speed = speed;
-        let samples = Arc::new(stretch(&self.original, speed));
         let mut t = self.track.lock();
-        t.pos = at as f64 * samples.len() as f64;
-        t.samples = samples;
+        t.pos = at as f64 * stretched.len() as f64;
+        t.samples = Arc::new(stretched);
     }
 
     pub fn seek(&mut self, share: f32) {
