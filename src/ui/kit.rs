@@ -376,7 +376,8 @@ pub fn tip(text: impl Into<SharedString>, keys: Option<&str>) -> impl Fn(&mut Wi
 }
 /// [`tip`] for words that can change while they are being read, such as who has voted.
 pub fn tip_of(text: impl Fn(&App) -> SharedString + 'static, keys: Option<&str>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    let (text, keys, above): (Rc<dyn Fn(&App) -> SharedString>, _, _) = (Rc::new(text), keys.map(|k| SharedString::from(k.to_owned())), ABOVE.get());
+    let keys = keys.filter(|k| !k.is_empty()).map(|k| SharedString::from(k.to_owned()));
+    let (text, above): (Rc<dyn Fn(&App) -> SharedString>, _) = (Rc::new(text), ABOVE.get());
     move |_, cx| cx.new(|_| Tip { text: text.clone(), keys: keys.clone(), above }).into()
 }
 
@@ -430,6 +431,7 @@ pub fn icon_button(id: impl Into<ElementId>, icon: impl Into<SharedString>, labe
 }
 
 impl IconButton {
+    /// Its shortcut, for the tooltip. Nothing stands for none.
     pub fn keys(mut self, keys: &str) -> Self {
         self.keys = Some(keys.to_owned().into());
         self

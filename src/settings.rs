@@ -1,5 +1,6 @@
 //! Preferences, saved as JSON beside the archive.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,6 +29,8 @@ pub struct Settings {
     pub icon: AppIcon,
 
     pub enter_sends: bool,
+    /// Shortcuts with other keys than they come with, by their names in `ui::keys`; "" is none at all.
+    pub keys: BTreeMap<String, String>,
     /// Seconds a sent message can still be taken back; 0 turns it off.
     pub undo_send: u32,
     pub double_click: DoubleClick,
@@ -95,6 +98,7 @@ impl Default for Settings {
             looks: vec![],
             icon: AppIcon::default(),
             enter_sends: true,
+            keys: BTreeMap::new(),
             undo_send: 0,
             double_click: DoubleClick::React,
             quick_reactions: ["👍", "❤️", "😂", "😮", "😢", "🙏"].map(String::from).to_vec(),

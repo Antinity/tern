@@ -463,14 +463,12 @@ impl Shell {
                 .child(icon("chats-circle", 44., t.text3))
                 .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child("Pick a chat to start"))
                 .child(
-                    row()
-                        .gap(px(8.))
-                        .text_color(t.text2)
-                        .child(keycap("Ctrl+K", cx))
-                        .child("goes to any chat")
-                        .child(div().w(px(8.)))
-                        .child(keycap("Ctrl+N", cx))
-                        .child("starts a new one"),
+                    row().gap(px(24.)).text_color(t.text2).children(
+                        [(keys::of::<OpenPalette>(cx), "goes to any chat"), (keys::of::<NewChat>(cx), "starts a new one")]
+                            .into_iter()
+                            .filter(|(keys, _)| !keys.is_empty())
+                            .map(|(keys, what)| row().gap(px(8.)).child(keycap(keys, cx)).child(what)),
+                    ),
                 ),
         )
     }
@@ -480,24 +478,33 @@ impl Shell {
         let discreet = cx.settings().discreet;
         let menu = Menu::new()
             .item("users-three", "New group", |w, cx| w.dispatch_action(Box::new(NewGroup), cx))
-            .keys("Ctrl+Shift+N")
+            .keys(&keys::of::<NewGroup>(cx))
             .item("star", "Starred messages", |w, cx| w.dispatch_action(Box::new(ShowStarred), cx))
             .line()
             .item("eye-slash", "Discreet mode", |w, cx| w.dispatch_action(Box::new(ToggleDiscreet), cx))
             .checked(discreet)
             .item("lock-key", "Lock", |w, cx| w.dispatch_action(Box::new(LockNow), cx))
-            .keys("Ctrl+Shift+L")
+            .keys(&keys::of::<LockNow>(cx))
             .line()
             .item("palette", "Appearance", |w, cx| w.dispatch_action(Box::new(OpenStudio), cx))
             .item("keyboard", "Keyboard shortcuts", |w, cx| w.dispatch_action(Box::new(OpenShortcuts), cx))
             .item("gear-six", "Settings", |w, cx| w.dispatch_action(Box::new(OpenSettings), cx))
-            .keys("Ctrl+,");
+            .keys(&keys::of::<OpenSettings>(cx));
         nav::menu(menu, at, window, cx);
     }
 }
 
 impl Pane {
-    const ORDER: [Pane; 4] = [Pane::Chats, Pane::Status, Pane::Calls, Pane::Starred];
+    /// The shortcut that leads there.
+    fn keys(self, cx: &App) -> gpui::SharedString {
+        match self {
+            Pane::Chats => keys::of::<ShowChats>(cx),
+            Pane::Status => keys::of::<ShowStatus>(cx),
+            Pane::Calls => keys::of::<ShowCalls>(cx),
+            Pane::Starred => keys::of::<ShowStarred>(cx),
+            Pane::Settings => keys::of::<OpenSettings>(cx),
+        }
+    }
 }
 
 impl Render for Shell {
@@ -858,7 +865,6 @@ fn nav_button((to, glyph, label, badge): (Pane, &str, &'static str, u32), wide: 
     }
     let on = cx.try_global::<Here>().is_some_and(|h| h.pane == to);
     let name = if on { format!("{glyph}-fill") } else { glyph.to_owned() };
-    let number = Pane::ORDER.iter().position(|p| *p == to).map(|i| format!("Ctrl+{}", i + 1));
     div()
         .id(label)
         .relative()
@@ -887,7 +893,7 @@ fn nav_button((to, glyph, label, badge): (Pane, &str, &'static str, u32), wide: 
             let c = count(badge, false, cx);
             el.child(if wide { c } else { c.absolute().top(px(-1.)).right(px(0.)).min_w(px(17.)).h(px(17.)).line_height(px(17.)).text_size(px(10.)) })
         })
-        .when(!wide, |el| el.tooltip(tip(label, number.as_deref())))
+        .when(!wide, |el| el.tooltip(tip(label, Some(&to.keys(cx)))))
         .on_click(move |_, window, cx| nav::shell(window, cx, move |s, window, cx| s.show(to, window, cx)))
         .into_any_element()
 }

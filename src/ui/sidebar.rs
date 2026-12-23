@@ -26,7 +26,7 @@ use crate::theme::{ActiveLook, Effect};
 use crate::ui::kit::*;
 use crate::ui::nav::{self, ShellGlobal, Toast};
 use crate::ui::shell::{Shell, lights_width, list_captions_width};
-use crate::ui::{Close, dialogs, fmt, lock};
+use crate::ui::{Close, NewChat, NewGroup, dialogs, fmt, keys, lock};
 use crate::wa::Command;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -518,7 +518,7 @@ impl Sidebar {
                     .gap(px(2.))
                     .child(
                         icon_button("new-chat", "note-pencil", "New chat")
-                            .keys("Ctrl+N")
+                            .keys(&keys::of::<NewChat>(cx))
                             .on_bar()
                             .on_click(|_, window, cx| dialogs::new_chat(window, cx)),
                     )
@@ -689,15 +689,18 @@ impl Sidebar {
 
     fn nothing(&self, cx: &App) -> impl IntoElement + use<> {
         let syncing = cx.hub().read(cx).syncing.is_some();
+        let (group, chat) = (keys::of::<NewGroup>(cx), keys::of::<NewChat>(cx));
         let (glyph, title, text) = match (self.place, self.filter) {
             (Place::Archived, _) => ("archive", "Nothing archived", "Archive a chat from its menu to keep it out of the way."),
             (Place::Locked, _) => ("lock", "No locked chats", "Lock a chat from its menu to hide it here."),
             (_, Filter::Unread) => ("check-circle", "All caught up", "Chats with new messages show up here."),
             (_, Filter::Favourites) => ("heart", "No favourites yet", "Add a chat from its menu, or drag it onto Favourites."),
-            (_, Filter::Groups) => ("users-three", "No groups yet", "Start one with Ctrl+Shift+N."),
+            (_, Filter::Groups) if group.is_empty() => ("users-three", "No groups yet", "Start one from the menu above."),
+            (_, Filter::Groups) => return empty("users-three", "No groups yet", format!("Start one with {group}."), cx),
             (_, Filter::Folder(_)) => ("folder", "This folder is empty", "Drag a chat onto the folder, or use Add to folder in its menu."),
             _ if syncing => ("arrow-clockwise", "Getting your chats", "Your phone is sending them. This can take a few minutes."),
-            _ => ("chat-circle", "No chats yet", "Press Ctrl+N to start one."),
+            _ if chat.is_empty() => ("chat-circle", "No chats yet", "Start one with the button above."),
+            _ => return empty("chat-circle", "No chats yet", format!("Press {chat} to start one."), cx),
         };
         empty(glyph, title, text, cx)
     }

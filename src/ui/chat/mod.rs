@@ -40,7 +40,7 @@ use crate::ui::kit::*;
 use crate::ui::nav::{Menu, MenuAt, Toast};
 use crate::ui::picker::{Picked, Picker};
 use crate::ui::shell::{chat_captions_width, lights_width};
-use crate::ui::{dialogs, extras, fmt, glass, nav};
+use crate::ui::{ArchiveChat, PinChat, SearchChat, ToggleInfo, dialogs, extras, fmt, glass, keys, nav};
 use crate::wa::Command;
 
 /// How much further out than its content a highlight reaches.
@@ -1297,7 +1297,7 @@ impl Conversation {
                 el.child(icon_button("video-call", "video-camera", "Video call").on_bar().on_click(call(true)))
                     .child(icon_button("voice-call", "phone", "Voice call").on_bar().on_click(call(false)))
             })
-            .child(icon_button("find", "magnifying-glass", "Search in this chat").keys("Ctrl+F").on_bar().active(self.search.is_some()).on_click(cx.listener(|this, _, window, cx| {
+            .child(icon_button("find", "magnifying-glass", "Search in this chat").keys(&keys::of::<SearchChat>(cx)).on_bar().active(self.search.is_some()).on_click(cx.listener(|this, _, window, cx| {
                 if this.search.is_some() { this.end_search(window, cx) } else { this.search(window, cx) }
             })))
             .child(icon_button("chat-menu", "dots-three-vertical", "Chat menu").on_bar().on_open(move |at, window, cx| chat_menu(&jid2, at, window, cx)))
@@ -1592,16 +1592,16 @@ fn chat_menu(jid: &str, at: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
     let (j1, j2, n2) = (j.clone(), j.clone(), name.clone());
     let menu = Menu::new()
         .item("info", if group { "Group info" } else { "Chat info" }, with(|j, w, cx| nav::info(Page::Chat(j), w, cx)))
-        .keys("Ctrl+Shift+I")
+        .keys(&keys::of::<ToggleInfo>(cx))
         .item("image", "Media, files and links", with(|j, w, cx| nav::info(Page::Media(j), w, cx)))
         .item("star", "Starred messages", with(|j, w, cx| nav::info(Page::Starred(j), w, cx)))
         .line()
         .when(muted, |m| m.item("bell", "Unmute", send(Command::Mute { chat: j.clone(), until: 0 })))
         .when(!muted, |m| m.item("bell-slash", "Mute", with(dialogs::mute)))
         .item(if chat.pinned > 0 { "push-pin-slash" } else { "push-pin" }, if chat.pinned > 0 { "Unpin chat" } else { "Pin chat" }, send(Command::PinChat { chat: j.clone(), on: chat.pinned == 0 }))
-        .keys("Ctrl+Shift+P")
+        .keys(&keys::of::<PinChat>(cx))
         .item("archive", if chat.archived { "Unarchive" } else { "Archive" }, send(Command::Archive { chat: j.clone(), on: !chat.archived }))
-        .keys("Ctrl+E")
+        .keys(&keys::of::<ArchiveChat>(cx))
         .line()
         .item("palette", "Look of this chat", with(extras::chat_look))
         .item("chart-bar", "Statistics", with(extras::stats))
