@@ -22,7 +22,7 @@ use crate::model::*;
 use crate::store::Store;
 use crate::theme::ActiveLook;
 use crate::ui::kit::*;
-use crate::ui::{Close, shell};
+use crate::ui::{Close, popout, shell};
 use crate::wa::Command;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -337,10 +337,11 @@ impl Info {
             Page::Message { .. } => "Message info",
         };
         let nested = self.members || !self.back.is_empty();
-        let _ = window;
+        // In a window of its own there is nothing at the left of it, and the lights of macOS are above it.
+        let lights = if popout::is_one(window, cx) { shell::lights_width(true, cx) } else { px(0.) };
         let strip_below = self.members || matches!(self.page, Page::Media(_));
         bar()
-            .pl(px(EDGE))
+            .pl(px(EDGE) + lights)
             .pr(shell::captions_width(cx) + px(EDGE))
             .relative()
             // Drawn over the bar, so that it takes nothing from its height. A field or tabs right below are

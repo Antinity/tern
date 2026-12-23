@@ -15,28 +15,71 @@ use gpui::{
 use gpui_base::{FocusTrapElement, motion::Presence};
 
 use super::kit::*;
-use super::shell::Shell;
+use super::popout;
+use super::shell::{self, Shell};
 use crate::theme::{ActiveLook, Effect};
 
 pub(super) struct ShellGlobal(pub WeakEntity<Shell>);
 impl Global for ShellGlobal {}
 
-/// Runs `f` on the window's shell once nothing is being updated any more.
+/// Runs `f` on the shell once nothing is being updated any more. The shell is in the main window, also when it is
+/// asked for in the window of one chat.
 pub fn shell(window: &mut Window, cx: &mut App, f: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>) + 'static) {
+    to_shell(false, window, cx, f);
+}
+/// The same for what one wants to see: the main window comes to the front for it.
+pub fn in_front(window: &mut Window, cx: &mut App, f: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>) + 'static) {
+    to_shell(true, window, cx, f);
+}
+fn to_shell(raise: bool, window: &mut Window, cx: &mut App, f: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>) + 'static) {
+    let weak = cx.global::<ShellGlobal>().0.clone();
+    let Some(main) = popout::main_from(window, cx) else {
+        return window.defer(cx, move |window, cx| _ = weak.update(cx, |s, cx| f(s, window, cx)));
+    };
+    // Not by way of this window, which may be closing.
+    cx.defer(move |cx| {
+        let asked = main.update(cx, |_, window, cx| {
+            if raise && !super::call::off_screen() {
+                shell::bring_back(window, cx);
+            }
+            weak.update(cx, |s, cx| f(s, window, cx)).ok();
+        });
+        if let Err(error) = asked {
+            log::warn!("the main window: {error:#}");
+        }
+    });
+}
+
+/// Runs `f` on what floats above this window, whichever it is, once nothing is being updated any more.
+pub fn layers(window: &mut Window, cx: &mut App, f: impl FnOnce(&mut Layers, &mut Window, &mut Context<Layers>) + 'static) {
     window.defer(cx, move |window, cx| {
-        let weak = cx.global::<ShellGlobal>().0.clone();
-        weak.update(cx, |s, cx| f(s, window, cx)).ok();
+        let main = || cx.global::<ShellGlobal>().0.upgrade().map(|s| s.read(cx).layers.clone());
+        if let Some(layers) = popout::layers(window, cx).or_else(main) {
+            layers.update(cx, |l, cx| f(l, window, cx));
+        }
     });
 }
 
 pub fn open_chat(jid: impl Into<String>, window: &mut Window, cx: &mut App) {
     let jid = jid.into();
-    shell(window, cx, move |s, window, cx| s.open_chat(&jid, None, window, cx));
+    in_front(window, cx, move |s, window, cx| s.open_chat(&jid, None, window, cx));
 }
 /// Opens a chat scrolled to one message, which lights up briefly.
 pub fn open_message(chat: impl Into<String>, id: impl Into<String>, window: &mut Window, cx: &mut App) {
     let (chat, id) = (chat.into(), id.into());
-    shell(window, cx, move |s, window, cx| s.open_chat(&chat, Some(id), window, cx));
+    in_front(window, cx, move |s, window, cx| s.open_chat(&chat, Some(id), window, cx));
+}
+/// Opens a chat in the main window that is about to lose its own.
+pub fn open_home(jid: String, window: &mut Window, cx: &mut App) {
+    // After the other window has closed.
+    in_front(window, cx, move |_, window, cx| open_chat(jid, window, cx));
+}
+/// Leaves the conversation on screen: the main window shows none, and one of its own closes.
+pub fn leave_chat(window: &mut Window, cx: &mut App) {
+    if popout::is_one(window, cx) {
+        return window.defer(cx, popout::close);
+    }
+    shell(window, cx, |s, window, cx| s.close_chat(window, cx));
 }
 /// Puts words into the message field of a chat without sending them.
 pub fn write(chat: impl Into<String>, text: impl Into<String>, window: &mut Window, cx: &mut App) {
@@ -45,26 +88,29 @@ pub fn write(chat: impl Into<String>, text: impl Into<String>, window: &mut Wind
 }
 /// Shows a panel at the right of the conversation, or closes it when it is already there.
 pub fn info(page: super::info::Page, window: &mut Window, cx: &mut App) {
+    if popout::is_one(window, cx) {
+        return window.defer(cx, |window, cx| popout::info(page, window, cx));
+    }
     shell(window, cx, move |s, window, cx| s.open_info(page, window, cx));
 }
 /// Shows a photo or video large, with its neighbours from the same chat. It flies there from where it
 /// was seen small, when that is known.
 pub fn viewer(chat: impl Into<String>, id: impl Into<String>, small: Option<Bounds<Pixels>>, window: &mut Window, cx: &mut App) {
     let (chat, id) = (chat.into(), id.into());
-    shell(window, cx, move |s, window, cx| {
+    layers(window, cx, move |l, window, cx| {
         let view = cx.new(|cx| super::viewer::Viewer::new(chat, id, small, window, cx));
-        s.layers.update(cx, |l, cx| l.push(Place::Flight, view, window, cx));
+        l.push(Place::Flight, view, window, cx);
     });
 }
 
 /// A dialog in the middle of the window. It closes when it emits `DismissEvent`, on Escape, or on a
 /// click beside it.
 pub fn dialog<V: ManagedView>(view: Entity<V>, window: &mut Window, cx: &mut App) {
-    shell(window, cx, move |s, window, cx| s.layers.update(cx, |l, cx| l.push(Place::Centre, view, window, cx)));
+    layers(window, cx, move |l, window, cx| l.push(Place::Centre, view, window, cx));
 }
 /// A popover beside `at`, usually the bounds a button's `on_open` gave.
 pub fn popover<V: ManagedView>(view: Entity<V>, at: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-    shell(window, cx, move |s, window, cx| s.layers.update(cx, |l, cx| l.push(Place::Beside(at), view, window, cx)));
+    layers(window, cx, move |l, window, cx| l.push(Place::Beside(at), view, window, cx));
 }
 /// A menu at a point (a right click) or below a button's bounds.
 pub fn menu(menu: Menu, at: impl Into<MenuAt>, window: &mut Window, cx: &mut App) {
@@ -73,7 +119,7 @@ pub fn menu(menu: Menu, at: impl Into<MenuAt>, window: &mut Window, cx: &mut App
         MenuAt::Below(b) => Place::Beside(b),
     };
     let view = cx.new(|cx| MenuView::new(menu, cx));
-    shell(window, cx, move |s, window, cx| s.layers.update(cx, |l, cx| l.push(place, view, window, cx)));
+    layers(window, cx, move |l, window, cx| l.push(place, view, window, cx));
 }
 pub enum MenuAt {
     Point(Point<Pixels>),
@@ -197,7 +243,7 @@ impl Toast {
     }
 }
 pub fn toast(toast: Toast, window: &mut Window, cx: &mut App) {
-    shell(window, cx, move |s, window, cx| s.layers.update(cx, |l, cx| l.toast(toast, window, cx)));
+    layers(window, cx, move |l, window, cx| l.toast(toast, window, cx));
 }
 /// Copies text and says so.
 pub fn copy(text: impl Into<String>, what: &str, window: &mut Window, cx: &mut App) {
@@ -291,6 +337,10 @@ impl Layers {
         true
     }
 
+    pub fn is_open(&self) -> bool {
+        self.items.iter().any(|l| l.open)
+    }
+
     /// Whether something covers the whole window, such as a picture shown large.
     pub fn is_full(&self) -> bool {
         self.items.iter().any(|l| l.open && matches!(l.place, Place::Full | Place::Flight))
@@ -342,7 +392,7 @@ impl Render for Layers {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = cx.look().clone();
         let t = look.t.clone();
-        COVERED.set(self.items.iter().any(|l| l.open));
+        cover(window, self.is_open());
         let mut gone = vec![];
         let mut layers = vec![];
         for l in &self.items {
@@ -422,6 +472,7 @@ impl Render for Layers {
         }
 
         let mut over = vec![];
+        let widest = (f32::from(window.viewport_size().width) - 2. * GUTTER).min(460.);
         let toasts: Vec<_> = self
             .toasts
             .iter()
@@ -439,7 +490,7 @@ impl Render for Layers {
                     .occlude()
                     .gap(px(9.))
                     .min_h(px(40.))
-                    .max_w(px(460.))
+                    .max_w(px(widest))
                     .pl(px(13.))
                     .pr(px(if s.toast.action.is_some() { 6. } else { 15. }))
                     .py(px(5.))

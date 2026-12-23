@@ -220,7 +220,7 @@ fn state_on_picture(m: &Arc<Message>, cx: &App) -> Option<Div> {
 fn see(ctx: &Ctx, m: &Arc<Message>, at: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
     let (m, live) = (m.clone(), ctx.view.is_some());
     move |_, window, cx| {
-        if !live || crate::ui::chat::is_choosing(cx) {
+        if !live || crate::ui::chat::is_choosing(&m.chat, cx) {
             return;
         }
         if path_of(&m).is_none() {
@@ -299,7 +299,7 @@ pub fn album(ctx: &Ctx, list: &[Arc<Message>], radius: f32, hide: bool, cx: &mut
             .on_click(see(ctx, m, at))
             .when_some(view, |el, view| {
                 el.on_mouse_down(MouseButton::Right, move |e: &MouseDownEvent, window, cx| {
-                    if !crate::ui::chat::is_choosing(cx) {
+                    if !crate::ui::chat::is_choosing(&one.chat, cx) {
                         cx.stop_propagation();
                         view.update(cx, |v, cx| v.menu_of_one(&one, e.position.into(), window, cx)).ok();
                     }
@@ -576,7 +576,7 @@ pub fn document(ctx: &Ctx, m: &Arc<Message>, c: &Colors, hide: bool, cx: &mut Ap
         )
         .child(end)
         .on_click(move |_, window, cx| {
-            if !live || crate::ui::chat::is_choosing(cx) {
+            if !live || crate::ui::chat::is_choosing(&msg.chat, cx) {
                 return;
             }
             match path_of(&msg) {
@@ -810,7 +810,7 @@ pub fn poll(ctx: &Ctx, m: &Arc<Message>, c: &Colors, hide: bool, mut window: Opt
                     ),
                 )
                 .on_click(move |_, _, cx| {
-                    if live && !crate::ui::chat::is_choosing(cx) {
+                    if live && !crate::ui::chat::is_choosing(&msg.chat, cx) {
                         cx.hub().read(cx).send(Command::Vote { chat: msg.chat.clone(), id: msg.id.clone(), options: choice.clone() });
                     }
                 })

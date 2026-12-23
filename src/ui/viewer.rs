@@ -78,7 +78,7 @@ impl Focusable for Viewer {
 
 /// Shows one picture that is not part of a chat, like a profile photo.
 pub fn picture(path: PathBuf, title: String, window: &mut Window, cx: &mut App) {
-    nav::shell(window, cx, move |s, window, cx| {
+    nav::layers(window, cx, move |l, window, cx| {
         let message = Message {
             id: String::new(),
             chat: String::new(),
@@ -99,7 +99,7 @@ pub fn picture(path: PathBuf, title: String, window: &mut Window, cx: &mut App) 
             has_thumb: false,
         };
         let view = cx.new(|cx| Viewer::with(String::new(), vec![message], 0, Some(title.into()), window, cx));
-        s.layers.update(cx, |l, cx| l.push(Place::Full, view, window, cx));
+        l.push(Place::Full, view, window, cx);
     });
 }
 

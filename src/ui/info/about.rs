@@ -15,7 +15,7 @@ use crate::ui::dialogs::{area, caret_to_end};
 use crate::ui::kit::*;
 use crate::ui::nav::{self, Menu};
 use crate::ui::sidebar::row::{ask_clear, ask_delete, ask_leave, has_left};
-use crate::ui::{dialogs, extras, fmt, viewer};
+use crate::ui::{SearchChat, dialogs, extras, fmt, viewer};
 use crate::wa::{Command, GroupChange, MemberChange};
 
 /// How many members the first page lists before the rest moves to a page of its own.
@@ -299,14 +299,7 @@ impl Info {
             .pt(px(18.))
             .pb(px(6.))
             .gap(px(8.))
-            .child(one("q-search", "magnifying-glass", "Search", false).on_click(|_, window, cx| {
-                nav::shell(window, cx, |s, window, cx| {
-                    if let Some(c) = s.chat.clone() {
-                        s.uncover(cx);
-                        c.update(cx, |c, cx| c.search(window, cx))
-                    }
-                })
-            }))
+            .child(one("q-search", "magnifying-glass", "Search", false).on_click(|_, window, cx| window.dispatch_action(Box::new(SearchChat), cx)))
             .when(!myself, |el| {
                 el.child(one("q-mute", if muted { "bell-slash-fill" } else { "bell" }, if muted { "Unmute" } else { "Mute" }, muted).on_click(
                     move |_, window, cx| {

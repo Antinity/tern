@@ -12,7 +12,7 @@ use crate::settings::{ActiveSettings, Settings, SettingsGlobal};
 use crate::store::name_mentions;
 use crate::toast::{Said, Toast, Toasts, Verb, short};
 use crate::ui::sidebar::row::clean;
-use crate::ui::{dialogs, fmt, nav, shell};
+use crate::ui::{dialogs, fmt, nav, popout, shell};
 use crate::wa::Command;
 
 /// Everything the decision depends on.
@@ -482,6 +482,9 @@ fn heard(said: Said, main: AnyWindowHandle, cx: &mut App) {
 
 /// Brings Tern to the front with a message in sight. `written` is put where it can still be sent.
 fn open(chat: String, id: String, written: Option<String>, main: AnyWindowHandle, cx: &mut App) {
+    if popout::raise(&chat, Some(id.clone()), written.clone(), cx) {
+        return;
+    }
     main.update(cx, |_, window, cx| {
         shell::bring_back(window, cx);
         if let Some(text) = written {

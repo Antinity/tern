@@ -42,6 +42,7 @@ const HERE: &[(&str, &str, &str)] = &[
     ("Lists and menus", "Up, Down", "Move through a list, a menu or search results"),
     ("Lists and menus", "Enter", "Open or choose; on a message, its menu"),
     ("Lists and menus", "Shift+F10", "Menu of the chat you moved to"),
+    ("Lists and menus", "Ctrl+Double click", "Open a chat in its own window"),
     ("Lists and menus", "Left, Right", "Move a slider, or go through emoji"),
     ("Lists and menus", "Tab, Shift+Tab", "Next or previous button or field"),
     ("Lists and menus", "Esc", "Close what is open, one thing at a time"),

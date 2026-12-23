@@ -40,8 +40,8 @@ use crate::ui::info::Page;
 use crate::ui::kit::*;
 use crate::ui::nav::{Menu, MenuAt, Toast};
 use crate::ui::picker::{Picked, Picker};
-use crate::ui::shell::{chat_captions_width, lights_width};
-use crate::ui::{ArchiveChat, PinChat, SearchChat, ToggleInfo, dialogs, extras, fmt, glass, keys, nav};
+use crate::ui::shell::{captions_width, chat_captions_width, lights_width};
+use crate::ui::{ArchiveChat, PinChat, SearchChat, ToggleInfo, dialogs, extras, fmt, glass, keys, nav, popout};
 use crate::wa::Command;
 
 /// How much further out than its content a highlight reaches.
@@ -261,12 +261,17 @@ pub fn preview(look: &Look, cx: &mut App) -> AnyElement {
 
 // ---- calls from inside bubbles ------------------------------------------------------------------
 
-/// While messages are being selected a click anywhere selects instead of opening things.
-fn is_choosing(cx: &App) -> bool {
-    cx.try_global::<Choosing>().is_some_and(|c| c.0)
+/// While messages of a chat are being selected a click anywhere in it selects instead of opening things.
+fn is_choosing(chat: &str, cx: &App) -> bool {
+    cx.try_global::<Choosing>().is_some_and(|c| c.0.contains(chat))
 }
-/// Whether the open conversation is selecting messages; read by things inside bubbles.
-struct Choosing(bool);
+fn set_choosing(chat: &str, on: bool, cx: &mut App) {
+    let all = &mut cx.default_global::<Choosing>().0;
+    if on { all.insert(chat.to_owned()) } else { all.remove(chat) };
+}
+/// The chats on screen in which messages are being selected; read by things inside bubbles.
+#[derive(Default)]
+struct Choosing(HashSet<String>);
 impl gpui::Global for Choosing {}
 
 /// Opens the chat with a phone number, asking WhatsApp for it when it is not known yet.
@@ -419,6 +424,8 @@ pub struct Conversation {
     pin: usize,
     pins: Vec<Message>,
     opened: u64,
+    /// It has a window of its own.
+    alone: bool,
     /// The card with who reacted, and what the pointer is about to show or hide.
     who: Option<who::Who>,
     who_next: Option<Task<()>>,
@@ -480,7 +487,7 @@ impl Conversation {
         if group {
             hub.read(cx).send(Command::Group(jid.clone()));
         }
-        cx.set_global(Choosing(false));
+        set_choosing(&jid, false, cx);
         let past = if read < PAGE { Past::Asked } else { Past::Here };
         if past == Past::Asked {
             hub.read(cx).send(Command::Older(jid.clone()));
@@ -517,6 +524,7 @@ impl Conversation {
             pin: 0,
             pins: vec![],
             opened: now() as u64,
+            alone: false,
             who: None,
             who_next: None,
             second: None,
@@ -530,6 +538,14 @@ impl Conversation {
     }
     pub fn jid(&self) -> &str {
         &self.jid
+    }
+    /// It is all there is in its window (see `popout`).
+    pub fn stand_alone(&mut self) {
+        self.alone = true;
+    }
+    /// Another one takes over: the draft is saved now, and this one no longer changes it.
+    pub fn hand_over(&mut self, cx: &mut Context<Self>) {
+        self.composer.update(cx, |c, cx| c.hand_over(cx));
     }
 
     // ---- what happens -------------------------------------------------------------------------
@@ -1235,7 +1251,8 @@ impl Conversation {
         (what.into(), false)
     }
 
-    fn header(&self, look: &Look, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    /// `on_top` when this is the window of one chat, and stays in front of all others.
+    fn header(&self, look: &Look, narrow: bool, on_top: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let t = &look.t;
         let chat = cx.hub().read(cx).chat(&self.jid);
         let name = cx.hub().read(cx).name(&self.jid);
@@ -1256,16 +1273,17 @@ impl Conversation {
             width if width > px(0.) => width,
             _ => px(f32::MAX),
         };
-        let tight = across - chat_captions_width(cx) - px(if narrow { 270. } else { 230. }) < px(80.);
+        // In a window of its own there is no list to go back to and nothing beside it.
+        let (back, captions) = if self.alone { (false, captions_width(cx)) } else { (narrow, chat_captions_width(cx)) };
+        let lights = if self.alone || narrow { lights_width(self.alone, cx) } else { px(0.) };
+        let tight = across - captions - px(if narrow { 270. } else { 230. }) < px(80.);
         // The button around the name reaches 6 px out to both sides, so that the picture itself is on the gutter.
         bar()
-            .pl(px(if narrow { EDGE } else { GUTTER - 7. }) + lights_width(false, cx) * if narrow { 1. } else { 0. })
-            .pr(px(EDGE) + chat_captions_width(cx))
+            .pl(px(if back { EDGE } else { GUTTER - 7. }) + lights)
+            .pr(px(EDGE) + captions)
             .gap(px(4.))
             .bg(t.panel)
-            .when(narrow, |el| {
-                el.child(icon_button("back", "caret-left", "Back to chats").on_bar().on_click(|_, window, cx| nav::shell(window, cx, |s, w, cx| s.close_chat(w, cx))))
-            })
+            .when(back, |el| el.child(icon_button("back", "caret-left", "Back to chats").on_bar().on_click(|_, window, cx| nav::leave_chat(window, cx))))
             .child(
                 grow().child(
                     row()
@@ -1309,6 +1327,10 @@ impl Conversation {
                 el.child(icon_button("find", "magnifying-glass", "Search in this chat").keys(&keys::of::<SearchChat>(cx)).on_bar().active(self.search.is_some()).on_click(cx.listener(|this, _, window, cx| {
                     if this.search.is_some() { this.end_search(window, cx) } else { this.search(window, cx) }
                 })))
+            })
+            .when(self.alone, |el| {
+                let (glyph, label) = if on_top { ("push-pin-fill", "Do not keep in front") } else { ("push-pin", "Keep in front") };
+                el.child(icon_button("on-top", glyph, label).on_bar().active(on_top).on_click(|_, window, cx| popout::toggle_on_top(window, cx)))
             })
             .child(icon_button("chat-menu", "dots-three-vertical", "Chat menu").on_bar().on_open(move |at, window, cx| chat_menu(&jid2, at, tight.then_some(calls), window, cx)))
     }
@@ -1601,16 +1623,24 @@ fn chat_menu(jid: &str, at: Bounds<Pixels>, also: Option<bool>, window: &mut Win
     let group = chat.is_group();
     let name = chat.name.clone();
     let (j1, j2, n2) = (j.clone(), j.clone(), name.clone());
+    let (own, on_top) = (popout::is_one(window, cx), popout::is_on_top(window, cx));
     let call = |video: bool| send(Command::Call { chat: j.clone(), video });
     let menu = Menu::new()
         .when(also == Some(true), |m| m.item("video-camera", "Video call", call(true)).item("phone", "Voice call", call(false)))
         .when(also.is_some(), |m| {
             m.item("magnifying-glass", "Search in this chat", |window, cx| window.dispatch_action(Box::new(SearchChat), cx)).keys(&keys::of::<SearchChat>(cx)).line()
         })
+        .when(own, |m| {
+            m.item("push-pin", "Keep in front", popout::toggle_on_top)
+                .checked(on_top)
+                .item("arrows-in-simple", "Back to the main window", popout::go_home)
+                .line()
+        })
         .item("info", if group { "Group info" } else { "Chat info" }, with(|j, w, cx| nav::info(Page::Chat(j), w, cx)))
         .keys(&keys::of::<ToggleInfo>(cx))
         .item("image", "Media and docs", with(|j, w, cx| nav::info(Page::Media(j), w, cx)))
         .item("star", "Starred messages", with(|j, w, cx| nav::info(Page::Starred(j), w, cx)))
+        .when(!own, |m| m.item("arrow-square-out", "Open in its own window", with(popout::open)))
         .line()
         .when(muted, |m| m.item("bell", "Unmute", send(Command::Mute { chat: j.clone(), until: 0 })))
         .when(!muted, |m| m.item("bell-slash", "Mute", with(dialogs::mute)))
@@ -1650,7 +1680,7 @@ fn chat_menu(jid: &str, at: Bounds<Pixels>, also: Option<bool>, window: &mut Win
                     let c = if group { Command::LeaveGroup(j.clone()) } else { Command::DeleteChat { chat: j.clone() } };
                     cx.hub().read(cx).send(c);
                     if !group {
-                        nav::shell(window, cx, |s, w, cx| s.close_chat(w, cx))
+                        nav::leave_chat(window, cx)
                     }
                 },
                 window,
@@ -1672,7 +1702,7 @@ impl Render for Conversation {
         }
         (self.ctx.look, self.ctx.narrow) = (look.clone(), narrow);
         // A confirmed deletion ends selecting from outside this view.
-        if self.chosen.is_some() && !is_choosing(cx) {
+        if self.chosen.is_some() && !is_choosing(&self.jid, cx) {
             cx.defer_in(window, |this, window, cx| this.choose(None, window, cx));
         }
         self.ctx.marks = gpui_base::motion::Presence::new("marks", self.chosen.is_some()).transition(look.transition(180)).sample(window, cx).progress;
@@ -1782,7 +1812,7 @@ impl Render for Conversation {
             .on_key_down(cx.listener(Self::on_key))
             // A key can change what a box does while the pointer rests.
             .when(self.band.is_some(), |el| el.on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify())))
-            .child(self.header(&look, narrow, cx))
+            .child(self.header(&look, narrow, popout::is_on_top(window, cx), cx))
             .children(washes)
             .when(!strips.is_empty(), |el| {
                 el.child(col().flex_none().w_full().gap(px(BEAT - STRIP)).when(after, |el| el.pt(px(BEAT - STRIP))).pb(px(8.)).bg(t.panel).children(strips))

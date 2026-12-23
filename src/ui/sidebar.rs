@@ -749,9 +749,7 @@ fn fades(scroll: &gpui::ScrollHandle, ground: gpui::Hsla) -> Vec<gpui::Div> {
 
 /// The chat on screen. Only for use while drawing: the shell must not be in the middle of an update.
 pub fn open_now(cx: &App) -> Option<String> {
-    let shell = cx.try_global::<ShellGlobal>()?.0.upgrade()?;
-    let chat = shell.read(cx).chat.clone()?;
-    Some(chat.read(cx).jid().to_owned())
+    cx.try_global::<ShellGlobal>()?.0.upgrade()?.read(cx).here(cx)
 }
 
 impl Render for Sidebar {
