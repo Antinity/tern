@@ -7,14 +7,26 @@ use serde::{Deserialize, Serialize};
 
 use crate::theme::*;
 
-/// The parts someone chose for their eyes, not for style. Taking over a whole look leaves them alone.
-pub fn keep_personal(mut new: Appearance, from: &Appearance) -> Appearance {
-    new.mode = from.mode;
-    new.text_size = from.text_size;
-    new.controls = from.controls;
-    new.motion.reduce = from.motion.reduce;
-    new.motion.speed = from.motion.speed;
-    new
+/// The parts someone chose for their eyes, hands and habits, not for style. Taking over a whole look
+/// leaves them alone, unless it is one they saved themselves.
+pub fn keep_personal(new: Appearance, from: &Appearance) -> Appearance {
+    let from = from.clone();
+    Appearance {
+        mode: from.mode,
+        text_size: from.text_size,
+        controls: from.controls,
+        emoji: from.emoji,
+        emoji_file: from.emoji_file,
+        motion: Motion {
+            reduce: from.motion.reduce,
+            easing: from.motion.easing,
+            curve: from.motion.curve,
+            speed: from.motion.speed,
+            flow: from.motion.flow,
+            ..new.motion
+        },
+        ..new
+    }
 }
 
 /// The style whose every part is in use, if there is one.
@@ -43,8 +55,8 @@ struct LookFile {
 pub const NAME_LIMIT: usize = 40;
 
 pub fn write_look(name: &str, a: &Appearance) -> anyhow::Result<String> {
-    // The picture stays on this computer; its path would mean nothing elsewhere.
-    let appearance = Appearance { wallpaper_image: None, ..a.clone() };
+    // Pictures and fonts stay on this computer; their paths would mean nothing elsewhere.
+    let appearance = Appearance { wallpaper_image: None, emoji_file: None, ..a.clone() };
     Ok(serde_json::to_string_pretty(&LookFile { tern_look: 1, name: name.to_owned(), appearance })?)
 }
 
@@ -68,12 +80,21 @@ fn within_limits(mut a: Appearance) -> Appearance {
     a.width = a.width.clamp(0.45, 0.95);
     a.text_size = a.text_size.clamp(11., 22.);
     a.wallpaper_strength = a.wallpaper_strength.clamp(0., 1.);
-    a.motion.speed = a.motion.speed.clamp(0.5, 2.);
+    a.motion.speed = a.motion.speed.clamp(0.25, 3.);
+    for (i, v) in a.motion.curve.iter_mut().enumerate() {
+        *v = if i.is_multiple_of(2) { v.clamp(0., 1.) } else { v.clamp(-0.5, 1.5) };
+    }
     a.accent = a.accent.map(|c| c & 0xff_ffff);
     if a.wallpaper_image.as_deref().is_none_or(|p| !Path::new(p).is_file()) {
         a.wallpaper_image = None;
         if a.wallpaper == Wallpaper::Image {
             a.wallpaper = Wallpaper::Plain;
+        }
+    }
+    if a.emoji_file.as_deref().is_none_or(|p| !Path::new(p).exists()) {
+        a.emoji_file = None;
+        if a.emoji == EmojiSet::Custom {
+            a.emoji = EmojiSet::Twemoji;
         }
     }
     a
@@ -171,11 +192,31 @@ mod tests {
     #[test]
     fn wild_numbers_are_brought_back() {
         let text = r#"{"tern_look":1,"name":"  a\n b ","appearance":{"radius":900,"text_size":-4,"width":7,
-            "wallpaper":"Image","wallpaper_image":"C:/no/such.png","accent":4294967295,"motion":{"speed":0}}}"#;
+            "wallpaper":"Image","wallpaper_image":"C:/no/such.png","accent":4294967295,"emoji":"Custom",
+            "emoji_file":"C:/no/such.ttf","motion":{"speed":0,"curve":[-1,9,0.5,-9]}}}"#;
         let (name, a) = read_look(text).unwrap();
         assert_eq!(name, "a b");
-        assert_eq!((a.radius, a.text_size, a.width, a.motion.speed), (22., 11., 0.95, 0.5));
+        assert_eq!((a.radius, a.text_size, a.width, a.motion.speed), (22., 11., 0.95, 0.25));
+        assert_eq!((a.motion.curve, a.emoji, a.emoji_file), ([0., 1.5, 0.5, -0.5], EmojiSet::Twemoji, None));
         assert_eq!((a.wallpaper, a.wallpaper_image, a.accent), (Wallpaper::Plain, None, Some(0xffffff)));
+    }
+
+    #[test]
+    fn a_new_style_keeps_what_is_personal() {
+        let mine = Appearance {
+            controls: Controls::Mac,
+            emoji: EmojiSet::Custom,
+            emoji_file: Some("C:/mine.ttf".into()),
+            motion: Motion { easing: Easing::Custom, curve: [0.1, 0.2, 0.3, 0.4], speed: 1.75, flow: false, ..Motion::default() },
+            ..Default::default()
+        };
+        for new in [keep_personal(Style::IMessage.appearance(), &mine), surprise(5, &mine)] {
+            let (n, m) = (&new.motion, &mine.motion);
+            assert_eq!((new.controls, new.emoji, &new.emoji_file), (mine.controls, mine.emoji, &mine.emoji_file));
+            assert_eq!((n.easing, n.curve, n.speed, n.flow), (m.easing, m.curve, m.speed, m.flow));
+        }
+        let new = keep_personal(Style::IMessage.appearance(), &mine);
+        assert_eq!((new.palette, new.motion.typing), (Palette::IMessage, TypingStyle::Pulse), "the style itself is taken over");
     }
 
     #[test]

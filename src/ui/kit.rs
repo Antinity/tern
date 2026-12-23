@@ -1085,13 +1085,13 @@ impl RenderOnce for Section {
         let (line, card) = (look.t.line, if look.dark { look.t.text.opacity(0.04) } else { look.t.text.opacity(0.025) });
         col()
             .w_full()
-            .gap(px(8.))
-            // The words around the card start where the words on it do.
-            .when(!self.heading.is_empty(), |el| el.child(heading(self.heading, cx).px(px(15.))))
+            // The heading is on one line of the grid and the first row on the next.
+            .gap(px(12.))
+            .when(!self.heading.is_empty(), |el| el.child(heading(self.heading, cx).line_height(px(16.))))
             .child(col().rounded(px(12.)).border_1().border_color(line).bg(card).children(
                 self.rows.into_iter().enumerate().map(|(i, r)| div().when(i > 0, |el| el.border_t_1().border_color(line)).child(r)),
             ))
-            .when_some(self.note, |el, n| el.child(hint(n, cx).px(px(15.))))
+            .when_some(self.note, |el, n| el.child(hint(n, cx).mt(px(-4.))))
     }
 }
 
