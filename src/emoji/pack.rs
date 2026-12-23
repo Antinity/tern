@@ -30,11 +30,11 @@ enum Kind {
     Folder(HashMap<String, PathBuf>),
 }
 
-/// How a font spells an emoji, and the glyph it gives for that.
+/// What an emoji is in a set: the glyph of a font, or the name in a folder.
 #[derive(Clone, Debug, PartialEq)]
-struct Found {
-    glyph: u16,
-    text: SharedString,
+enum Found {
+    Glyph(u16),
+    Name(String),
 }
 
 /// Where a font puts its artwork, in units of the font size: the middle, measured from the start of
@@ -124,7 +124,7 @@ impl Face {
     fn find(&self, emoji: &str, good: impl Fn(u16) -> bool) -> Option<Found> {
         let bare = plain(emoji);
         let tries = [emoji.to_owned(), bare.clone(), format!("{bare}\u{fe0f}")];
-        tries.into_iter().find_map(|text| self.shape(&text).filter(|g| good(*g)).map(|glyph| Found { glyph, text: text.into() }))
+        tries.into_iter().find_map(|text| self.shape(&text).filter(|g| good(*g))).map(Found::Glyph)
     }
 
     fn table(&self, tag: &[u8; 4]) -> Option<&[u8]> {
@@ -187,11 +187,17 @@ fn layers(colr: &[u8], glyph: u16) -> Option<Vec<u16>> {
     None
 }
 
-/// The font under another family name. Two fonts of one name cannot be told apart by the toolkit, and
-/// on some computers a different font is installed as "Segoe UI Emoji".
-fn renamed(font: &[u8], family: &str) -> anyhow::Result<Vec<u8>> {
-    let count = usize::from(u16::from_be_bytes(font.get(4..6).context("no tables")?.try_into()?));
-    let entry = (0..count).map(|i| 12 + 16 * i).find(|&at| font.get(at..at + 4) == Some(b"name")).context("no names")?;
+/// The character that stands for a glyph in a font made by [`numbered`].
+fn letter(glyph: u16) -> Option<char> {
+    char::from_u32(0xF_0000 + u32::from(glyph))
+}
+
+/// The font under a family name of its own, with one private character for every glyph. Windows joins
+/// some sequences differently than is found out here (a face in clouds came out as a face and a cloud),
+/// so what is drawn is the very glyph that was found. The name keeps it apart from fonts that are
+/// installed: on some computers a different one is called "Segoe UI Emoji".
+fn numbered(font: &[u8], family: &str) -> anyhow::Result<Vec<u8>> {
+    let glyphs = ttf_parser::Face::parse(font, 0)?.number_of_glyphs();
     let text: Vec<u8> = family.encode_utf16().flat_map(u16::to_be_bytes).collect();
     let ids = [1u16, 4, 6];
     let mut name = Vec::new();
@@ -204,15 +210,32 @@ fn renamed(font: &[u8], family: &str) -> anyhow::Result<Vec<u8>> {
         }
     }
     name.extend(text);
+
+    // One table for all of Unicode, in format 12, with a single group that covers every glyph.
+    let mut cmap = Vec::new();
+    for v in [0u16, 1, 3, 10, 0, 12, 12, 0] {
+        cmap.extend(v.to_be_bytes());
+    }
+    for v in [28u32, 0, 1, 0xF_0000, 0xF_0000 + u32::from(glyphs) - 1, 0] {
+        cmap.extend(v.to_be_bytes());
+    }
+    replaced(font, &[(b"name", name), (b"cmap", cmap)])
+}
+
+/// The font with some of its tables exchanged.
+fn replaced(font: &[u8], tables: &[(&[u8; 4], Vec<u8>)]) -> anyhow::Result<Vec<u8>> {
+    let count = usize::from(u16::from_be_bytes(font.get(4..6).context("no tables")?.try_into()?));
     let mut out = font.to_vec();
-    out.resize(out.len().next_multiple_of(4), 0);
-    let at = u32::try_from(out.len())?;
-    let length = name.len() as u32;
-    name.resize(name.len().next_multiple_of(4), 0);
-    let sum = name.chunks_exact(4).fold(0u32, |s, c| s.wrapping_add(u32::from_be_bytes([c[0], c[1], c[2], c[3]])));
-    out.extend(name);
-    for (i, v) in [sum, at, length].into_iter().enumerate() {
-        out[entry + 4 + 4 * i..entry + 8 + 4 * i].copy_from_slice(&v.to_be_bytes());
+    for (tag, table) in tables {
+        let entry = (0..count).map(|i| 12 + 16 * i).find(|&at| font.get(at..at + 4) == Some(tag.as_slice())).context("a table is missing")?;
+        out.resize(out.len().next_multiple_of(4), 0);
+        let at = u32::try_from(out.len())?;
+        out.extend(table);
+        out.resize(out.len().next_multiple_of(4), 0);
+        let sum = out[at as usize..].chunks_exact(4).fold(0u32, |s, c| s.wrapping_add(u32::from_be_bytes([c[0], c[1], c[2], c[3]])));
+        for (i, v) in [sum, at, table.len() as u32].into_iter().enumerate() {
+            out[entry + 4 + 4 * i..entry + 8 + 4 * i].copy_from_slice(&v.to_be_bytes());
+        }
     }
     Ok(out)
 }
@@ -321,13 +344,6 @@ impl Pack {
         Self { kind, known: Mutex::default() }
     }
 
-    /// Outlines the toolkit already has under `family`.
-    pub fn built_in(bytes: Cow<'static, [u8]>, family: &'static str) -> anyhow::Result<Self> {
-        let face = Face::new(Bytes::Held(bytes))?;
-        let frame = face.frame().context("no artwork")?;
-        Ok(Self::new(Kind::Outlines { face, family: family.into(), frame }))
-    }
-
     /// Opens a font or folder. An outline font also comes back under a name of its own, to be handed to
     /// the toolkit. The error is a sentence for the person who chose the file.
     pub fn open(path: &Path) -> Result<(Self, Option<Vec<u8>>), String> {
@@ -346,9 +362,8 @@ impl Pack {
         Self::font(bytes)
     }
 
-    #[cfg(test)]
-    pub fn from_memory(data: Vec<u8>) -> Result<(Self, Option<Vec<u8>>), String> {
-        Self::font(Bytes::Held(data.into()))
+    pub fn from_memory(data: Cow<'static, [u8]>) -> Result<(Self, Option<Vec<u8>>), String> {
+        Self::font(Bytes::Held(data))
     }
 
     fn font(bytes: Bytes) -> Result<(Self, Option<Vec<u8>>), String> {
@@ -358,7 +373,7 @@ impl Pack {
             Colours::Outlines => {
                 static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
                 let family = format!("Tern Emoji {}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-                let own = renamed(&bytes, &family).map_err(damaged)?;
+                let own = numbered(&bytes, &family).map_err(damaged)?;
                 let face = Face::new(bytes).map_err(damaged)?;
                 let frame = face.frame().ok_or("This font has colours, but no emoji.")?;
                 Ok((Self::new(Kind::Outlines { face, family: family.into(), frame }), Some(own)))
@@ -380,7 +395,7 @@ impl Pack {
             }
             Kind::Folder(files) => {
                 let text = plain(emoji);
-                files.contains_key(&text).then(|| Found { glyph: 0, text: text.into() })
+                files.contains_key(&text).then_some(Found::Name(text))
             }
         };
         self.known.lock().insert(emoji.into(), found.clone());
@@ -391,10 +406,11 @@ impl Pack {
         self.found(emoji).is_some()
     }
 
-    /// How to write the emoji so that this font draws it, the family, and where it ends up.
+    /// What to write so that this font draws the emoji, the family, and where it ends up.
     pub fn outline(&self, emoji: &str) -> Option<(SharedString, SharedString, Frame)> {
         let Kind::Outlines { family, frame, .. } = &self.kind else { return None };
-        Some((self.found(emoji)?.text, family.clone(), *frame))
+        let Found::Glyph(glyph) = self.found(emoji)? else { return None };
+        Some((letter(glyph)?.to_string().into(), family.clone(), *frame))
     }
 
     pub fn is_pictures(&self) -> bool {
@@ -403,11 +419,10 @@ impl Pack {
 
     /// The picture of an emoji as a square of `px`. Reads and decodes; not for the interface thread.
     pub fn picture(&self, emoji: &str, px: u16, svg: &SvgRenderer) -> Option<RgbaImage> {
-        let found = self.found(emoji)?;
-        let picture = match &self.kind {
-            Kind::Outlines { .. } => return None,
-            Kind::Pictures(face) => face.picture(found.glyph, px)?,
-            Kind::Folder(files) => read(files.get(found.text.as_ref())?, px, svg)?,
+        let picture = match (&self.kind, self.found(emoji)?) {
+            (Kind::Pictures(face), Found::Glyph(glyph)) => face.picture(glyph, px)?,
+            (Kind::Folder(files), Found::Name(name)) => read(files.get(&name)?, px, svg)?,
+            _ => return None,
         };
         Some(fitted(&picture, px))
     }
