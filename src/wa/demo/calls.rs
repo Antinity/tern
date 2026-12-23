@@ -134,7 +134,10 @@ impl Demo {
                 Ok(())
             }
             Some(false) => self.finish(id, "Call ended", false),
-            None => Ok(self.gone(id)),
+            None => {
+                self.gone(id);
+                Ok(())
+            }
         }
     }
 
@@ -196,7 +199,10 @@ impl Demo {
         self.store.log_call(&entry)?;
         self.changed(&call.chat);
         let id = id.to_owned();
-        self.later(FAREWELL, move |demo| Ok(demo.gone(&id)));
+        self.later(FAREWELL, move |demo| {
+            demo.gone(&id);
+            Ok(())
+        });
         Ok(())
     }
 

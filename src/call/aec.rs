@@ -158,7 +158,7 @@ impl Buffer {
         // SAFETY: nobody writes while no call into the DSP is running.
         let data = unsafe { &*self.data.get() };
         let used = (self.length.get() as usize).min(ROOM);
-        data[..used].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.)
+        data[..used].as_chunks().0.iter().map(|&b| i16::from_le_bytes(b) as f32 / 32768.)
     }
 }
 
