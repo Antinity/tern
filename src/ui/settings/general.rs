@@ -413,7 +413,7 @@ impl SettingsPane {
         let hour = |h: u32| if s.clock_24h { format!("{h:02}:00") } else { format!("{} {}", (h + 11) % 12 + 1, if h < 12 { "AM" } else { "PM" }) };
         let turn = |h: u32, by: i32| (h as i32 + by).rem_euclid(24) as u32;
         let hours = section("Focus hours", cx)
-            .note("Keywords and chats set to always notify still come through. Mentions of you wait until the hours are over.")
+            .note("Keywords and chats set to always notify still come through. Mentions of you do not.")
             .row(toggle("focus", "Focus hours", "No notifications during these hours, every day", s.focus_hours, |s, on| s.focus_hours = on, cx))
             .when(s.focus_hours, |c| {
                 c.row(setting("From", "", stepper("focus-from", "From", ["earlier", "later"], hour(from), move |by, _, cx| change(cx, |s| s.focus_from = turn(from, by)), cx), cx)).row(setting(
