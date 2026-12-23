@@ -1,0 +1,231 @@
+//! Preferences, saved as JSON beside the archive.
+
+use std::path::{Path, PathBuf};
+
+use gpui::{App, Global};
+use serde::{Deserialize, Serialize};
+
+use crate::theme::{Appearance, choice};
+
+choice!(DoubleClick { #[default] React = "React", Reply = "Reply", Nothing = "Nothing" });
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub appearance: Appearance,
+    /// Looks saved by name in the studio.
+    pub looks: Vec<(String, Appearance)>,
+
+    pub enter_sends: bool,
+    /// Seconds a sent message can still be taken back; 0 turns it off.
+    pub undo_send: u32,
+    pub double_click: DoubleClick,
+    pub quick_reactions: Vec<String>,
+    pub recent_emoji: Vec<String>,
+    /// 0 is the default yellow, 1 to 5 the Fitzpatrick tones.
+    pub skin_tone: u8,
+    pub link_previews: bool,
+    pub clock_24h: bool,
+
+    pub send_read: bool,
+    pub send_typing: bool,
+    pub appear_online: bool,
+    pub keep_deleted: bool,
+    pub discreet: bool,
+    pub block_capture: bool,
+    pub lock_code: Option<String>,
+    pub lock_after: u32,
+
+    pub notify: bool,
+    pub notify_groups: bool,
+    pub notify_reactions: bool,
+    pub notify_preview: bool,
+    pub keywords: Vec<String>,
+    pub focus_hours: bool,
+    pub focus_from: u32,
+    pub focus_to: u32,
+
+    pub auto_images: bool,
+    pub auto_voice: bool,
+    pub auto_video: bool,
+    pub auto_documents: bool,
+    pub auto_limit_mb: u32,
+
+    pub close_to_tray: bool,
+    pub start_hidden: bool,
+    pub on_top: bool,
+    pub sidebar_width: f32,
+    pub window: Option<[f32; 4]>,
+    pub maximized: bool,
+    pub voice_speed: f32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            appearance: Appearance::default(),
+            looks: vec![],
+            enter_sends: true,
+            undo_send: 0,
+            double_click: DoubleClick::React,
+            quick_reactions: ["👍", "❤️", "😂", "😮", "😢", "🙏"].map(String::from).to_vec(),
+            recent_emoji: vec![],
+            skin_tone: 0,
+            link_previews: true,
+            clock_24h: true,
+            send_read: true,
+            send_typing: true,
+            appear_online: true,
+            keep_deleted: false,
+            discreet: false,
+            block_capture: false,
+            lock_code: None,
+            lock_after: 5,
+            notify: true,
+            notify_groups: true,
+            notify_reactions: true,
+            notify_preview: true,
+            keywords: vec![],
+            focus_hours: false,
+            focus_from: 22,
+            focus_to: 7,
+            auto_images: true,
+            auto_voice: true,
+            auto_video: false,
+            auto_documents: false,
+            auto_limit_mb: 16,
+            close_to_tray: true,
+            start_hidden: false,
+            on_top: false,
+            sidebar_width: 320.,
+            window: None,
+            maximized: false,
+            voice_speed: 1.,
+        }
+    }
+}
+
+impl Settings {
+    /// Reads the file; a damaged one is set aside rather than overwritten.
+    pub fn load(path: &Path) -> Self {
+        let Ok(text) = std::fs::read_to_string(path) else { return Self::default() };
+        serde_json::from_str(&text).unwrap_or_else(|error| {
+            log::warn!("settings could not be read: {error}");
+            let _ = std::fs::rename(path, path.with_extension("damaged.json"));
+            Self::default()
+        })
+    }
+
+    /// Writes to a neighbour and renames, so a crash never leaves half a file.
+    pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    }
+
+    /// Whether `hour` falls in the quiet hours, which usually cross midnight.
+    pub fn is_quiet(&self, hour: u32) -> bool {
+        self.focus_hours
+            && if self.focus_from <= self.focus_to {
+                (self.focus_from..self.focus_to).contains(&hour)
+            } else {
+                hour >= self.focus_from || hour < self.focus_to
+            }
+    }
+}
+
+pub struct SettingsGlobal {
+    pub value: Settings,
+    pub path: PathBuf,
+}
+impl Global for SettingsGlobal {}
+
+pub trait ActiveSettings {
+    fn settings(&self) -> &Settings;
+}
+impl ActiveSettings for App {
+    fn settings(&self) -> &Settings {
+        &self.global::<SettingsGlobal>().value
+    }
+}
+
+/// Changes a preference and saves it. The appearance is resolved again when it changed.
+pub fn change(cx: &mut App, edit: impl FnOnce(&mut Settings)) {
+    let g = cx.global_mut::<SettingsGlobal>();
+    let before = g.value.clone();
+    edit(&mut g.value);
+    if g.value == before {
+        return;
+    }
+    if let Err(error) = g.value.save(&g.path) {
+        log::error!("settings could not be saved: {error}");
+    }
+    if g.value.appearance != before.appearance {
+        crate::ui::apply_look(cx);
+    }
+    cx.refresh_windows();
+}
+
+// ---- passcodes ----------------------------------------------------------------------------
+
+const ROUNDS: std::num::NonZeroU32 = std::num::NonZeroU32::new(210_000).unwrap();
+
+/// `salt$hash`, both hex: PBKDF2-HMAC-SHA512.
+pub fn hash_code(code: &str) -> String {
+    let salt: [u8; 16] = rand::random();
+    let mut out = [0u8; 32];
+    ring::pbkdf2::derive(ring::pbkdf2::PBKDF2_HMAC_SHA512, ROUNDS, &salt, code.as_bytes(), &mut out);
+    format!("{}${}", hex(&salt), hex(&out))
+}
+
+pub fn check_code(code: &str, stored: &str) -> bool {
+    let Some((salt, hash)) = stored.split_once('$') else { return false };
+    let (Some(salt), Some(hash)) = (unhex(salt), unhex(hash)) else { return false };
+    ring::pbkdf2::verify(ring::pbkdf2::PBKDF2_HMAC_SHA512, ROUNDS, &salt, code.as_bytes(), &hash).is_ok()
+}
+
+pub fn hex(b: &[u8]) -> String {
+    b.iter().map(|v| format!("{v:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    (s.len() % 2 == 0 && s.is_ascii())
+        .then(|| (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect())
+        .flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_verify_and_reject() {
+        let h = hash_code("2468");
+        assert!(check_code("2468", &h));
+        assert!(!check_code("2469", &h));
+        assert!(!check_code("2468", "garbage"));
+        assert_ne!(h, hash_code("2468"));
+    }
+
+    #[test]
+    fn quiet_hours_cross_midnight() {
+        let s = Settings { focus_hours: true, focus_from: 22, focus_to: 7, ..Default::default() };
+        assert!(s.is_quiet(23) && s.is_quiet(3) && !s.is_quiet(7) && !s.is_quiet(12));
+        let s = Settings { focus_hours: true, focus_from: 9, focus_to: 17, ..Default::default() };
+        assert!(s.is_quiet(9) && !s.is_quiet(17));
+    }
+
+    #[test]
+    fn a_damaged_file_is_kept_aside() {
+        let dir = std::env::temp_dir().join(format!("tern-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("settings.json");
+        std::fs::write(&p, "{nope").unwrap();
+        assert_eq!(Settings::load(&p), Settings::default());
+        assert!(dir.join("settings.damaged.json").exists());
+        Settings { undo_send: 5, ..Default::default() }.save(&p).unwrap();
+        assert_eq!(Settings::load(&p).undo_send, 5);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
