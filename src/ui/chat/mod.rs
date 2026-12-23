@@ -1494,7 +1494,7 @@ impl Conversation {
         let t = &look.t;
         let Some(row_) = self.rows.get(i).cloned() else { return div().into_any_element() };
         let chip = |text: String| {
-            div().px(px(12.)).py(px(4.)).rounded(px(13.)).bg(over(t.other.opacity(0.92), t.chat)).shadow_xs().text_size(px(12.)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).text_color(t.text2).child(text)
+            div().px(px(12.)).py(px(4.)).rounded(px(13.)).bg(over(t.other.opacity(0.92), t.chat)).shadow_xs().text_size(px(12.)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).text_color(t.text2).child(words(text))
         };
         let pad = if i + 1 == self.rows.len() { 14. } else { 0. };
         match row_ {
