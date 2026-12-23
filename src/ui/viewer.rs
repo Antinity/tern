@@ -136,7 +136,7 @@ fn decode(path: &Path, turns: u8) -> anyhow::Result<(Arc<RenderImage>, (f32, f32
         _ => picture,
     }
     .into_rgba8();
-    for p in rgba.chunks_exact_mut(4) {
+    for p in rgba.as_chunks_mut::<4>().0 {
         p.swap(0, 2);
     }
     let (w, h) = rgba.dimensions();
@@ -401,7 +401,7 @@ impl Viewer {
         self.zoom = (scale > fit).then_some(scale);
         cx.notify();
     }
-    fn from_middle(&self, p: Point<Pixels>) -> Point<f32> {
+    fn off_middle(&self, p: Point<Pixels>) -> Point<f32> {
         let c = self.room.get().center();
         point((p.x - c.x).into(), (p.y - c.y).into())
     }
@@ -937,7 +937,7 @@ impl Render for Viewer {
                     .children(bottom.map(|b| b.opacity(around)))
                     .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
                         let by = f32::from(e.delta.pixel_delta(px(40.)).y);
-                        this.zoom_to(this.scale() * (by * 0.0035).exp(), this.from_middle(e.position), cx)
+                        this.zoom_to(this.scale() * (by * 0.0035).exp(), this.off_middle(e.position), cx)
                     }))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &gpui::MouseDownEvent, _, _| {
                         if this.zoom.is_some() {
@@ -959,7 +959,7 @@ impl Render for Viewer {
                     .on_click(cx.listener(|this, e: &ClickEvent, _, cx| match &this.stage {
                         Stage::Picture { .. } if e.click_count() == 2 => {
                             let to = if this.zoom.is_some() { 0. } else { 1. };
-                            this.zoom_to(to, this.from_middle(e.position()), cx)
+                            this.zoom_to(to, this.off_middle(e.position()), cx)
                         }
                         Stage::Video(_) if e.click_count() == 1 => this.toggle_play(cx),
                         _ => {}

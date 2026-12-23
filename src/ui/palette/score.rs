@@ -39,7 +39,8 @@ pub fn score(text: &str, query: &str) -> Option<Match> {
         }
     }
     if let Some((s, i)) = whole {
-        return Some(Match { score: s - long, ranges: vec![have[i].0..ends(i + spaced.len() - 1)] });
+        let found = have[i].0..ends(i + spaced.len() - 1);
+        return Some(Match { score: s - long, ranges: [found].into() });
     }
 
     // Letters in order, going to the next word's start when it has the letter: "kb" finds "Klaas de Boer".

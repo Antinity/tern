@@ -115,11 +115,9 @@ impl Story {
         let hub = cx.hub();
         cx.subscribe_in(&hub, window, |this, _, event: &HubEvent, _, cx| match event {
             HubEvent::Messages(chat) if chat == STATUS_CHAT => this.reread(cx),
-            HubEvent::DownloadFailed { chat, id, .. } if chat == STATUS_CHAT => {
-                if this.update().is_some_and(|m| m.id == *id) {
-                    this.failed = true;
-                    cx.notify()
-                }
+            HubEvent::DownloadFailed { chat, id, .. } if chat == STATUS_CHAT && this.update().is_some_and(|m| m.id == *id) => {
+                this.failed = true;
+                cx.notify()
             }
             _ => {}
         })

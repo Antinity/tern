@@ -435,7 +435,7 @@ pub fn install_reminders(window: &mut Window, cx: &mut App) {
     window
         .spawn(cx, async move |cx| {
             loop {
-                if cx.update(|window, cx| fire_due(window, cx)).is_err() {
+                if cx.update(fire_due).is_err() {
                     break;
                 }
                 cx.background_executor().timer(LOOK_EVERY).await;
