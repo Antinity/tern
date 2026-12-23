@@ -25,7 +25,7 @@ use crate::settings::ActiveSettings;
 use crate::theme::EmojiSet;
 use pack::Pack;
 
-/// The built-in set, and the family it has as a font.
+/// The font of the built-in set, for text with the parts of an emoji that no set has as a whole.
 pub const TWEMOJI: &str = "Twemoji Mozilla";
 /// The font that keeps places free, made by scripts/blank_font.py.
 pub const BLANK: &str = "Tern Blank";
@@ -197,14 +197,20 @@ static ALL: LazyLock<Mutex<All>> = LazyLock::new(|| {
     })
 });
 
-static BUILT_IN: LazyLock<Option<Arc<Pack>>> = LazyLock::new(|| {
+/// Twemoji, and the font to draw it with until the toolkit has taken it.
+static BUILT_IN: LazyLock<Option<(Arc<Pack>, Mutex<Option<Vec<u8>>>)>> = LazyLock::new(|| {
     let font = crate::assets::Assets::get("fonts/TwemojiMozilla.ttf")?;
-    Pack::built_in(font.data, TWEMOJI).inspect_err(|error| log::error!("the built-in emoji: {error:#}")).ok().map(Arc::new)
+    let (pack, font) = Pack::from_memory(font.data).inspect_err(|error| log::error!("the built-in emoji: {error}")).ok()?;
+    Some((Arc::new(pack), Mutex::new(font)))
 });
+
+fn built_in() -> Option<&'static Arc<Pack>> {
+    BUILT_IN.as_ref().map(|(pack, _)| pack)
+}
 
 pub fn state(set: EmojiSet) -> State {
     if set == EmojiSet::Twemoji {
-        return BUILT_IN.clone().map_or(State::Missing(SharedString::default()), State::Ready);
+        return built_in().cloned().map_or(State::Missing(SharedString::default()), State::Ready);
     }
     ALL.lock().sets.get(&set).cloned().unwrap_or(State::Looking)
 }
@@ -215,6 +221,11 @@ fn ready(set: EmojiSet) -> Option<Arc<Pack>> {
 
 /// Follows the choice in the settings. Until the set is open Twemoji is drawn.
 pub fn follow(cx: &mut App) {
+    if let Some(font) = BUILT_IN.as_ref().and_then(|(_, font)| font.lock().take())
+        && let Err(error) = cx.text_system().add_fonts(vec![font.into()])
+    {
+        log::error!("the built-in emoji: {error:#}");
+    }
     let a = &cx.settings().appearance;
     let (set, own) = (a.emoji, a.emoji_file.clone().map(PathBuf::from));
     let mut all = ALL.lock();
@@ -368,7 +379,7 @@ fn paint_with(set: EmojiSet, pack: &Arc<Pack>, emoji: &str, side: Pixels, centre
         }
         // It could not be read after all.
         Some(None) if set != EmojiSet::Twemoji => {
-            if let Some(pack) = BUILT_IN.as_ref() {
+            if let Some(pack) = built_in() {
                 paint_outline(pack, emoji, side, centre, window, cx)
             }
         }
@@ -448,7 +459,7 @@ fn drop_pictures(old: Vec<Picture>, cx: &mut App) {
 /// draw it in one piece, the one that has its parts.
 pub fn family(emoji: &str) -> &'static str {
     use unicode_segmentation::UnicodeSegmentation;
-    let has_parts = |e: &str| BUILT_IN.as_ref().is_some_and(|p| e.split('\u{200d}').flat_map(|s| s.graphemes(true)).any(|s| p.has(s)));
+    let has_parts = |e: &str| built_in().is_some_and(|p| e.split('\u{200d}').flat_map(|s| s.graphemes(true)).any(|s| p.has(s)));
     if can_draw(emoji.trim_end_matches('\u{200d}')) || !has_parts(emoji) { BLANK } else { TWEMOJI }
 }
 

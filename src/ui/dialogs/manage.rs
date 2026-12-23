@@ -7,7 +7,7 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState};
 
 use super::choose::{invite_code, tick};
-use super::{cancel, dialog_view, problem};
+use super::{LIST_END, cancel, dialog_view, problem};
 use crate::hub::{ActiveHub, HubEvent};
 use crate::model::*;
 use crate::theme::ActiveLook;
@@ -235,7 +235,7 @@ impl Folders {
                                 cx,
                             )
                         }))
-                        .child(icon("caret-right", 14., t.text3))
+                        .child(icon("caret-right", 13., t.text3).mr(px(-3.)))
                     })
                     .on_click(cx.listener(move |this, _, window, cx| match &single {
                         Some(chat) => this.toggle(id, chat, !on, cx),
@@ -294,8 +294,10 @@ impl Folders {
                     .collect::<Vec<_>>()
             }),
         )
-        .h(px((rows as f32 * 46.).clamp(140., 322.)))
+        .h(px((rows as f32 * 46. + LIST_END).clamp(140., 322.)))
+        .pb(px(LIST_END))
         .mx(px(-8.))
+        .mb(px(-BODY_END))
         .into_any_element()
     }
 }

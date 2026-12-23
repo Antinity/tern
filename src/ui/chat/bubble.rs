@@ -799,7 +799,7 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
             Some(n) if !inside => huge_size(n) * 1.2,
             _ => TOOLS,
         };
-        beside(ctx, m, s, (last - TOOLS) / 2., cx)
+        beside(ctx, m, s, (last - TOOLS) / 2. + if c.border.is_some() && !bare { 1. } else { 0. }, cx)
     };
     let face = (faces && !flat && !right).then(|| face(ctx, m, s, cx));
     let indent = if face.is_some() { FACE + face_gap(a.bubble) } else { 0. };

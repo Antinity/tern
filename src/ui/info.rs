@@ -12,7 +12,7 @@ use std::time::Duration;
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, DismissEvent, Div, Entity, EventEmitter, FontWeight, Image, ImageFormat,
     InteractiveElement, IntoElement, ListAlignment, ListState, ObjectFit, ParentElement, Render, Role, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, Window, WindowControlArea, div, img, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, Window, div, img, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 

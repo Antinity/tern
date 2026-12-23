@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use gpui::{
     AnyElement, App, AppContext, AsyncApp, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Render, Role, ScrollHandle, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled,
-    Task, UniformListScrollHandle, WeakEntity, Window, WindowControlArea, div, prelude::FluentBuilder, px, uniform_list,
+    Task, UniformListScrollHandle, WeakEntity, Window, div, prelude::FluentBuilder, px, uniform_list,
 };
 use gpui_component::input::{Enter, Escape, InputEvent, InputState, MoveDown, MoveUp};
 

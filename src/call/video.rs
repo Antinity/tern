@@ -388,20 +388,39 @@ pub struct Camera {
 
 impl Camera {
     /// Turns the camera on: the one of this name, or the first there is. Takes a second or two.
-    pub fn open(wanted: Option<String>) -> Result<(Self, Feed)> {
+    /// Another one that is chosen during the call takes over.
+    pub fn open(mut wanted: Option<String>) -> Result<(Self, Feed)> {
         let this = Self { open: Arc::new(AtomicBool::new(true)), key: Arc::new(AtomicBool::new(true)) };
         let (open, key) = (this.open.clone(), this.key.clone());
         let (tx, rx) = async_channel::bounded(4);
         let (tell, told) = mpsc::channel();
         std::thread::Builder::new().name("call-camera".into()).spawn(move || {
-            match Shooter::open(wanted.as_deref()) {
-                Ok(mut shooter) => {
+            let mut shooter = match Shooter::open(wanted.as_deref()) {
+                Ok(shooter) => {
                     let _ = tell.send(Ok(()));
-                    if let Err(error) = shooter.run(&open, &key, &tx) {
-                        log::warn!("the camera stopped: {error:#}");
-                    }
+                    Some(shooter)
                 }
-                Err(error) => drop(tell.send(Err(error))),
+                Err(error) => {
+                    let _ = tell.send(Err(error));
+                    None
+                }
+            };
+            while let Some(mut running) = shooter.take() {
+                if let Err(error) = running.run(wanted.as_deref(), &open, &key, &tx) {
+                    log::warn!("the camera stopped: {error:#}");
+                    break;
+                }
+                if !open.load(Ordering::Relaxed) {
+                    break;
+                }
+                // Two may share what is behind them, so the one goes before the other starts.
+                drop(running);
+                let before = std::mem::replace(&mut wanted, super::preferences().camera);
+                key.store(true, Ordering::Relaxed);
+                shooter = Shooter::open(wanted.as_deref())
+                    .inspect_err(|e| log::warn!("the other camera did not start: {e:#}"))
+                    .or_else(|_| Shooter::open(before.as_deref()))
+                    .ok();
             }
             super::show_mine(None);
         })?;
@@ -508,10 +527,11 @@ impl Shooter {
         best.map(|b| (b.1, b.2, b.3)).context("the camera offers no picture")
     }
 
-    fn run(&mut self, open: &AtomicBool, key: &AtomicBool, tx: &Sender<TimedVideoFrame>) -> Result<()> {
+    /// Films until the camera is turned off or another one than `wanted` is chosen.
+    fn run(&mut self, wanted: Option<&str>, open: &AtomicBool, key: &AtomicBool, tx: &Sender<TimedVideoFrame>) -> Result<()> {
         let gap = Duration::from_secs(1) / FPS;
         let mut due = Instant::now();
-        while open.load(Ordering::Relaxed) {
+        while open.load(Ordering::Relaxed) && super::PREFERENCES.read().camera.as_deref() == wanted {
             let (mut flags, mut sample) = (0, None);
             // SAFETY: the out pointers live across the call.
             unsafe { self.reader.ReadSample(CAMERA, 0, None, Some(&mut flags), None, Some(&mut sample))? };
