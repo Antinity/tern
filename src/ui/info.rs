@@ -397,6 +397,10 @@ const TILE_GAP: f32 = 4.;
 /// Pictures in the strip of the widest panel.
 const STRIP_MOST: usize = 16;
 
+/// About how large a picture in the strip is. Six of 48 fill the usual panel exactly, and must do so too when it
+/// is drawn a fraction of a pixel narrower.
+const STRIP_TILE: f32 = 46.;
+
 /// How many pictures of about `want` fill a panel from gutter to gutter, and how large each is then.
 fn tiles(width: f32, want: f32) -> (usize, f32) {
     let room = width - 2. * GUTTER;
@@ -472,11 +476,12 @@ mod tests {
 
     #[test]
     fn pictures_fill_the_panel_from_gutter_to_gutter() {
-        assert_eq!((tiles(340., 48.), tiles(340., 98.)), ((6, 48.), (3, 100.)));
+        assert_eq!((tiles(340., STRIP_TILE), tiles(340., 98.)), ((6, 48.), (3, 100.)));
+        assert_eq!((tiles(339.4, STRIP_TILE).0, tiles(339.4, 98.).0), (6, 3));
         for width in [340., 408., 628., 688.] {
             let (n, side) = tiles(width, 98.);
             assert!(side >= 98. && (n as f32 * (side + TILE_GAP) - TILE_GAP - (width - 2. * GUTTER)).abs() < 0.01, "{width}: {n} of {side}");
         }
-        assert!(tiles(688., 48.).0 <= STRIP_MOST);
+        assert!(tiles(688., STRIP_TILE).0 <= STRIP_MOST);
     }
 }

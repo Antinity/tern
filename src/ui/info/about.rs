@@ -6,7 +6,7 @@ use gpui::{
 };
 use gpui_component::input::Enter;
 
-use super::{Editing, Info, Page, TILE_GAP, at, gap, line, tiles};
+use super::{Editing, Info, Page, STRIP_TILE, TILE_GAP, at, gap, line, tiles};
 use crate::hub::ActiveHub;
 use crate::model::*;
 use crate::settings::ActiveSettings;
@@ -364,7 +364,7 @@ impl Info {
             )
             .when(!self.strip.is_empty(), |el| {
                 // Fewer than fit keep their size instead of growing.
-                let (n, side) = tiles(self.width, 48.);
+                let (n, side) = tiles(self.width, STRIP_TILE);
                 el.child(
                     row()
                         .px(px(GUTTER))
