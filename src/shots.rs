@@ -10,12 +10,16 @@
 //! dialog info|media|starred|message|viewer   opens that for the open chat
 //! key ctrl-k             type some text
 //! click x y              rclick x y        move x y         drag x1 y1 x2 y2    scroll x y dy
-//! wait 400               shot name         reads name.png at 1x
+//! dclick x y             wait 400          shot name         reads name.png at 1x
 //! ```
+//!
+//! `call` in front of a command for the pointer, the keys or a picture means the window of the call:
+//! `callshot name`, `callclick x y`, `callkey escape`.
 //!
 //! Coordinates are window pixels at scale 1, as seen in the saved picture.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui::{
@@ -30,7 +34,15 @@ use crate::ui::nav;
 use crate::ui::settings::Section;
 use crate::ui::shell::Pane;
 
+static PLAYING: AtomicBool = AtomicBool::new(false);
+
+/// Whether pictures are being taken, and no window may show itself.
+pub fn playing() -> bool {
+    PLAYING.load(Ordering::Relaxed)
+}
+
 pub async fn play(window: AnyWindowHandle, script: String, out: String, cx: &mut AsyncApp) {
+    PLAYING.store(true, Ordering::Relaxed);
     let result = run(window, &script, Path::new(&out), cx).await;
     if let Err(error) = &result {
         eprintln!("shots: {error:#}");
@@ -41,10 +53,16 @@ pub async fn play(window: AnyWindowHandle, script: String, out: String, cx: &mut
 async fn frames(window: AnyWindowHandle, ms: u64, cx: &mut AsyncApp) -> anyhow::Result<()> {
     // Animations measure real time from the first frame they are drawn in, so frames must be drawn.
     for _ in 0..=(ms / 16) {
-        window.update(cx, |_, window, cx| {
-            window.refresh();
-            window.draw(cx).clear(cx);
-        })?;
+        for w in cx.update(|cx| cx.windows()) {
+            let drawn = w.update(cx, |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            // The window of a call may close at any moment; the main one may not.
+            if w == window {
+                drawn?
+            }
+        }
         cx.background_executor().timer(Duration::from_millis(16)).await;
     }
     Ok(())
@@ -54,10 +72,10 @@ fn at(words: &[&str]) -> anyhow::Result<Vec<f32>> {
     Ok(words.iter().map(|w| w.parse::<f32>()).collect::<Result<_, _>>()?)
 }
 
-fn press(window: &mut Window, cx: &mut gpui::App, p: Point<Pixels>, button: MouseButton) {
+fn press(window: &mut Window, cx: &mut gpui::App, p: Point<Pixels>, button: MouseButton, click_count: usize) {
     window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: p, pressed_button: None, modifiers: Modifiers::default() }), cx);
     window.dispatch_event(
-        PlatformInput::MouseDown(MouseDownEvent { button, position: p, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }),
+        PlatformInput::MouseDown(MouseDownEvent { button, position: p, modifiers: Modifiers::default(), click_count, first_mouse: false }),
         cx,
     );
 }
@@ -65,15 +83,22 @@ fn release(window: &mut Window, cx: &mut gpui::App, p: Point<Pixels>, button: Mo
     window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position: p, modifiers: Modifiers::default(), click_count: 1 }), cx);
 }
 
-async fn run(window: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncApp) -> anyhow::Result<()> {
+async fn run(main: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncApp) -> anyhow::Result<()> {
     std::fs::create_dir_all(out)?;
     let text = std::fs::read_to_string(script)?;
     // The demo account needs a moment to fill the archive.
-    frames(window, 900, cx).await?;
+    frames(main, 900, cx).await?;
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
         let (command, rest) = line.split_once(' ').unwrap_or((line, ""));
         let rest = rest.trim();
         let words: Vec<&str> = rest.split_whitespace().collect();
+        let (window, command) = match command.strip_prefix("call") {
+            Some(command) => {
+                let call = cx.update(|cx| cx.windows()).into_iter().find(|w| *w != main);
+                (call.ok_or_else(|| anyhow::anyhow!("no call is on screen"))?, command)
+            }
+            None => (main, command),
+        };
         match command {
             "size" => {
                 let v = at(&words)?;
@@ -82,7 +107,7 @@ async fn run(window: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncAp
             "zoom" => {
                 let zoom = rest.parse()?;
                 window.update(cx, |_, w, cx| crate::ui::zoom::set(zoom, w, cx))?;
-                frames(window, 100, cx).await?;
+                frames(main, 100, cx).await?;
             }
             "mode" => {
                 let mode = if rest == "dark" { Mode::Dark } else { Mode::Light };
@@ -176,7 +201,7 @@ async fn run(window: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncAp
                     // The parser wants a static string; the driver exits within the minute.
                     let k = Keystroke::parse(Box::leak(k.to_owned().into_boxed_str())).map_err(|e| anyhow::anyhow!("{e}"))?;
                     window.update(cx, |_, w, cx| w.dispatch_keystroke(k, cx))?;
-                    frames(window, 16, cx).await?;
+                    frames(main, 16, cx).await?;
                 }
             }
             "type" => {
@@ -197,18 +222,19 @@ async fn run(window: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncAp
                     w.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: p, pressed_button: None, modifiers: Modifiers::default() }), cx)
                 })?;
             }
-            "click" | "rclick" => {
+            "click" | "dclick" | "rclick" => {
                 let v = at(&words)?;
                 let p = point(px(v[0]), px(v[1]));
-                let button = if command == "click" { MouseButton::Left } else { MouseButton::Right };
-                window.update(cx, |_, w, cx| press(w, cx, p, button))?;
-                frames(window, 32, cx).await?;
+                let button = if command == "rclick" { MouseButton::Right } else { MouseButton::Left };
+                let times = if command == "dclick" { 2 } else { 1 };
+                window.update(cx, |_, w, cx| press(w, cx, p, button, times))?;
+                frames(main, 32, cx).await?;
                 window.update(cx, |_, w, cx| release(w, cx, p, button))?;
             }
             "drag" => {
                 let v = at(&words)?;
                 let (a, b) = (point(px(v[0]), px(v[1])), point(px(v[2]), px(v[3])));
-                window.update(cx, |_, w, cx| press(w, cx, a, MouseButton::Left))?;
+                window.update(cx, |_, w, cx| press(w, cx, a, MouseButton::Left, 1))?;
                 for i in 1..=8 {
                     let f = i as f32 / 8.;
                     let p = point(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f);
@@ -218,7 +244,7 @@ async fn run(window: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncAp
                             cx,
                         )
                     })?;
-                    frames(window, 16, cx).await?;
+                    frames(main, 16, cx).await?;
                 }
                 window.update(cx, |_, w, cx| release(w, cx, b, MouseButton::Left))?;
             }
@@ -233,9 +259,9 @@ async fn run(window: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncAp
                 };
                 window.update(cx, |_, w, cx| w.dispatch_event(PlatformInput::Scroll(event), cx))?;
             }
-            "wait" => frames(window, rest.parse()?, cx).await?,
+            "wait" => frames(main, rest.parse()?, cx).await?,
             "shot" => {
-                frames(window, 260, cx).await?;
+                frames(main, 260, cx).await?;
                 let (image, scale) = window.update(cx, |_, w, cx| {
                     w.refresh();
                     w.draw(cx).clear(cx);
@@ -252,7 +278,7 @@ async fn run(window: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncAp
             }
             other => anyhow::bail!("unknown command {other}"),
         }
-        frames(window, 48, cx).await?;
+        frames(main, 48, cx).await?;
     }
     Ok(())
 }
