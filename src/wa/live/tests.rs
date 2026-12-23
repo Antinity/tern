@@ -16,7 +16,6 @@ struct Fixture {
     app: Arc<Live>,
     client: Arc<Client>,
     events: async_channel::Receiver<Out>,
-    _commands: Commands,
     root: Root,
 }
 
@@ -58,14 +57,12 @@ async fn fixture(name: &str) -> Fixture {
     let session = paths.session().to_string_lossy().into_owned();
     let client = Bot::builder().with_backend(SqliteStore::open(&session).await.unwrap()).build().await.unwrap().client();
     let (etx, events) = async_channel::unbounded();
-    let (commands, rx) = unbounded_channel();
     let (history, _) = unbounded_channel();
     let policy = Policy::of(&crate::settings::Settings::default());
     let app = Arc::new(Live {
         paths,
         store,
         events: Events(etx),
-        commands,
         policy: RwLock::new(policy),
         client: RwLock::new(None),
         online: AtomicBool::new(false),
@@ -81,7 +78,7 @@ async fn fixture(name: &str) -> Fixture {
         epoch: AtomicU64::new(0),
         history,
     });
-    Fixture { app, client, events, _commands: rx, root: Root(root) }
+    Fixture { app, client, events, root: Root(root) }
 }
 
 impl Fixture {

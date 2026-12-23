@@ -95,7 +95,6 @@ struct Live {
     paths: Arc<Paths>,
     store: Arc<Store>,
     events: Events,
-    commands: UnboundedSender<Command>,
     policy: RwLock<Policy>,
     client: RwLock<Option<Arc<Client>>>,
     online: AtomicBool,
@@ -148,7 +147,6 @@ pub async fn run(
     store: Arc<Store>,
     policy: Policy,
     events: Events,
-    commands_tx: UnboundedSender<Command>,
     mut rx: Commands,
 ) -> Result<()> {
     for dir in [paths.media(), paths.avatars()] {
@@ -165,7 +163,6 @@ pub async fn run(
         paths,
         store,
         events,
-        commands: commands_tx,
         policy: RwLock::new(policy),
         client: RwLock::new(None),
         online: AtomicBool::new(false),
