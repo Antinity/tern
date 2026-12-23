@@ -25,7 +25,7 @@ use crate::theme::{ActiveLook, Controls, Effect, ListStyle};
 use crate::ui::kit::*;
 use crate::ui::nav::{self, ShellGlobal, Toast};
 use crate::ui::shell::{BAR, Shell};
-use crate::ui::{dialogs, fmt};
+use crate::ui::{Close, dialogs, fmt};
 use crate::wa::Command;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +84,8 @@ pub struct Sidebar {
     current: Option<String>,
     /// The row the keyboard is on.
     at: Option<usize>,
+    /// The list itself has the keyboard, so its first row says so while none is chosen.
+    ready: bool,
     search: Search,
     scroll: UniformListScrollHandle,
     chips: ScrollHandle,
@@ -120,6 +122,7 @@ impl Sidebar {
             rows: vec![],
             current: None,
             at: None,
+            ready: false,
             search: Search::default(),
             scroll: UniformListScrollHandle::new(),
             chips: ScrollHandle::new(),
@@ -208,6 +211,8 @@ impl Sidebar {
         self.filter = Filter::All;
         self.refresh(cx);
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        // What was clicked to get here is gone, and shortcuts need something that has the keyboard.
+        self.focus.focus(window, cx);
         cx.notify();
     }
 
@@ -331,7 +336,7 @@ impl Sidebar {
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.search.is_on() || !self.input.read(cx).value().is_empty() {
             self.clear(window, cx);
-        } else if self.place != Place::Main {
+        } else if self.place != Place::Main || self.gate.is_some() {
             self.go(Place::Main, window, cx);
         } else if self.at.take().is_none() {
             return false;
@@ -347,7 +352,8 @@ impl Sidebar {
         match e.keystroke.key.as_str() {
             "down" => self.step(1, cx),
             "up" => self.step(-1, cx),
-            "enter" => self.enter(window, cx),
+            // A focused button in here answers Enter itself.
+            "enter" if self.focus.is_focused(window) => self.enter(window, cx),
             "menu" | "f10" => {
                 if let Some(chat) = self.at.and_then(|i| self.rows.get(i)) {
                     let at = window.mouse_position();
@@ -610,24 +616,19 @@ impl Sidebar {
         if self.rows.is_empty() {
             return div().flex_1().min_h_0().child(self.nothing(cx)).into_any_element();
         }
-        let ring = cx.look().t.accent;
         div()
             .id("chat-list")
             .flex_1()
             .min_h_0()
-            .track_focus(&self.focus)
-            .tab_index(0)
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .focus_visible(move |s| if self.at.is_none() { s.border_color(ring) } else { s })
-            .on_key_down(cx.listener(Self::on_key))
             .role(Role::List)
             .aria_label("Chats")
             .child(
                 uniform_list(
                     "rows",
                     self.rows.len(),
-                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                    cx.processor(|this, range: std::ops::Range<usize>, window, cx| {
+                        // Reached with Tab, the list shows where the arrows will start.
+                        this.ready = this.focus.is_focused(window) && window.last_input_was_keyboard();
                         range.filter_map(|i| this.rows.get(i).cloned().map(|c| this.chat_row(i, &c, cx))).collect::<Vec<_>>()
                     }),
                 )
@@ -672,6 +673,15 @@ impl Render for Sidebar {
         };
         let gated = self.gate.is_some();
         col()
+            .id("sidebar")
+            .track_focus(&self.focus)
+            .tab_index(0)
+            .on_key_down(cx.listener(Self::on_key))
+            .on_action(cx.listener(|this, _: &Close, window, cx| {
+                if !this.escape(window, cx) {
+                    cx.propagate()
+                }
+            }))
             .size_full()
             .min_h_0()
             .child(self.header(window, cx))

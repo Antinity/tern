@@ -144,7 +144,7 @@ impl Palette {
             }
             for (i, c) in self.commands.iter().enumerate() {
                 // The other words find a command, but never outrank one that is called so.
-                let other = || c.words.iter().filter_map(|w| score(w, &query)).map(|m| m.score / 2).max();
+                let other = || c.words.iter().filter_map(|w| score(w, &query)).filter(|m| m.score > 700).map(|m| m.score / 2).max();
                 if let Some(m) = score(&c.title, &query) {
                     found.push((m.score, Item { target: Target::Command(i), found: m }));
                 } else if let Some(s) = other() {
