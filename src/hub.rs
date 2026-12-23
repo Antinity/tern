@@ -552,6 +552,11 @@ impl Hub {
         }
         self.folders = self.store.folders().unwrap_or_default();
         self.blocked = self.store.blocked().unwrap_or_default().into_iter().collect();
+        // What came in while the connection was gone is not announced one by one, but it is on
+        // screen now. A chat marked as unread by hand stays that way.
+        if let Some(open) = self.open.as_ref().filter(|open| self.chat(open).is_some_and(|c| c.unread > 0)) {
+            self.send(Command::MarkRead(open.clone()));
+        }
         cx.emit(HubEvent::Chats);
         cx.notify();
     }

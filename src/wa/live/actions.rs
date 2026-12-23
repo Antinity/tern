@@ -437,6 +437,13 @@ impl Live {
     async fn older(self: &Arc<Self>, chat: String) {
         let nothing = Out::Older { chat: chat.clone(), found: false };
         let Some((id, from_me, ts)) = self.keep(self.store.oldest(&chat)).flatten() else { return self.emit(nothing) };
+        // A chat opened right after the start asks before there is a connection.
+        for _ in 0..30 {
+            if self.is_online() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
         let (Ok(client), Ok(jid)) = (self.client(), parse_jid(&chat)) else { return self.emit(nothing) };
         let serial = {
             let mut state = self.state.lock();

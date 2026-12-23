@@ -486,12 +486,10 @@ impl Live {
             ReceiptType::Read => Delivery::Read,
             ReceiptType::Played => Delivery::Played,
             ReceiptType::ReadSelf => {
-                // Read on another device. Anything newer than what was read stays unread.
-                let newest = self.keep(self.store.page_before(&chat, None, 1)).unwrap_or_default().pop();
+                // Read on another device.
                 let read = receipt.message_ids.iter().filter_map(|id| self.keep(self.store.message(&chat, id)).flatten());
-                let upto = read.map(|m| m.ts).max().unwrap_or(0);
-                if newest.is_some_and(|m| m.from_me || m.ts <= upto) {
-                    self.keep(self.store.mark_read(&chat));
+                if let Some(upto) = read.map(|m| m.ts).max() {
+                    self.keep(self.store.read_up_to(&chat, upto));
                     self.emit(Out::Chats);
                 }
                 return;

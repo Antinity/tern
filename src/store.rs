@@ -402,6 +402,18 @@ impl Store {
         })
     }
 
+    /// Read on another device up to this moment; what came later stays unread.
+    pub fn read_up_to(&self, chat: &str, ts: i64) -> Result<()> {
+        self.write(|tx| {
+            tx.exec(
+                "UPDATE chats SET unread = MIN(unread, (SELECT COUNT(*) FROM messages \
+                   WHERE chat = ?1 AND ts > ?2 AND from_me = 0 AND kind <> 'notice')) WHERE jid = ?1",
+                params![chat, ts],
+            )?;
+            tx.exec("UPDATE chats SET mentions = 0, marked_unread = 0 WHERE jid = ?1 AND unread = 0", [chat])
+        })
+    }
+
     // Whatever deletes messages returns the files they had. Another message may still use one:
     // ask [`Self::needs_file`] before deleting it.
 
@@ -1508,6 +1520,22 @@ mod tests {
         assert_eq!(s.chat("", A).unwrap().unwrap().unread, 1);
         assert_eq!(s.mark_read(A).unwrap().len(), 1);
         assert_eq!(s.chat("", A).unwrap().unwrap().unread, 0);
+    }
+
+    #[test]
+    fn reading_elsewhere_counts_as_far_as_it_went() {
+        let s = store();
+        for i in 1..=5 {
+            s.insert(&msg(A, &i.to_string(), i, "x"), true, i == 2).unwrap();
+        }
+        let counts = || s.chat("", A).unwrap().map(|c| (c.unread, c.mentions)).unwrap();
+        s.read_up_to(A, 3).unwrap();
+        assert_eq!(counts(), (2, 1));
+        // The receipt of a message that is not here says nothing.
+        s.read_up_to(A, 0).unwrap();
+        assert_eq!(counts(), (2, 1));
+        s.read_up_to(A, 5).unwrap();
+        assert_eq!(counts(), (0, 0));
     }
 
     #[test]
