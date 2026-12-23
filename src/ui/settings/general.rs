@@ -135,7 +135,8 @@ impl SettingsPane {
             );
 
         let general = section("General", cx)
-            .row(setting(
+            // It is written to the registry, which a portable Tern leaves alone.
+            .rows(crate::platform::PORTABLE.is_none().then(|| setting(
                 "Start with Windows",
                 "Tern starts in the tray when you sign in",
                 switch(
@@ -154,7 +155,7 @@ impl SettingsPane {
                     },
                 ),
                 cx,
-            ))
+            ).into_any_element()))
             .row(toggle("tray", "Keep running when closed", "The window goes away, messages keep arriving", s.close_to_tray, |s, on| s.close_to_tray = on, cx))
             .row(toggle("hidden", "Start hidden", "Open Tern from its icon in the tray", s.start_hidden, |s, on| s.start_hidden = on, cx))
             .row(setting(

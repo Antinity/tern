@@ -7,6 +7,7 @@ pub mod extras;
 pub mod fmt;
 pub mod glass;
 pub mod info;
+pub mod install;
 pub mod kit;
 pub mod lists;
 pub mod lock;
