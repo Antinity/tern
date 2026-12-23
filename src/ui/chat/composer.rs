@@ -243,6 +243,11 @@ impl Composer {
         self.offer(paths, false, false, window, cx);
     }
 
+    /// The same for a picture Tern has just made, which goes again when it is not sent.
+    pub fn attach_own(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.offer(vec![path], false, true, window, cx);
+    }
+
     /// The next message answers this one.
     pub fn reply_to(&mut self, message: Message, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_edit(window, cx);
@@ -382,20 +387,7 @@ impl Composer {
     /// Makes a token of every emoji. A text field draws with one font and leaves emoji to whatever
     /// Windows has, which may lack them or be a font the toolkit cannot draw; tokens we draw ourselves.
     fn mark_emoji(&mut self, cx: &mut Context<Self>) {
-        self.input.update(cx, |s, cx| {
-            let text = s.value();
-            let known: Vec<_> = s.tokens().iter().map(|t| (t.range(), t.token().clone())).collect();
-            let new: Vec<_> = each_emoji(&text).into_iter().filter(|r| !known.iter().any(|(k, _)| k.start < r.end && r.start < k.end)).collect();
-            if new.is_empty() {
-                return;
-            }
-            let emoji = new.into_iter().map(|r| (r.clone(), InlineToken::new(EMOJI_TOKEN, text[r].to_owned())));
-            let mut content = InputContent::new(text.clone());
-            for (range, token) in known.into_iter().chain(emoji) {
-                content = content.clone().with_token(range, token).unwrap_or(content);
-            }
-            let _ = s.set_tokens(content, cx);
-        });
+        mark_emoji(&self.input, cx);
     }
 
     fn changed(&mut self, _: &mut Window, cx: &mut Context<Self>) {
@@ -929,6 +921,24 @@ impl Composer {
     }
 }
 
+/// What [`Composer::mark_emoji`] does, for any text field.
+pub(crate) fn mark_emoji(input: &Entity<TextareaState>, cx: &mut App) {
+    input.update(cx, |s, cx| {
+        let text = s.value();
+        let known: Vec<_> = s.tokens().iter().map(|t| (t.range(), t.token().clone())).collect();
+        let new: Vec<_> = each_emoji(&text).into_iter().filter(|r| !known.iter().any(|(k, _)| k.start < r.end && r.start < k.end)).collect();
+        if new.is_empty() {
+            return;
+        }
+        let emoji = new.into_iter().map(|r| (r.clone(), InlineToken::new(EMOJI_TOKEN, text[r].to_owned())));
+        let mut content = InputContent::new(text.clone());
+        for (range, token) in known.into_iter().chain(emoji) {
+            content = content.clone().with_token(range, token).unwrap_or(content);
+        }
+        let _ = s.set_tokens(content, cx);
+    });
+}
+
 /// Text with the people in it as tokens, from what [`text::incoming`] found.
 fn with_people((text, spans): (String, Vec<(std::ops::Range<usize>, String)>)) -> InputContent {
     let mut content = InputContent::new(text.clone());
@@ -941,10 +951,10 @@ fn with_people((text, spans): (String, Vec<(std::ops::Range<usize>, String)>)) -
 
 /// The text field takes the colour of its caret and selection from the app. In a chat with a look of its
 /// own it is told those of the chat, after it has made its choice and before it is drawn.
-struct Tinted {
-    field: AnyElement,
-    input: Entity<TextareaState>,
-    style: InputEditorStyle,
+pub(crate) struct Tinted {
+    pub field: AnyElement,
+    pub input: Entity<TextareaState>,
+    pub style: InputEditorStyle,
 }
 impl Element for Tinted {
     type RequestLayoutState = ();

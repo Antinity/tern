@@ -22,7 +22,8 @@ const BESIDE: f32 = 600.;
 const REPEATS: Duration = Duration::from_millis(1200);
 
 /// The groups from top to bottom.
-const GROUPS: [&str; 11] = ["Find", "Chats", "Writing", "Selecting messages", "Lists and menus", "Pictures and videos", "Status", "Calls", "View", "Privacy", "App"];
+const GROUPS: [&str; 12] =
+    ["Find", "Chats", "Writing", "Selecting messages", "Lists and menus", "Pictures and videos", "Editing a photo", "Status", "Calls", "View", "Privacy", "App"];
 
 /// Keys that mean something only in one place, which reads them itself. A comma stands between keys that
 /// belong together, such as one for each direction.
@@ -32,6 +33,7 @@ const HERE: &[(&str, &str, &str)] = &[
     ("Writing", "Up", "Edit your last message, when the box is empty"),
     ("Writing", "Tab, Shift+Tab", "Next or previous file, before you send several"),
     ("Writing", "Delete", "Take that file out, when it has no caption"),
+    ("Writing", "E", "Edit a photo that waits to be sent, when Tab has led to it"),
     ("Writing", "Esc", "Leave a reply, an edit, a recording or files"),
     ("Selecting messages", "Ctrl", "While you drag a box: only select"),
     ("Selecting messages", "Shift", "While you drag a box: only deselect"),
@@ -56,6 +58,24 @@ const HERE: &[(&str, &str, &str)] = &[
     ("Pictures and videos", "Ctrl+C", "Copy the picture"),
     ("Pictures and videos", "Space", "Play or pause a video"),
     ("Pictures and videos", "Shift+Left, Shift+Right", "Five seconds back or on"),
+    ("Pictures and videos", "E", "Edit a photo and send it"),
+    ("Editing a photo", "C", "Crop and straighten"),
+    ("Editing a photo", "P, M", "Pen or marker"),
+    ("Editing a photo", "A, B", "Arrow or box"),
+    ("Editing a photo", "T", "Text; once more, to write in it"),
+    ("Editing a photo", "H", "Hide something"),
+    ("Editing a photo", "R, F", "Rotate or flip"),
+    ("Editing a photo", "1, 2, 3", "Another colour, or another shape to crop to"),
+    ("Editing a photo", "+, -", "Thicker or thinner; text larger or smaller"),
+    ("Editing a photo", "Left, Right, Up, Down", "Move the frame or a text"),
+    ("Editing a photo", "Shift+Right, Shift+Down", "Make the frame wider or higher; the other way, smaller"),
+    ("Editing a photo", "Shift", "While you draw: straight lines and squares"),
+    ("Editing a photo", "Delete", "Take out the text you chose"),
+    ("Editing a photo", "Ctrl+Z", "Undo"),
+    ("Editing a photo", "Ctrl+Y", "Redo"),
+    ("Editing a photo", "Ctrl+Backspace", "Start again with the photo as it was"),
+    ("Editing a photo", "Enter", "Done"),
+    ("Editing a photo", "Esc", "Leave a text, or the photo"),
     ("Status", "Left, Right", "Previous or next update"),
     ("Status", "Space", "Pause, or go on"),
     ("Calls", "Enter", "Answer"),
@@ -353,6 +373,19 @@ mod tests {
             HERE.iter().filter(|k| k.0 == "Pictures and videos").flat_map(|k| k.1.split(", ")).flat_map(split).map(|k| k.to_lowercase()).collect();
         for key in body.split('"').skip(1).step_by(2).filter(|k| *k != "=") {
             assert!(listed.iter().any(|k| k == key), "{key} is not on the page");
+        }
+    }
+
+    #[test]
+    fn the_keys_of_the_editor_are_listed() {
+        let source = include_str!("../editor.rs");
+        let part = |from: &str, to: &str| source.split(from).nth(1).and_then(|s| s.split(to).next()).unwrap();
+        let listed: Vec<String> =
+            HERE.iter().filter(|k| k.0 == "Editing a photo").flat_map(|k| k.1.split(", ")).flat_map(split).map(|k| k.to_lowercase()).collect();
+        let keys = part("fn key(", "\n    }\n").split('"').skip(1).step_by(2).filter(|k| *k != "=");
+        let tools = part("fn about(self)", "\n    }\n").lines().filter_map(|l| l.rsplit('"').nth(1));
+        for key in keys.chain(tools).map(str::to_lowercase) {
+            assert!(listed.contains(&key), "{key} is not on the page");
         }
     }
 

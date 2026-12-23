@@ -1016,6 +1016,14 @@ impl Conversation {
     pub fn attach(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         self.composer.update(cx, |c, cx| c.attach(paths, window, cx));
     }
+    /// [`Self::attach`] for a picture Tern has just made, which goes again when it is not sent.
+    pub fn attach_own(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer.update(cx, |c, cx| c.attach_own(path, window, cx));
+    }
+    /// Whether anything can be sent here.
+    pub fn takes_files(&self, cx: &App) -> bool {
+        !self.composer.read(cx).is_closed(cx)
+    }
     /// Leaves the innermost mode (selection, search, reply, edit). False when there was none.
     pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.drop_band(window, cx) {

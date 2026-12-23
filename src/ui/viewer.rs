@@ -22,7 +22,7 @@ use crate::settings::ActiveSettings;
 use crate::theme::{ActiveLook, Appearance, Effect, Look, Mode, Tokens};
 use crate::ui::kit::*;
 use crate::ui::nav::{self, Place, Toast};
-use crate::ui::{dialogs, fmt, shell};
+use crate::ui::{dialogs, editor, fmt, shell};
 use crate::video::{self, Playback};
 use crate::wa::Command;
 use crate::{audio, platform};
@@ -490,6 +490,20 @@ impl Viewer {
         .detach();
     }
 
+    /// Opens the photo in the editor. What comes out of it goes into the message field of the open chat.
+    fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(path), Stage::Picture { size, .. }) = (self.path(), &self.stage) else { return };
+        if !editor::can_edit(&path) || !editor::can_attach(cx) {
+            return;
+        }
+        let scale = self.scale();
+        let size = gpui::size(px(size.0 * scale), px(size.1 * scale));
+        let middle = self.room.get().center() + point(px(self.shift.x), px(self.shift.y));
+        let place = Bounds::new(middle - point(size.width / 2., size.height / 2.), size);
+        let photo = path.clone();
+        editor::open(path, (self.turns == 0).then_some(place), move |new, window, cx| editor::attach(new, photo.clone(), window, cx), window, cx);
+    }
+
     fn toggle_play(&mut self, cx: &mut Context<Self>) {
         if let Stage::Video(p) = &mut self.stage {
             p.toggle();
@@ -518,6 +532,7 @@ impl Viewer {
             "0" if !ctrl => self.zoom_to(0., middle, cx),
             "1" if !ctrl => self.zoom_to(1., middle, cx),
             "r" if !ctrl => self.rotate(window, cx),
+            "e" if !ctrl => self.edit(window, cx),
             "c" if ctrl => self.copy_image(window, cx),
             "s" if ctrl => self.save(window, cx),
             "s" => self.toggle_star(cx),
@@ -640,6 +655,9 @@ impl Viewer {
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_star(cx))),
                 )
                 .child(tool("forward", "share-fat", "Forward", None, 32., t).on_click(move |_, window, cx| dialogs::forward(chat.clone(), vec![id.clone()], window, cx)))
+            })
+            .when(picture && self.path().is_some_and(|p| editor::can_edit(&p)) && editor::can_attach(cx), |el| {
+                el.child(tool("edit", "pencil-simple", "Edit and send", Some("E"), 32., t).on_click(cx.listener(|this, _, window, cx| this.edit(window, cx))))
             })
             .when(picture, |el| {
                 el.child(tool("copy", "copy", "Copy picture", Some("Ctrl+C"), 32., t).on_click(cx.listener(|this, _, window, cx| this.copy_image(window, cx)))).child(if self.reading {

@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, AppContext, ClickEvent, ClipboardEntry, ClipboardItem, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-    Role, StatefulInteractiveElement, Styled, StyledImage, Window, div, img, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, Bounds, ClickEvent, ClipboardEntry, ClipboardItem, Context, InteractiveElement, IntoElement, KeyDownEvent, ObjectFit,
+    ParentElement, Pixels, Role, StatefulInteractiveElement, Styled, StyledImage, Window, div, img, prelude::FluentBuilder, px,
 };
 
 use super::Composer;
@@ -12,7 +12,7 @@ use crate::hub::ActiveHub;
 use crate::model::human_size;
 use crate::theme::Look;
 use crate::ui::kit::*;
-use crate::ui::{fmt, nav};
+use crate::ui::{editor, fmt, nav};
 
 /// The most WhatsApp accepts for one file.
 const LARGEST: u64 = 2_000_000_000;
@@ -206,6 +206,24 @@ impl Composer {
         cx.notify();
     }
 
+    /// Opens a photo of the tray in the editor. What comes out of it takes its place.
+    fn retouch(&mut self, at: usize, small: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(photo) = self.tray.get(at).map(|i| i.path.clone()) else { return };
+        let (this, old) = (cx.weak_entity(), photo.clone());
+        let put = move |new: Option<PathBuf>, window: &mut Window, cx: &mut App| {
+            let Some(new) = new.and_then(|path| inspect(path, false, true).ok()) else { return };
+            this.update(cx, |this, cx| {
+                let Some(item) = this.tray.iter_mut().find(|i| i.path == old) else { return discard(vec![new.clone()], cx) };
+                let gone = std::mem::replace(item, Item { caption: item.caption.clone(), as_document: item.as_document, ..new.clone() });
+                discard(vec![gone], cx);
+                this.focus(window, cx);
+                cx.notify();
+            })
+            .ok();
+        };
+        editor::open(photo, Some(small), put, window, cx);
+    }
+
     pub(super) fn clear_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         discard(std::mem::take(&mut self.tray), cx);
         self.selected = 0;
@@ -296,6 +314,9 @@ impl Composer {
         let t = &look.t;
         let on = i == self.selected;
         let thumb = item.shape == Shape::Picture && !item.as_document;
+        let (place, track) = anchor();
+        let (by_key, by_click) = (place.clone(), place);
+        let editable = thumb && editor::can_edit(&item.path);
         let group = format!("tray-{i}");
         let (hover, ring) = (t.hover, t.accent);
         div()
@@ -341,8 +362,45 @@ impl Composer {
                             )
                         }
                     })
-                    .on_click(cx.listener(move |this, _, window, cx| this.select(i, window, cx))),
+                    .on_click(cx.listener(move |this, _, window, cx| this.select(i, window, cx)))
+                    .when(editable, |el| {
+                        el.child(track).on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
+                            if matches!(e.keystroke.key.as_str(), "enter" | "e") && !e.keystroke.modifiers.modified() {
+                                cx.stop_propagation();
+                                this.retouch(i, by_key.get(), window, cx)
+                            }
+                        }))
+                    }),
             )
+            .when(editable, |el| {
+                el.child(
+                    div()
+                        .id(("edit", i))
+                        .absolute()
+                        .bottom(px(5.))
+                        .right(px(5.))
+                        .size(px(24.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(12.))
+                        .bg(gpui::black().opacity(0.55))
+                        .border_1()
+                        .border_color(gpui::transparent_black())
+                        .cursor_pointer()
+                        .tab_index(0)
+                        .role(Role::Button)
+                        .aria_label(format!("Edit {}", item.name))
+                        .tooltip(tip("Edit", Some("E")))
+                        .hover(|s| s.bg(gpui::black().opacity(0.8)))
+                        .focus_visible(move |s| s.border_color(ring))
+                        .child(icon("pencil-simple", 14., gpui::white()))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.retouch(i, by_click.get(), window, cx)
+                        })),
+                )
+            })
             .child(
                 div()
                     .id(("remove", i))

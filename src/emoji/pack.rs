@@ -6,6 +6,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
@@ -131,9 +132,21 @@ impl Face {
         RawFace::parse(&self.bytes, 0).ok()?.table(Tag::from_bytes(tag))
     }
 
-    /// The outlines a glyph is stacked from.
-    fn layers(&self, glyph: u16) -> Vec<u16> {
+    /// The outlines a glyph is stacked from, and the number of the colour of each.
+    fn layers(&self, glyph: u16) -> Vec<(u16, u16)> {
         self.table(b"COLR").and_then(|t| layers(t, glyph)).unwrap_or_default()
+    }
+
+    /// A colour of the first palette: red, green, blue and opacity. One that is not there stands for that of the text.
+    fn colour(&self, number: u16) -> [u8; 4] {
+        let read = |table: &[u8]| {
+            let colours = u32::from_be_bytes(table.get(8..12)?.try_into().ok()?) as usize;
+            let first = usize::from(u16::from_be_bytes(table.get(12..14)?.try_into().ok()?));
+            let at = colours + 4 * (first + usize::from(number));
+            let [b, g, r, a] = table.get(at..at + 4)?.try_into().ok()?;
+            Some([r, g, b, a])
+        };
+        self.table(b"CPAL").and_then(read).unwrap_or([0, 0, 0, 255])
     }
 
     /// The box around the artwork of typical emoji, which they all fill.
@@ -143,7 +156,7 @@ impl Face {
             .iter()
             .filter_map(|e| self.shape(e))
             .flat_map(|g| self.layers(g))
-            .filter_map(|g| face.glyph_bounding_box(GlyphId(g)));
+            .filter_map(|(g, _)| face.glyph_bounding_box(GlyphId(g)));
         let all = boxes.reduce(|a, b| ttf_parser::Rect {
             x_min: a.x_min.min(b.x_min),
             y_min: a.y_min.min(b.y_min),
@@ -166,8 +179,8 @@ impl Face {
     }
 }
 
-/// The layers of `glyph` in a COLR table; the part of version 0, which newer versions kept.
-fn layers(colr: &[u8], glyph: u16) -> Option<Vec<u16>> {
+/// The layers of `glyph` in a COLR table and their colours; the part of version 0, which newer versions kept.
+fn layers(colr: &[u8], glyph: u16) -> Option<Vec<(u16, u16)>> {
     let short = |at: usize| Some(u16::from_be_bytes(colr.get(at..at + 2)?.try_into().ok()?));
     let long = |at: usize| Some(u32::from_be_bytes(colr.get(at..at + 4)?.try_into().ok()?) as usize);
     let (count, bases, stack) = (usize::from(short(2)?), long(4)?, long(8)?);
@@ -180,11 +193,60 @@ fn layers(colr: &[u8], glyph: u16) -> Option<Vec<u16>> {
             std::cmp::Ordering::Greater => high = mid,
             std::cmp::Ordering::Equal => {
                 let (first, n) = (usize::from(short(at + 2)?), usize::from(short(at + 4)?));
-                return (first..first + n).map(|i| short(stack + 4 * i)).collect();
+                return (first..first + n).map(|i| Some((short(stack + 4 * i)?, short(stack + 4 * i + 2)?))).collect();
             }
         }
     }
     None
+}
+
+/// How wide and high an emoji is as part of an SVG (see [`Pack::drawing`]).
+pub const SQUARE: f32 = 100.;
+
+/// Writes the outlines of a font, whose heights go up, as a path of an SVG, whose heights go down.
+pub struct Outline<'a> {
+    pub path: &'a mut String,
+    pub at: (f32, f32),
+    pub scale: f32,
+}
+impl Outline<'_> {
+    fn put(&mut self, letter: char, points: &[(f32, f32)]) {
+        self.path.push(letter);
+        for (x, y) in points {
+            // Writing to a string cannot fail.
+            let _ = write!(self.path, "{:.2} {:.2} ", self.at.0 + x * self.scale, self.at.1 - y * self.scale);
+        }
+    }
+}
+impl ttf_parser::OutlineBuilder for Outline<'_> {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.put('M', &[(x, y)]);
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.put('L', &[(x, y)]);
+    }
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        self.put('Q', &[(x1, y1), (x, y)]);
+    }
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        self.put('C', &[(x1, y1), (x2, y2), (x, y)]);
+    }
+    fn close(&mut self) {
+        self.path.push('Z');
+    }
+}
+
+/// Bytes as a file inside another file takes them.
+fn base64(bytes: &[u8]) -> String {
+    const SIGNS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for three in bytes.chunks(3) {
+        let all = three.iter().fold(0u32, |all, b| all << 8 | u32::from(*b)) << (8 * (3 - three.len()));
+        for i in 0..4 {
+            out.push(if i > three.len() { '=' } else { SIGNS[(all >> (18 - 6 * i)) as usize & 63] as char });
+        }
+    }
+    out
 }
 
 /// The character that stands for a glyph in a font made by [`numbered`].
@@ -425,6 +487,32 @@ impl Pack {
             _ => return None,
         };
         Some(fitted(&picture, px))
+    }
+}
+
+impl Pack {
+    /// An emoji as part of an SVG: a [`SQUARE`] around the origin. Reads and decodes; not for a full window of them.
+    pub fn drawing(&self, emoji: &str, svg: &SvgRenderer) -> Option<String> {
+        if let (Kind::Outlines { face, frame, .. }, Found::Glyph(glyph)) = (&self.kind, self.found(emoji)?) {
+            let font = ttf_parser::Face::parse(&face.bytes, 0).ok()?;
+            let scale = SQUARE / frame.side;
+            let mut out = String::new();
+            for (layer, colour) in face.layers(glyph) {
+                let mut path = String::new();
+                let pen = &mut Outline { path: &mut path, at: (-frame.x * scale, frame.y * scale), scale: scale / f32::from(font.units_per_em()) };
+                font.outline_glyph(GlyphId(layer), pen);
+                let [r, g, b, a] = face.colour(colour);
+                let _ = write!(out, r##"<path fill="#{r:02x}{g:02x}{b:02x}" fill-opacity="{:.3}" d="{path}"/>"##, f32::from(a) / 255.);
+            }
+            return Some(out);
+        }
+        // As large as the pictures in fonts are.
+        let mut picture = self.picture(emoji, 160, svg)?;
+        picture.pixels_mut().for_each(|p| p.0.swap(0, 2));
+        let mut png = std::io::Cursor::new(vec![]);
+        picture.write_to(&mut png, image::ImageFormat::Png).ok()?;
+        let (half, data) = (SQUARE / 2., base64(png.get_ref()));
+        Some(format!(r#"<image x="-{half}" y="-{half}" width="{SQUARE}" height="{SQUARE}" href="data:image/png;base64,{data}"/>"#))
     }
 }
 
