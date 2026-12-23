@@ -35,12 +35,21 @@ static SERIAL: AtomicU64 = AtomicU64::new(1);
 /// Both levels as the bits of an `f32`: mine, theirs.
 static LEVELS: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 
-/// Takes over what is set; the next call, or the next ring, uses it.
+/// Takes over what is set. A call that is going on moves to the new devices.
 pub fn prefer(preferences: Preferences) {
     *PREFERENCES.write() = preferences;
 }
 pub fn preferences() -> Preferences {
     PREFERENCES.read().clone()
+}
+
+impl Preferences {
+    /// Whether the sound still goes where it was asked to go. The echo canceller needs to know both devices,
+    /// so a change of one concerns both sides.
+    fn has_same_sound(&self) -> bool {
+        let now = PREFERENCES.read();
+        now.microphone == self.microphone && now.speaker == self.speaker
+    }
 }
 
 /// A picture of one side, upright, as the window paints it.
