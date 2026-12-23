@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS messages(
   edited INTEGER NOT NULL DEFAULT 0, detail TEXT NOT NULL DEFAULT '{}',
   thumb BLOB, raw BLOB, PRIMARY KEY(chat, id));
 CREATE INDEX IF NOT EXISTS messages_page ON messages(chat, ts, id);
+CREATE INDEX IF NOT EXISTS messages_time ON messages(ts);
 CREATE INDEX IF NOT EXISTS messages_starred ON messages(starred) WHERE starred = 1;
 CREATE INDEX IF NOT EXISTS messages_kind ON messages(chat, kind, ts);
 CREATE INDEX IF NOT EXISTS messages_pending ON messages(ts) WHERE status = 1;
@@ -570,7 +571,9 @@ impl Store {
         let mut args: Vec<Value> = Vec::new();
         if !terms.is_empty() {
             args.push(terms.into());
-            sql.push_str(&format!("AND m.rowid IN (SELECT rowid FROM search WHERE search MATCH ?{}) ", args.len()));
+            // The plus keeps SQLite from fetching every hit of a common word and sorting them all: it
+            // goes back in time instead, until there are enough.
+            sql.push_str(&format!("AND +m.rowid IN (SELECT rowid FROM search WHERE search MATCH ?{}) ", args.len()));
         } else if !query.trim().is_empty() {
             // The index knows only words; an emoji has to be looked for in the text.
             args.push(query.trim().to_owned().into());
@@ -1467,12 +1470,13 @@ pub fn name_mentions(text: &str, mentions: &[(String, String)]) -> String {
     out
 }
 
-/// Every word becomes a quoted prefix term, so user input can never be FTS syntax.
+/// Every word becomes a quoted prefix term, so user input can never be FTS syntax. A single letter
+/// stands for itself: looking up all words that begin with it takes seconds.
 fn fts_query(input: &str) -> String {
     input
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
-        .map(|w| format!("\"{w}\"*"))
+        .map(|w| if w.len() == 1 { format!("\"{w}\"") } else { format!("\"{w}\"*") })
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -1627,6 +1631,11 @@ mod tests {
         for (sql, index) in [
             ("UPDATE messages SET sender = 'b' WHERE sender = 'a' AND sender LIKE '%@lid'", "messages_hidden"),
             ("UPDATE receipts SET who = 'b' WHERE who = 'a' AND who LIKE '%@lid'", "receipts_hidden"),
+            (
+                "SELECT m.text FROM messages m LEFT JOIN contacts c ON c.jid = m.sender WHERE m.deleted = 0 \
+                 AND +m.rowid IN (SELECT rowid FROM search WHERE search MATCH 'a') AND m.chat <> 'x' ORDER BY m.ts DESC LIMIT 60",
+                "messages_time",
+            ),
             (
                 "DELETE FROM messages WHERE json_extract(detail, '$.ephemeral') IS NOT NULL \
                  AND ts + json_extract(detail, '$.ephemeral') < 5 AND starred = 0",
