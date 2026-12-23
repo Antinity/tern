@@ -33,9 +33,10 @@ const KEY: f32 = 40.;
 /// How long the controls stay over a picture after the pointer stopped.
 const AWAKE: Duration = Duration::from_secs(3);
 const CHANGE_MS: u64 = 260;
-/// Green says "answer" on every phone there is, whatever the accent of the look; next to a red one an
-/// accent of rose or orange would not.
+/// Green says "answer" and red says "end" on every phone there is, whatever the colours of the look: next
+/// to each other, an accent of rose or the pale red of dark mode would not.
 const ANSWER: u32 = 0x1da851;
+const END: u32 = 0xe0352f;
 const SPOT_KEY: &str = "call-window";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,6 +106,9 @@ pub struct CallView {
     /// How loud I and they are, falling slower than sound does.
     loud: (f32, f32),
     clock: String,
+    /// What the button under the pointer does, said in place of the state: tooltips would cover the other
+    /// buttons, for the window is no larger than the card.
+    hint: Option<&'static str>,
     ticker: Option<Task<()>>,
 }
 
@@ -121,6 +125,7 @@ impl CallView {
             }
         })
         .detach();
+        cx.observe_global_in::<crate::settings::SettingsGlobal>(window, |_, window, cx| crate::ui::zoom::keep(window, cx)).detach();
         let area = main.map_or_else(|| desk::area(0, 0), desk::area_of);
         let scale = platform::handle(window).map_or(1., platform::system_scale) * cx.settings().zoom;
         let shape = shape(&call, false);
@@ -147,6 +152,7 @@ impl CallView {
             rest: None,
             loud: (0., 0.),
             clock: super::state(&call, super::now_ms()),
+            hint: None,
             ticker: None,
             call,
         };
@@ -191,6 +197,9 @@ impl CallView {
         let missed = matches!(self.shape, Shape::Banner { .. }) && matches!(call.phase, CallPhase::Ended(_));
         let next = if missed { self.shape } else { shape(&call, self.small) };
         let was = std::mem::replace(&mut self.shape, next);
+        if was != next {
+            self.hint = None;
+        }
         self.call = call;
         if self.over() {
             self.menu = None;
@@ -274,7 +283,7 @@ impl CallView {
 
     fn fold(&mut self, small: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.small = small;
-        self.menu = None;
+        (self.menu, self.hint) = (None, None);
         self.shape = shape(&self.call, small);
         self.fit(window, cx);
         cx.notify();
@@ -304,7 +313,7 @@ impl CallView {
 
     fn card(&self) -> (f32, f32) {
         match self.shape {
-            Shape::Banner { video } => (if video { 424. } else { 376. }, 92.),
+            Shape::Banner { video } => (if video { 448. } else { 392. }, 92.),
             Shape::Card => (320., 132.),
             Shape::Pill => (204., 48.),
             Shape::Video => self.free.unwrap_or_else(|| video_size(self.theirs.shape)),
@@ -556,8 +565,29 @@ impl CallView {
     // ---- drawing ------------------------------------------------------------------------------------
 
     /// One of the round buttons.
-    fn button(&self, id: &'static str, glyph: &'static str, label: impl Into<SharedString>, fill: Hsla, ink: Hsla) -> IconButton {
-        icon_button(id, glyph, label).size(KEY, 20.).round().fill(fill).color(ink).on_bar()
+    fn button(&self, id: &'static str, glyph: &'static str, label: &'static str, fill: Hsla, ink: Hsla) -> IconButton {
+        icon_button(id, glyph, label).size(KEY, 20.).round().fill(fill).color(ink)
+    }
+
+    /// Says what a button does while the pointer is on it. There is room for tooltips over a picture.
+    fn told(&self, label: &'static str, button: IconButton, cx: &mut Context<Self>) -> AnyElement {
+        if self.shape == Shape::Video {
+            return button.on_bar().into_any_element();
+        }
+        div()
+            .id(label)
+            .flex_none()
+            .occlude()
+            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                if *over {
+                    this.hint = Some(label)
+                } else if this.hint == Some(label) {
+                    this.hint = None
+                }
+                cx.notify()
+            }))
+            .child(button.silent())
+            .into_any_element()
     }
 
     /// The picture of the person, with a ring that beats while it rings and follows their voice later.
@@ -600,10 +630,11 @@ impl CallView {
 
     /// 02:13, Calling, or why it is over; and that nobody can hear them.
     fn progress(&self, quiet: Hsla) -> Div {
-        row()
-            .min_w_0()
-            .gap(px(5.))
-            .child(line(self.clock.clone()).font_features(digits()))
+        let row = row().min_w_0().gap(px(5.));
+        if let Some(hint) = self.hint {
+            return row.child(line(hint));
+        }
+        row.child(line(self.clock.clone()).font_features(digits()))
             .when(self.call.peer_muted && !self.over(), |el| {
                 el.child(icon("microphone-slash-fill", 13., quiet)).child(div().flex_none().child("Muted"))
             })
@@ -618,10 +649,15 @@ impl CallView {
             (true, false) => "Group voice call",
             (true, true) => "Group video call",
         };
-        let what = if self.over() { self.clock.clone() } else { what.to_owned() };
+        let what = match self.hint {
+            _ if self.over() => self.clock.clone(),
+            Some(hint) => hint.to_owned(),
+            None => what.to_owned(),
+        };
         let white = gpui::white();
         let off = self.over();
-        let green = gpui::rgb(ANSWER).into();
+        let (green, red) = (gpui::rgb(ANSWER).into(), gpui::rgb(END).into());
+        let answer = if video { "Answer without video" } else { "Answer" };
         row()
             .size_full()
             .px(px(GUTTER))
@@ -632,77 +668,86 @@ impl CallView {
                 row()
                     .flex_none()
                     .gap(px(8.))
-                    .child(
-                        self.button("say", "chat-circle-dots-fill", "Answer with a message", t.field, t.text2)
+                    .child({
+                        let button = self
+                            .button("say", "chat-circle-dots-fill", "Answer with a message", t.field, t.text2)
                             .disabled(off)
-                            .on_click(cx.listener(|this, _, window, cx| this.toggle_menu(Which::Answers, window, cx))),
-                    )
-                    .child(
-                        self.button("decline", "phone-disconnect-fill", "Decline", t.danger, white)
+                            .on_click(cx.listener(|this, _, window, cx| this.toggle_menu(Which::Answers, window, cx)));
+                        self.told("Answer with a message", button, cx)
+                    })
+                    .child({
+                        let button = self
+                            .button("decline", "phone-disconnect-fill", "Decline", red, white)
                             .disabled(off)
-                            .on_click(cx.listener(|this, _, _, cx| this.decline(cx))),
-                    )
-                    .child(
-                        self.button("answer", "phone-fill", if video { "Answer without video" } else { "Answer" }, green, white)
+                            .on_click(cx.listener(|this, _, _, cx| this.decline(cx)));
+                        self.told("Decline", button, cx)
+                    })
+                    .child({
+                        let button = self
+                            .button("answer", "phone-fill", answer, green, white)
                             .disabled(off)
-                            .on_click(cx.listener(|this, _, _, cx| this.answer(false, cx))),
-                    )
+                            .on_click(cx.listener(|this, _, _, cx| this.answer(false, cx)));
+                        self.told(answer, button, cx)
+                    })
                     .when(video, |el| {
-                        el.child(
-                            self.button("answer-video", "video-camera-fill", "Answer with video", green, white)
-                                .disabled(off)
-                                .on_click(cx.listener(|this, _, _, cx| this.answer(true, cx))),
-                        )
+                        let button = self
+                            .button("answer-video", "video-camera-fill", "Answer with video", green, white)
+                            .disabled(off)
+                            .on_click(cx.listener(|this, _, _, cx| this.answer(true, cx)));
+                        el.child(self.told("Answer with video", button, cx))
                     }),
             )
     }
 
+    fn mute(&self, size: f32, fill: Hsla, ink: Hsla, cx: &mut Context<Self>) -> AnyElement {
+        let on = !self.call.muted;
+        let (glyph, label) = if on { ("microphone-fill", "Mute") } else { ("microphone-slash-fill", "Unmute") };
+        let button = self
+            .button("mute", glyph, label, fill, ink)
+            .size(size, if size < KEY { 17. } else { 20. })
+            .disabled(self.over())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.hint = None;
+                this.send(Command::MuteCall { id: this.call.id.clone(), on }, cx)
+            }));
+        self.told(label, button, cx)
+    }
+
+    fn end(&self, size: f32, cx: &mut Context<Self>) -> AnyElement {
+        let button = self
+            .button("end", "phone-disconnect-fill", "End call", gpui::rgb(END).into(), gpui::white())
+            .size(size, if size < KEY { 17. } else { 20. })
+            .disabled(self.over())
+            .on_click(cx.listener(|this, _, _, cx| this.send(Command::HangUp(this.call.id.clone()), cx)));
+        self.told("End call", button, cx)
+    }
+
     /// The row of buttons of a call. `plain` and `ink` are the colours of one that is off.
     fn keys(&self, plain: Hsla, ink: Hsla, on: Hsla, on_ink: Hsla, cx: &mut Context<Self>) -> Div {
-        let t = cx.look().t.clone();
         let off = self.over();
-        let call = &self.call;
         let pick = |active: bool| if active { (on, on_ink) } else { (plain, ink) };
-        let (muted, camera) = (call.muted, call.camera);
-        let (m, c, d) = (pick(muted), pick(camera), pick(self.menu == Some(Which::Devices)));
+        let camera = self.call.camera;
+        let (m, c, d) = (pick(self.call.muted), pick(camera), pick(self.menu == Some(Which::Devices)));
+        let (glyph, label) =
+            if camera { ("video-camera-fill", "Turn camera off") } else { ("video-camera-slash-fill", "Turn camera on") };
+        let film = self.button("camera", glyph, label, c.0, c.1).disabled(off).on_click(cx.listener(move |this, _, _, cx| {
+            this.hint = None;
+            this.send(Command::CameraCall { id: this.call.id.clone(), on: !camera }, cx)
+        }));
+        let devices = self
+            .button("devices", "speaker-high-fill", "Sound devices", d.0, d.1)
+            .disabled(off)
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_menu(Which::Devices, window, cx)));
+        let chat = self.button("chat", "chat-circle-fill", "Open chat", plain, ink).on_click(cx.listener(|this, _, _, cx| this.open_chat(cx)));
         row()
             .w_full()
             .flex_none()
             .justify_between()
-            .child(
-                self.button("mute", if muted { "microphone-slash-fill" } else { "microphone-fill" }, if muted { "Unmute" } else { "Mute" }, m.0, m.1)
-                    .disabled(off)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.send(Command::MuteCall { id: this.call.id.clone(), on: !this.call.muted }, cx)
-                    })),
-            )
-            .child(
-                self.button(
-                    "camera",
-                    if camera { "video-camera-fill" } else { "video-camera-slash-fill" },
-                    if camera { "Turn camera off" } else { "Turn camera on" },
-                    c.0,
-                    c.1,
-                )
-                .disabled(off)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.send(Command::CameraCall { id: this.call.id.clone(), on: !this.call.camera }, cx)
-                })),
-            )
-            .child(
-                self.button("devices", "speaker-high-fill", "Microphone and loudspeaker", d.0, d.1)
-                    .disabled(off)
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_menu(Which::Devices, window, cx))),
-            )
-            .child(self.button("chat", "chat-circle-fill", "Open chat", plain, ink).on_click(cx.listener(|this, _, _, cx| this.open_chat(cx))))
-            .child(self.end(KEY, t.danger, cx))
-    }
-
-    fn end(&self, size: f32, red: Hsla, cx: &mut Context<Self>) -> IconButton {
-        self.button("end", "phone-disconnect-fill", "End call", red, gpui::white())
-            .size(size, if size < KEY { 17. } else { 20. })
-            .disabled(self.over())
-            .on_click(cx.listener(|this, _, _, cx| this.send(Command::HangUp(this.call.id.clone()), cx)))
+            .child(self.mute(KEY, m.0, m.1, cx))
+            .child(self.told(label, film, cx))
+            .child(self.told("Sound devices", devices, cx))
+            .child(self.told("Open chat", chat, cx))
+            .child(self.end(KEY, cx))
     }
 
     /// Five bars that show my microphone hears me.
@@ -732,12 +777,12 @@ impl CallView {
                     .child(self.person(44., cx))
                     .child(self.words(t.text, t.text2, self.progress(t.text2), cx))
                     .when(matches!(self.call.phase, CallPhase::Active { .. }), |el| el.child(self.meter(t.accent, cx)))
-                    .child(
-                        icon_button("fold", "arrows-in-simple", "Make smaller")
+                    .child({
+                        let fold = icon_button("fold", "arrows-in-simple", "Make smaller")
                             .size(28., 16.)
-                            .on_bar()
-                            .on_click(cx.listener(|this, _, window, cx| this.fold(true, window, cx))),
-                    )
+                            .on_click(cx.listener(|this, _, window, cx| this.fold(true, window, cx)));
+                        self.told("Make smaller", fold, cx)
+                    })
                     .pr(px(0.))
                     .mr(px(-out)),
             )
@@ -746,8 +791,7 @@ impl CallView {
 
     fn pill(&self, cx: &mut Context<Self>) -> Div {
         let t = cx.look().t.clone();
-        let muted = self.call.muted;
-        let (fill, ink) = if muted { (t.text, t.popover) } else { (t.field, t.text) };
+        let (fill, ink) = if self.call.muted { (t.text, t.popover) } else { (t.field, t.text) };
         let ring = t.accent;
         row()
             .size_full()
@@ -766,26 +810,22 @@ impl CallView {
                     .focus_visible(move |s| s.border_color(ring))
                     .role(Role::Button)
                     .aria_label("Make larger")
-                    .tooltip(tip("Make larger", None))
+                    .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                        this.hint = over.then_some("Expand");
+                        cx.notify()
+                    }))
                     .on_click(cx.listener(|this, _, window, cx| this.fold(false, window, cx)))
                     .child(self.person(32., cx)),
             )
             .child(
                 grow()
-                    .child(line(self.clock.clone()).font_features(digits()))
+                    .child(self.hint.map_or_else(|| line(self.clock.clone()).font_features(digits()), line))
                     .text_size(px(13.))
                     .line_height(px(18.))
                     .font_weight(FontWeight::MEDIUM),
             )
-            .child(
-                self.button("mute", if muted { "microphone-slash-fill" } else { "microphone-fill" }, if muted { "Unmute" } else { "Mute" }, fill, ink)
-                    .size(32., 17.)
-                    .disabled(self.over())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.send(Command::MuteCall { id: this.call.id.clone(), on: !this.call.muted }, cx)
-                    })),
-            )
-            .child(self.end(32., t.danger, cx))
+            .child(self.mute(32., fill, ink, cx))
+            .child(self.end(32., cx))
     }
 
     fn mine_size(&self) -> (f32, f32) {
@@ -858,19 +898,13 @@ impl CallView {
             })
             .when(shown > 0., |el| {
                 el.child(
-                    row()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .w_full()
-                        .h(px(76.))
-                        .items_start()
-                        .pt(px(12.))
+                    div().absolute().top_0().left_0().w_full().h(px(76.)).rounded_t(px(CORNER - 1.)).bg(shade(180.)).opacity(shown).child(
+                        // As far from the edge above as from the side.
+                        row()
+                        .h(px(38.))
+                        .mt(px(13.))
                         .px(px(GUTTER))
                         .gap(px(8.))
-                        .rounded_t(px(CORNER - 1.))
-                        .bg(shade(180.))
-                        .opacity(shown)
                         .child(self.words(white, white.opacity(0.85), self.progress(white.opacity(0.85)), cx))
                         .child(
                             icon_button("fold", "arrows-in-simple", "Make smaller")
@@ -881,6 +915,7 @@ impl CallView {
                                 .on_bar()
                                 .on_click(cx.listener(|this, _, window, cx| this.fold(true, window, cx))),
                         ),
+                    ),
                 )
                 .child(
                     col()
@@ -963,7 +998,7 @@ fn arrive(el: Div, banner: bool, leaving: bool, look: &Look) -> AnyElement {
         return el.when(leaving, |el| el.opacity(0.)).into_any_element();
     }
     let ease = look.clone();
-    let away = if banner { 460. } else { 24. };
+    let away = if banner { 484. } else { 24. };
     let id = match (banner, leaving) {
         (true, false) => "banner-in",
         (true, true) => "banner-out",

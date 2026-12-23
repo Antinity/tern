@@ -101,7 +101,7 @@ impl CallView {
             .p(px(PAD))
             .overflow_y_scroll()
             .role(Role::Menu)
-            .aria_label(if which == Which::Answers { "Answer with a message" } else { "Microphone and loudspeaker" })
+            .aria_label(if which == Which::Answers { "Answer with a message" } else { "Sound devices" })
             .on_key_down(|e, window, cx| {
                 match e.keystroke.key.as_str() {
                     "down" => window.focus_next(cx),

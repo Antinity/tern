@@ -81,7 +81,7 @@ fn in_main(cx: &mut App, f: impl FnOnce(&mut Window, &mut App) + 'static) {
     });
 }
 
-/// The driver that takes pictures never shows a window.
+/// The driver that takes pictures never shows a window and makes no sound.
 fn off_screen() -> bool {
     #[cfg(feature = "shots")]
     return crate::shots::playing();
@@ -96,7 +96,7 @@ fn follow(cx: &mut App) {
     let ringing = call.as_ref().is_some_and(|c| {
         let chat = hub.read(cx).chat(&c.chat);
         let hour = chrono::Timelike::hour(&crate::ui::fmt::local(now()));
-        is_offer(c) && rings(cx.settings(), chat.as_deref(), hour)
+        is_offer(c) && !off_screen() && rings(cx.settings(), chat.as_deref(), hour)
     });
     let calls = cx.global_mut::<Calls>();
     match (ringing, &calls.sound) {

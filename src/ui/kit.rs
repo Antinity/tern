@@ -209,6 +209,8 @@ impl Render for Tip {
             .border_1()
             .border_color(t.line)
             .shadow_md()
+            // Tooltips are drawn outside of the window's root, and do not inherit from it.
+            .font(crate::ui::font())
             .text_size(px(12.))
             .text_color(t.text)
             .child(self.text.clone())
@@ -243,6 +245,7 @@ pub struct IconButton {
     disabled: bool,
     round: bool,
     on_bar: bool,
+    silent: bool,
     color: Option<Hsla>,
     fill: Option<Hsla>,
     click: Option<Click>,
@@ -261,6 +264,7 @@ pub fn icon_button(id: impl Into<ElementId>, icon: impl Into<SharedString>, labe
         disabled: false,
         round: false,
         on_bar: false,
+        silent: false,
         color: None,
         fill: None,
         click: None,
@@ -294,6 +298,11 @@ impl IconButton {
     /// Sits on a part of the window that drags it.
     pub fn on_bar(mut self) -> Self {
         self.on_bar = true;
+        self
+    }
+    /// Without a tooltip, where its name is shown in another way.
+    pub fn silent(mut self) -> Self {
+        self.silent = true;
         self
     }
     pub fn color(mut self, color: Hsla) -> Self {
@@ -359,7 +368,7 @@ impl RenderOnce for IconButton {
                         }
                     })
             })
-            .tooltip(tip(self.label, self.keys.as_deref()))
+            .when(!self.silent, |el| el.tooltip(tip(self.label, self.keys.as_deref())))
     }
 }
 
