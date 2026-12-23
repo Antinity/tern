@@ -113,6 +113,8 @@ pub struct Hub {
     pub face: Option<String>,
     /// Whose picture was missing on the screen, and when that was last said.
     faceless: RefCell<HashMap<String, Instant>>,
+    /// Pictures that were looked for in the archive since it last changed.
+    faces: RefCell<HashMap<String, Option<String>>>,
 
     player: Player,
     pub playing: Option<NowPlaying>,
@@ -141,7 +143,7 @@ impl ActiveHub for App {
 /// How long a "typing…" lasts when the other side never says it stopped.
 const TYPING_TTL: Duration = Duration::from_secs(12);
 /// How often the same missing picture is asked for again. The backend knows when that makes sense.
-const FACELESS: Duration = Duration::from_secs(300);
+const FACELESS: Duration = Duration::from_secs(30);
 /// Reading every chat is cheap but not free, and a history sync announces thousands of changes.
 const RELOAD_EVERY: Duration = Duration::from_millis(120);
 /// Whoever has waited longer than this for an answer does not any more.
@@ -202,6 +204,7 @@ impl Hub {
                 locked: cx.settings().lock_code.is_some(),
                 face: None,
                 faceless: RefCell::default(),
+                faces: RefCell::default(),
                 player: Player::default(),
                 playing: None,
                 wanted: None,
@@ -220,6 +223,16 @@ impl Hub {
         self.backend.send(command);
     }
 
+    /// The picture of a person or a group as it is by now. Lists and dialogs hold on to what they read when they
+    /// were opened, and this is where the rest comes from.
+    pub fn face_of(&self, jid: &str) -> Option<String> {
+        if let Some(face) = self.chat(jid).and_then(|c| c.avatar.clone()) {
+            return Some(face);
+        }
+        let look = || self.store.contact(jid).ok().flatten().and_then(|c| c.avatar);
+        self.faces.borrow_mut().entry(jid.to_owned()).or_insert_with(look).clone()
+    }
+
     /// Somebody is about to be drawn without a picture. This comes from every frame that shows them, and is
     /// passed on now and then.
     pub fn miss_face(&self, jid: &str) {
@@ -229,7 +242,12 @@ impl Hub {
         let mut faceless = self.faceless.borrow_mut();
         if faceless.get(jid).is_none_or(|said| said.elapsed() > FACELESS) {
             faceless.insert(jid.to_owned(), Instant::now());
-            self.send(Command::Face(jid.to_owned()));
+            // WhatsApp answers for strangers when it hears which group one shares with them.
+            let shared = self.open.as_ref().filter(|open| {
+                let group = self.groups.get(*open);
+                open.ends_with("@g.us") && *open != jid && group.is_none_or(|g| g.members.iter().any(|m| m.jid == jid))
+            });
+            self.send(Command::Face { who: jid.to_owned(), group: shared.cloned() });
         }
     }
 
@@ -612,6 +630,7 @@ impl Hub {
     pub fn reload_chats(&mut self, cx: &mut Context<Self>) {
         self.dirty_since = Some(Instant::now());
         self.reload = None;
+        self.faces.borrow_mut().clear();
         let has_unread = |hub: &Self, jid: &String| hub.chat(jid).is_some_and(|c| c.unread > 0);
         let unread: Vec<String> = self.told.keys().filter(|jid| has_unread(self, jid)).cloned().collect();
         match self.store.chats(&self.me.jid) {

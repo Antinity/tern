@@ -94,7 +94,7 @@ impl SettingsPane {
                     .flex_wrap()
                     .p(px(14.))
                     .gap(px(16.))
-                    .child(avatar(&jid, &name, photo.as_deref(), 72.))
+                    .child(avatar(&jid, &name, photo.as_deref().map(crate::wa::largest).as_deref(), 72.))
                     .child(
                         div()
                             .flex_1()

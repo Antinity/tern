@@ -395,7 +395,7 @@ impl Demo {
                     self.later(0.5, move |demo| demo.tidy(days));
                 }
             }
-            Command::Front(_) | Command::Face(_) | Command::Typing { .. } | Command::Played { .. } | Command::Shutdown => {}
+            Command::Front(_) | Command::Face { .. } | Command::Typing { .. } | Command::Played { .. } | Command::Shutdown => {}
             // Done already, by the way of channels.
             Command::FindChannel(_) | Command::FollowChannel(_) | Command::UnfollowChannel(_) => {}
             Command::PairWithPhone(_) => self.pairing(Some("TERN2468".into())),

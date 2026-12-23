@@ -29,6 +29,8 @@ pub struct Face {
     pub id: Option<String>,
     /// When it was last asked for; 0 is never.
     pub asked: i64,
+    /// There is a chat with them, or it is a group's.
+    pub chat: bool,
 }
 
 const SCHEMA: &str = r#"
@@ -1236,8 +1238,9 @@ impl Store {
     }
 
     pub fn face(&self, jid: &str) -> Result<Face> {
-        let read = |r: &Row| Ok(Face { path: r.get(0)?, id: r.get(1)?, asked: r.get(2)? });
-        let known = self.db.lock().query_row("SELECT avatar, avatar_id, avatar_at FROM contacts WHERE jid = ?1", [jid], read);
+        let read = |r: &Row| Ok(Face { path: r.get(0)?, id: r.get(1)?, asked: r.get(2)?, chat: r.get(3)? });
+        let sql = "SELECT avatar, avatar_id, avatar_at, EXISTS(SELECT 1 FROM chats WHERE jid = ?1) FROM contacts WHERE jid = ?1";
+        let known = self.db.lock().query_row(sql, [jid], read);
         Ok(known.optional()?.unwrap_or_default())
     }
 
@@ -1464,6 +1467,38 @@ impl Store {
 
     pub fn set(&self, key: &str, value: &str) -> Result<()> {
         self.exec("INSERT OR REPLACE INTO kv(key, value) VALUES (?1, ?2)", params![key, value])
+    }
+
+    /// The folder of the account may have been moved, as that of a portable Tern is from one drive to another. What
+    /// the archive knows about its own files goes along.
+    pub fn live_in(&self, folder: &Path) -> Result<()> {
+        const KEY: &str = "folder";
+        let here = format!("{}{}", folder.display(), std::path::MAIN_SEPARATOR);
+        let known = self.get(KEY);
+        if known.as_ref() == Some(&here) {
+            return Ok(());
+        }
+        // Up to 1.1 only the files themselves tell where they were.
+        let file = || -> Option<String> {
+            let sql = "SELECT avatar FROM contacts WHERE instr(avatar, '\\avatars\\') > 0 LIMIT 1";
+            self.db.lock().query_row(sql, [], |r| r.get(0)).optional().ok().flatten()
+        };
+        let before = known.or_else(|| file().and_then(|f| f.rfind("\\avatars\\").map(|i| f[..=i].to_owned())));
+        if let Some(before) = before.filter(|b| *b != here) {
+            self.write(|tx| {
+                let moved = |column: &str| format!("?2 || substr({column}, length(?1) + 1)");
+                let ours = |column: &str| format!("{column} IS NOT NULL AND substr({column}, 1, length(?1)) = ?1");
+                for sql in [
+                    format!("UPDATE contacts SET avatar = {} WHERE {}", moved("avatar"), ours("avatar")),
+                    format!("UPDATE OR REPLACE stickers SET path = {} WHERE {}", moved("path"), ours("path")),
+                    format!("UPDATE messages SET detail = json_set(detail, '$.media.path', {}) WHERE {}", moved(FILE), ours(FILE)),
+                ] {
+                    tx.exec(&sql, params![before, here])?;
+                }
+                Ok(())
+            })?;
+        }
+        self.set(KEY, &here)
     }
 
     // ---- insight --------------------------------------------------------------------------
@@ -2074,6 +2109,36 @@ mod tests {
         assert_eq!(s.page_before(A, None, 10).unwrap().len(), 2);
         assert!(s.chat("", lid).unwrap().is_none());
         assert_eq!(s.chat("", A).unwrap().unwrap().unread, 2);
+    }
+
+    #[test]
+    fn files_are_found_after_the_folder_was_moved() {
+        for known in [true, false] {
+            let s = store();
+            let (old, new) = (Path::new("E:\\Tern\\data\\main"), Path::new("F:\\Stick\\Tern\\data\\main"));
+            if known {
+                s.live_in(old).unwrap();
+            }
+            s.set_avatar(A, Some("E:\\Tern\\data\\main\\avatars\\1-2-s.jpg"), Some("2")).unwrap();
+            s.use_sticker("E:\\Tern\\data\\main\\media\\cat.webp").unwrap();
+            // The second was sent from where it was, which is nobody's business here.
+            for (id, path) in [("1", "E:\\Tern\\data\\main\\media\\1.jpg"), ("2", "E:\\Tern\\holiday.mp4")] {
+                let media = Media { path: Some(path.into()), ..Default::default() };
+                let mut m = msg(A, id, 5, "");
+                m.detail.media = Some(media);
+                s.insert(&m, false, false).unwrap();
+            }
+            s.live_in(new).unwrap();
+            let path = |id: &str| s.message(A, id).unwrap().unwrap().detail.media.unwrap().path.unwrap();
+            assert_eq!(s.face(A).unwrap().path.unwrap(), "F:\\Stick\\Tern\\data\\main\\avatars\\1-2-s.jpg");
+            // Not by way of `stickers`, which leaves out what is not there.
+            let sticker: String = s.db.lock().query_row("SELECT path FROM stickers", [], |r| r.get(0)).unwrap();
+            assert_eq!(sticker, "F:\\Stick\\Tern\\data\\main\\media\\cat.webp");
+            assert_eq!((path("1").as_str(), path("2").as_str()), ("F:\\Stick\\Tern\\data\\main\\media\\1.jpg", "E:\\Tern\\holiday.mp4"));
+            // And where nothing has moved, nothing changes.
+            s.live_in(new).unwrap();
+            assert_eq!(path("1"), "F:\\Stick\\Tern\\data\\main\\media\\1.jpg");
+        }
     }
 
     #[test]

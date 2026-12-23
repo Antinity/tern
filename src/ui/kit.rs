@@ -1049,10 +1049,23 @@ pub fn initials(name: &str) -> String {
     first.into_iter().chain(last.filter(|c| c.is_alphabetic())).flat_map(char::to_uppercase).collect()
 }
 
+/// Whether a picture can be shown, as far as that is known by now. One that cannot is as good as none: GPUI does
+/// not try it a second time.
+fn loads(path: &std::path::Path, window: &mut Window, cx: &mut App) -> bool {
+    !matches!(window.use_asset::<gpui::ImgResourceLoader>(&path.to_owned().into(), cx), Some(Err(_)))
+}
+
 impl RenderOnce for Avatar {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = cx.look();
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let discreet = cx.settings().discreet;
+        let mut path = self.path.clone().filter(|p| !discreet && loads(p, window, cx));
+        if path.is_none() && !discreet {
+            path = cx.hub().read(cx).face_of(&self.id).map(PathBuf::from).filter(|p| loads(p, window, cx));
+            if path.is_none() {
+                cx.hub().read(cx).miss_face(&self.id);
+            }
+        }
+        let look = cx.look();
         let (size, inner) = if self.ring.is_some() { (self.size, self.size - 7.) } else { (self.size, self.size) };
         let radius = look.avatar_radius(px(inner));
         let ink = look.person(&self.id, look.t.sidebar);
@@ -1075,14 +1088,11 @@ impl RenderOnce for Avatar {
                     _ => el.child(letters.clone()),
                 })
         };
-        if self.path.is_none() && !discreet {
-            cx.hub().read(cx).miss_face(&self.id);
-        }
-        let face = match self.path.as_ref().filter(|_| !discreet) {
+        let face = match path {
             Some(path) => {
                 let blank = fallback().into_any_element();
                 let blank = Cell::new(Some(blank));
-                img(path.clone())
+                img(path)
                     .size(px(inner))
                     .rounded(radius)
                     .object_fit(ObjectFit::Cover)

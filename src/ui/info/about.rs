@@ -91,6 +91,7 @@ impl Info {
         let t = cx.look().t.clone();
         let hub = cx.hub();
         let picture = self.chat.as_ref().and_then(|c| c.avatar.clone()).or_else(|| self.contact.as_ref().and_then(|c| c.avatar.clone()));
+        let picture = picture.map(|p| crate::wa::largest(&p));
         let may_edit = group.is_some_and(may_edit);
         let discreet = cx.settings().discreet;
         let face = {

@@ -168,6 +168,9 @@ fn run() -> anyhow::Result<()> {
             .show();
     }
     let backend_store = Arc::new(Store::open(&paths.archive())?);
+    if let Err(error) = backend_store.live_in(&paths.root) {
+        log::warn!("the archive could not follow its folder: {error}");
+    }
     let linked = args.demo || backend_store.get("me").is_some_and(|me| !me.is_empty());
     // The interface reads through its own connection, so a history import never makes it wait.
     let store = Arc::new(Store::open(&paths.archive())?);
