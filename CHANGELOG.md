@@ -43,8 +43,13 @@ What changed for people who use Tern. The format follows
 - The first import of your history continues where it stopped if you quit Tern while it runs.
 - Edits and deletions that arrive before the message they belong to are no longer lost.
 - Guessing the passcode of locked chats is slowed down after five wrong tries, as it already was for the lock.
+- Messages that arrive while you quit Tern are stored before it closes.
+- During focus hours, reactions and mentions stay quiet as well. Keywords and chats set to always notify still
+  come through.
+- Status, calls, starred messages and the search open in a narrow window while a chat is open.
 - Files of messages that were deleted or have disappeared are deleted as well.
-- A damaged archive no longer keeps Tern from starting. The old file is kept beside the new one.
+- A damaged archive no longer keeps Tern from starting, and settings that cannot be read are no longer replaced
+  by the defaults. The old files are kept.
 
 ## 0.1.0 - 2026-12-23
 

@@ -19,13 +19,13 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/dark.png">
-  <img src="docs/images/light.png" alt="Tern with a group chat open: the list of chats on the left, the conversation on the right">
+  <img src="docs/images/light.png" alt="Tern with a group chat open: a photo of a frog, the replies to it, and the list of chats on the left">
 </picture>
 
 Tern is for people who want WhatsApp on a PC without a browser engine, and who want to decide for themselves
 what it looks like. It links to your phone as a companion device, as WhatsApp Web does, and is one program
 file that draws its own window with [GPUI](https://crates.io/crates/gpui), the toolkit of the Zed editor.
-The 0.1.0 release has its window up in about 1.5 seconds and uses about 143 MB of private memory.
+The 0.1.0 build has its window up in about 1.5 seconds and uses about 143 MB of private memory.
 <!-- check: measure 0.2.0 the same way and replace both numbers and the version -->
 
 > [!IMPORTANT]
@@ -38,7 +38,7 @@ The 0.1.0 release has its window up in about 1.5 seconds and uses about 143 MB o
 
 Text with formatting and mentions, replies, edits, reactions, polls, contacts, places, stickers, photos,
 videos, files and voice messages all go both ways. Point at the reactions of a message and a card shows
-who chose what.
+who chose what. Groups can be made, joined and managed, from the invite link to who may write.
 
 A message can wait: right-click the send button to schedule it, or turn on Undo send and every text stays
 with you for 3, 5 or 10 seconds before it leaves. Tern can also remind you of a message later. Texts you
@@ -53,37 +53,36 @@ write often become snippets, which you call up with `/` and their shortcut.
 `Ctrl+K` goes to any chat or command. `Ctrl+Shift+F` searches every message on this computer and can narrow
 the results to photos, videos, documents or what you wrote yourself.
 
-Chats go into folders, favourites or the archive, and locked chats leave the list and ask for a passcode.
+Chats go into folders, favourites or the archive. Locked chats leave the list and open with your passcode.
 Each chat can have its own notification rule, its own look and a private note. It can show who writes most
 and when, and it can be exported as a web page, as plain text or as JSON.
 
 ### Call
 
-<img src="docs/images/call.png" align="right" width="300" alt="The small window of a call, with the picture of the other person and the buttons to mute and hang up">
+<img src="docs/images/call.png" align="right" width="300" alt="The small window of a video call, with a pug where the other person would be">
 
-Tern makes voice and video calls with one person, and voice calls in groups.
-<!-- check: a call on a real account, in both directions -->
-A call has a small window of its own that stays in front of the others while you go on working. Somebody who
-calls you appears in the same place, where you can answer, decline or reply with a message. Microphone,
-loudspeaker and camera are chosen in the settings.
+Tern makes voice and video calls with one person, and voice calls in groups. A call has a small window of its
+own that stays in front of the others while you go on working. Somebody who calls you appears in the same
+place, where you can answer, decline or reply with a message. Microphone, loudspeaker and camera are chosen
+in the settings. <!-- check: a call on a real account, in both directions -->
 
 <br clear="right">
 
 ### Fit in with Windows
 
 Tern stays in the tray when you close it, can start with Windows, puts the number of unread messages on the
-taskbar and sends Windows notifications. Mentions and keywords of your choice reach you from muted chats too,
-and focus hours keep everything else quiet. `Ctrl` with `+` or `-` zooms the whole interface between 70 and
-200 percent, and a narrow window shows the list and the conversation one at a time.
+taskbar and sends Windows notifications. Mentions and keywords of your choice reach you from muted chats too.
+During focus hours, only keywords and the chats you set to always notify do. `Ctrl` with `+` or `-` zooms the
+whole interface between 70 and 200 percent, and a narrow window shows the list or the conversation.
 
-<p align="center"><img src="docs/images/narrow.png" width="380" alt="A narrow window that shows only the conversation"></p>
+<p align="center"><img src="docs/images/narrow.png" width="380" alt="A narrow window that shows only a conversation, which has pink colours of its own"></p>
 
 A second account runs as a second Tern, with its own window, messages and settings. Add one from your
 profile picture, or start `tern.exe --profile name`.
 
 ## Make it yours
 
-Start from a style and take each part from another one, or set it yourself. These are the same chat:
+Start from a style, then take any part from another one or set it yourself. This is one chat in six styles:
 
 | | |
 |:---:|:---:|
@@ -129,12 +128,8 @@ are kept somewhere else, as described under [Privacy](#privacy).
 
 ### Try it without an account
 
-```powershell
-.\tern.exe --demo
-```
-
-opens a made-up account with chats, groups, files and a call history. Nothing in it is sent anywhere, so
-every button can be tried. All pictures on this page show this account; its people are invented.
+`tern.exe --demo` opens a made-up account with chats, groups, files and a call history. Nothing in it is sent
+anywhere, so every button can be tried. The pictures on this page show this account; its people are invented.
 
 ## Keyboard
 
@@ -157,14 +152,13 @@ every button can be tried. All pictures on this page show this account; its peop
 | Keys | |
 |---|---|
 | `Ctrl+Shift+N` | New group |
-| `Ctrl+Shift+I` | Chat info |
-| `Ctrl+E` | Archive chat <!-- check: in the message field Ctrl+E now makes text monospace --> |
+| `Ctrl+Shift+I`, `Ctrl+E` | Chat info, archive chat |
 | `Ctrl+Shift+M`, `P`, `U` | Mute chat, pin chat, mark as unread |
 | `Ctrl+1`, `2`, `3`, `4` | Chats, Status, Calls, Starred messages |
 | `Ctrl+,` | Settings |
 | `Ctrl+\` | Show or hide the chat list |
 | `Ctrl++`, `Ctrl+-`, `Ctrl+0` | Zoom in, zoom out, actual size |
-| `Ctrl+B`, `Ctrl+I`, `Ctrl+Shift+X` | Bold, italic, strikethrough |
+| `Ctrl+B`, `Ctrl+I`, `Ctrl+Shift+X`, `Ctrl+Shift+C` | Bold, italic, strikethrough, monospace |
 | `Esc` | Leave a reply, an edit or a search |
 | `Ctrl+Shift+L` | Lock Tern |
 | `Ctrl+Q` | Quit |
@@ -212,7 +206,7 @@ the other devices.
 
 **What Tern does not do.** Group calls have no video. There is one call at a time; a second one rings on your
 phone only. Channels are not shown. Your own status updates can only be text. Scheduled messages and reminders
-wait while Tern is not running; in the tray it is. The interface is in English, and there is no ARM build.
+need Tern to be running, if only in the tray. The interface is in English, and there is no build for ARM.
 
 ## Build from source
 
@@ -242,7 +236,6 @@ to the archive first; the interface is then told what changed and reads it from 
 | `src/call` | Microphone, loudspeaker, echo cancelling and camera |
 | `src/ui` | The screens. `kit.rs` has the widgets and the grid they stand on |
 | `src/theme.rs`, `src/motion.rs` | Every choice of the studio, and what it leads to |
-| `src/emoji.rs` | The emoji sets, and drawing them |
 | `src/shots.rs` | Plays a script against the interface and takes pictures, for development |
 
 [docs/PLAN.md](docs/PLAN.md) goes into the architecture and [docs/DESIGN.md](docs/DESIGN.md) into the design
