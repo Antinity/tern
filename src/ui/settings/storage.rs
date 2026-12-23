@@ -7,6 +7,7 @@ use gpui::{AnyElement, App, AppContext, Context, IntoElement, ParentElement, Sty
 use super::SettingsPane;
 use crate::hub::{ActiveHub, HubEvent};
 use crate::model::*;
+use crate::settings::ActiveSettings;
 use crate::theme::ActiveLook;
 use crate::ui::fmt::plural;
 use crate::ui::kit::*;
@@ -24,6 +25,32 @@ pub struct Usage {
 
 /// Rows shown before "and more"; beyond this the bars say nothing.
 const ROWS: usize = 40;
+
+/// One row of the list: the chats it stands for and what their files take.
+#[derive(Debug, PartialEq)]
+struct Pile {
+    chats: Vec<String>,
+    size: u64,
+    files: u32,
+    locked: bool,
+}
+/// Chats behind the passcode share a row, so that nothing here says who they are with.
+fn piles(all: &[(String, u64, u32)], locked: impl Fn(&str) -> bool) -> Vec<Pile> {
+    let mut out: Vec<Pile> = vec![];
+    for (chat, size, files) in all {
+        let hidden = locked(chat);
+        match out.iter_mut().find(|p| hidden && p.locked) {
+            Some(p) => {
+                p.chats.push(chat.clone());
+                p.size += size;
+                p.files += files;
+            }
+            None => out.push(Pile { chats: vec![chat.clone()], size: *size, files: *files, locked: hidden }),
+        }
+    }
+    out.sort_by_key(|p| std::cmp::Reverse(p.size));
+    out
+}
 
 /// The archive with the two files SQLite keeps beside it.
 fn archive_size(root: &Path) -> u64 {
@@ -63,22 +90,26 @@ impl SettingsPane {
         .detach();
     }
 
-    fn clear(&mut self, chat: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Lets go of the files of some chats, or of all of them.
+    fn clear(&mut self, chats: Option<Vec<String>>, window: &mut Window, cx: &mut Context<Self>) {
         if self.storage.clearing.is_some() {
             return;
         }
-        self.storage.clearing = Some(chat.clone().unwrap_or_default());
+        self.storage.clearing = Some(chats.as_ref().and_then(|c| c.first().cloned()).unwrap_or_default());
         cx.notify();
         let (store, root) = {
             let hub = cx.hub();
             let h = hub.read(cx);
             (h.store.clone(), h.root.clone())
         };
-        let touched: Vec<String> = match &chat {
-            Some(c) => vec![c.clone()],
+        let touched: Vec<String> = match &chats {
+            Some(chats) => chats.clone(),
             None => self.storage.chats.iter().flatten().map(|c| c.0.clone()).collect(),
         };
-        let work = cx.background_spawn(async move { store.release_media(chat.as_deref()).map(|paths| delete_files(paths, &root)) });
+        let work = cx.background_spawn(async move {
+            let which: Vec<Option<&str>> = chats.as_ref().map_or_else(|| vec![None], |c| c.iter().map(|c| Some(c.as_str())).collect());
+            which.into_iter().try_fold(0, |n, chat| store.release_media(chat).map(|paths| n + delete_files(paths, &root)))
+        });
         cx.spawn_in(window, async move |this, cx| {
             let done = work.await;
             this.update_in(cx, |this, window, cx| {
@@ -159,27 +190,37 @@ impl SettingsPane {
                 list = list.row(empty("hard-drives", "No files here", "Photos, videos and documents you download show up here by chat.", cx).h(px(180.)))
             }
             Some(rows) => {
-                let most = rows.first().map_or(1, |r| r.1).max(1);
                 let h = hub.read(cx);
-                for (i, (jid, size, n)) in rows.iter().take(ROWS).enumerate() {
-                    let name = if jid == STATUS_CHAT { "Status updates".to_owned() } else { h.name(jid) };
-                    let shown = private(&name, cx);
-                    let face = h.chat(jid).and_then(|c| c.avatar.clone());
-                    let (view, chat, amount) = (view.clone(), jid.clone(), human_size(*size));
+                let guarded = cx.settings().lock_code.is_some();
+                let rows = piles(rows, |jid| guarded && h.chat(jid).is_some_and(|c| c.locked));
+                let most = rows.first().map_or(1, |r| r.size).max(1);
+                for (i, Pile { chats, size, files, locked }) in rows.iter().take(ROWS).enumerate() {
+                    let jid = &chats[0];
+                    // What is not a person or a group has a sign where the others have a face.
+                    let (shown, face) = match () {
+                        _ if *locked => ("Locked chats".to_owned(), sign("lock-key", cx)),
+                        _ if jid == STATUS_CHAT => ("Status updates".to_owned(), sign("circle-dashed", cx)),
+                        _ => {
+                            let name = h.name(jid);
+                            let face = h.chat(jid).and_then(|c| c.avatar.clone());
+                            (private(&name, cx), avatar(jid, &name, face.as_deref(), FACE).into_any_element())
+                        }
+                    };
+                    let (view, chats, amount) = (view.clone(), chats.clone(), human_size(*size));
                     let ask = shown.clone();
                     list = list.row(
                         row()
                             .px(px(14.))
                             .py(px(9.))
                             .gap(px(12.))
-                            .child(avatar(jid, &name, face.as_deref(), 36.))
+                            .child(face)
                             .child(
                                 grow()
                                     .child(
                                         row()
                                             .gap(px(8.))
                                             .child(grow().overflow_hidden().whitespace_nowrap().text_ellipsis().child(words(shown)))
-                                            .child(div().flex_none().text_size(px(12.)).text_color(t.text2).child(format!("{amount}, {}", plural(*n as usize, "file")))),
+                                            .child(div().flex_none().text_size(px(12.)).text_color(t.text2).child(format!("{amount}, {}", plural(*files as usize, "file")))),
                                     )
                                     .child(
                                         div().mt(px(6.)).h(px(4.)).w_full().rounded(px(2.)).bg(t.field).child(
@@ -192,7 +233,7 @@ impl SettingsPane {
                                     .small()
                                     .busy(busy.as_deref() == Some(jid))
                                     .disabled(busy.is_some())
-                                    .on_click(move |_, window, cx| confirm_clear(view.clone(), Some(chat.clone()), &format!("{amount} from {ask}"), window, cx)),
+                                    .on_click(move |_, window, cx| confirm_clear(view.clone(), Some(chats.clone()), &format!("{amount} from {ask}"), window, cx)),
                             ),
                     );
                 }
@@ -216,14 +257,21 @@ impl SettingsPane {
     }
 }
 
-fn confirm_clear(view: gpui::WeakEntity<SettingsPane>, chat: Option<String>, what: &str, window: &mut Window, cx: &mut App) {
+const FACE: f32 = 36.;
+fn sign(glyph: &str, cx: &App) -> AnyElement {
+    let look = cx.look();
+    let disc = div().flex().flex_none().items_center().justify_center().size(px(FACE)).rounded(look.avatar_radius(px(FACE))).bg(look.t.field);
+    disc.child(icon(glyph, 18., look.t.text2)).into_any_element()
+}
+
+fn confirm_clear(view: gpui::WeakEntity<SettingsPane>, chats: Option<Vec<String>>, what: &str, window: &mut Window, cx: &mut App) {
     nav::confirm(
         "Delete these files?",
         format!("This removes {what} from this computer. The messages stay. Files your phone no longer has cannot be downloaded again."),
         "Delete files",
         move |window, cx| {
-            let chat = chat.clone();
-            view.update(cx, |this, cx| this.clear(chat, window, cx)).ok();
+            let chats = chats.clone();
+            view.update(cx, |this, cx| this.clear(chats, window, cx)).ok();
         },
         window,
         cx,
@@ -233,6 +281,16 @@ fn confirm_clear(view: gpui::WeakEntity<SettingsPane>, chat: Option<String>, wha
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn locked_chats_are_one_row_without_names() {
+        let all = [("a".to_owned(), 90, 3), ("b".to_owned(), 60, 2), ("c".to_owned(), 50, 1), ("d".to_owned(), 5, 1)];
+        let open = piles(&all, |_| false);
+        assert_eq!(open.iter().map(|p| p.chats.len()).collect::<Vec<_>>(), [1, 1, 1, 1]);
+        let some = piles(&all, |c| c == "b" || c == "c");
+        assert_eq!(some[0], Pile { chats: vec!["b".into(), "c".into()], size: 110, files: 3, locked: true }, "together they are the largest");
+        assert_eq!(some[1..].iter().map(|p| p.chats[0].as_str()).collect::<Vec<_>>(), ["a", "d"]);
+    }
 
     #[test]
     fn only_files_of_tern_are_deleted() {
