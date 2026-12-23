@@ -123,6 +123,7 @@ impl Shell {
                 this.remember_place(window, cx)
             }),
         ];
+        update::follow(window, cx);
         let lock = cx.settings().lock_code.is_some().then(|| cx.new(|cx| Lock::new(window, cx)));
         hub.update(cx, |h, _| h.locked = lock.is_some());
         // Locks after a while without input, checked often enough to feel exact.
@@ -392,6 +393,19 @@ impl Shell {
         cx.notify();
     }
 
+    /// Files, a recording or a change to a message, which would be lost if Tern closed now.
+    pub fn has_unsent(&self, cx: &App) -> bool {
+        self.chat.iter().chain(&self.aside).any(|c| c.read(cx).is_busy(cx))
+    }
+
+    /// For how long nobody has touched anything, if something may open by itself at all: not during a call, over
+    /// unfinished work, the lock or another layer, and not where nobody sees it.
+    pub fn idle(&self, window: &Window, cx: &App) -> Option<Duration> {
+        let free = self.lock.is_none() && self.onboarding.is_none() && !COVERED.get();
+        let calm = !self.has_unsent(cx) && cx.hub().read(cx).call.is_none();
+        (free && calm && crate::platform::is_visible(window)).then(|| self.last_input.elapsed())
+    }
+
     fn current(&self, cx: &App) -> Option<std::sync::Arc<Chat>> {
         let jid = self.chat.as_ref()?.read(cx).jid().to_owned();
         cx.hub().read(cx).chat(&jid)
@@ -561,7 +575,11 @@ impl Render for Shell {
             NavStyle::Labels => WIDE_RAIL,
             NavStyle::Bottom => 0.,
         };
-        let room = f32::from(window.viewport_size().width) - rail_width - if show_list { width + 1. } else { 0. };
+        let view = f32::from(window.viewport_size().width);
+        let room = view - rail_width - if show_list { width + 1. } else { 0. };
+        // A new version is offered below the list, or on the rail while there is none.
+        let strip = if show_list { update::strip(if narrow { view - rail_width } else { width }, window, cx) } else { None };
+        let on_rail = if settings { super::settings::icons_only(window, cx) } else { !show_list };
         // Where both do not fit, the panel takes the place of the conversation until it is closed.
         let instead = info.is_some() && room < TALK + PANEL;
         self.covered = instead;
@@ -673,7 +691,7 @@ impl Render for Shell {
                 div()
                     .size_full()
                     .flex()
-                    .when(nav != NavStyle::Bottom, |el| el.child(rail(nav == NavStyle::Labels, cx)))
+                    .when(nav != NavStyle::Bottom, |el| el.child(rail(nav == NavStyle::Labels, on_rail, cx)))
                     .when(show_list, |el| {
                         el.child(
                             col()
@@ -682,6 +700,7 @@ impl Render for Shell {
                                 .map(|el| if narrow { el.flex_1().min_w_0() } else { el.w(px(width)) })
                                 .bg(t.sidebar)
                                 .child(div().flex_1().min_h_0().child(self.list_column()))
+                                .children(strip)
                                 .children(bottom_bar(cx)),
                         )
                         .when(!narrow, |el| {
@@ -898,7 +917,8 @@ fn nav_button((to, glyph, label, badge): (Pane, &str, &'static str, u32), wide: 
         .into_any_element()
 }
 
-fn rail(wide: bool, cx: &App) -> impl IntoElement {
+/// `news` is whether a new version is offered here.
+fn rail(wide: bool, news: bool, cx: &App) -> impl IntoElement {
     let look = cx.look();
     let mut t = look.t.clone();
     for_rail(&mut t);
@@ -930,6 +950,7 @@ fn rail(wide: bool, cx: &App) -> impl IntoElement {
                 .px(side)
                 .pb(px((FOOT - 40.) / 2.))
                 .gap(px(BEAT - 40.))
+                .children(update::on_rail(wide, cx).filter(|_| news))
                 .child(nav_button((Pane::Settings, "gear-six", "Settings", 0), wide, true, cx))
                 .child(me_button(&me.jid, &me.name, face.as_deref(), wide, &t, cx)),
         )

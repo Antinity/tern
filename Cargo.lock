@@ -7476,7 +7476,10 @@ dependencies = [
 name = "tern-setup"
 version = "1.1.0"
 dependencies = [
+ "base64 0.23.1",
  "embed-resource",
+ "ring",
+ "serde_json",
  "windows 0.62.2",
 ]
 

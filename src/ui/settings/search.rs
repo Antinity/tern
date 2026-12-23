@@ -127,6 +127,8 @@ pub const INDEX: &[Entry] = &[
     e(Shortcuts, 0, "Your own keys", "change customise rebind reset shortcuts hotkeys"),
     e(Shortcuts, 1, "Keyboard shortcuts", "keys hotkeys"),
     e(About, 0, "Version", "tern unofficial"),
+    e(About, 0, "Look for updates", "new version upgrade automatic download github"),
+    e(About, 0, "Check now", "updates new version upgrade latest"),
     e(About, 1, concat!("Made by ", env!("CARGO_PKG_AUTHORS")), "author maker developer contributor"),
     e(About, 1, "Source code", "github repository"),
     e(About, 1, "Report a problem", "bug issue feedback github suggest"),
@@ -208,7 +210,7 @@ mod tests {
 
     #[test]
     fn every_row_of_every_page_can_be_found() {
-        let pages: [(&[Section], &str); 8] = [
+        let pages: [(&[Section], &str); 9] = [
             (&[Account, Chats, Notifications, About], include_str!("general.rs")),
             (&[Appearance], include_str!("studio.rs")),
             (&[Appearance], include_str!("motion.rs")),
@@ -217,6 +219,7 @@ mod tests {
             (&[Calls], include_str!("calls.rs")),
             (&[Privacy], include_str!("privacy.rs")),
             (&[Storage], include_str!("storage.rs")),
+            (&[About], include_str!("../update.rs")),
         ];
         let mut seen = 0;
         for (sections, source) in pages {
@@ -240,7 +243,7 @@ mod tests {
         for (typed, wanted) in [
             ("ghost", "Ghost mode"), ("quiet", "Focus hours"), ("ringtone", "Ringtone"), ("webcam", "Camera"), ("twemoji", "Emoji"),
             ("bezier", "Your curve"), ("mp3", "Your own ringtone"), ("zoom", "Interface size"), ("dark", "Light or dark"), ("logo", "App icon"),
-            ("colours", "Palette"), ("licence", "Open source"),
+            ("colours", "Palette"), ("licence", "Open source"), ("upgrade", "Look for updates"),
         ] {
             assert!(find(typed).iter().any(|e| e.label == wanted), "{typed} does not find {wanted}");
         }

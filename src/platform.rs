@@ -412,7 +412,8 @@ impl Instance {
 /// content or none, beside the program.
 pub static PORTABLE: LazyLock<Option<PathBuf>> = LazyLock::new(|| portable_data(&std::env::current_exe().ok()?));
 
-fn portable_data(exe: &Path) -> Option<PathBuf> {
+/// The same for a Tern that is somewhere else, such as the one that is being updated.
+pub fn portable_data(exe: &Path) -> Option<PathBuf> {
     let folder = exe.parent()?;
     folder.join("portable").is_file().then(|| folder.join("data"))
 }

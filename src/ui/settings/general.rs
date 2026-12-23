@@ -482,6 +482,7 @@ impl SettingsPane {
                     .text_color(t.text2)
                     .child("Tern is an independent client. It is not made by, affiliated with or endorsed by WhatsApp or Meta. Using unofficial clients can put an account at risk."),
             );
+        let head = col().gap(px(24.)).child(head).child(crate::ui::update::about(cx));
         let project = section("Project", cx)
             .row(link("maker", "user", concat!("Made by ", env!("CARGO_PKG_AUTHORS")), PROFILE.trim_start_matches("https://"), PROFILE.into(), cx))
             .row(link("source", "github-logo", "Source code", SOURCE.trim_start_matches("https://"), SOURCE.into(), cx))
