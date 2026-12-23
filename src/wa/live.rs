@@ -5,6 +5,7 @@
 //! it finds is written to the store too, and an event tells the interface to look again.
 
 mod actions;
+mod calls;
 mod history;
 mod incoming;
 mod media;
@@ -45,8 +46,10 @@ type LibraryEvent = (u64, Arc<Event>, Arc<Client>);
 struct State {
     qr: Option<String>,
     code: Option<String>,
-    /// Ringing calls: who rang and who created the call, as the server names them.
-    calls: HashMap<String, Ring>,
+    /// The call that is shown.
+    call: Option<calls::Running>,
+    /// Calls that came during another one and ring on the phone only, by their id.
+    elsewhere: HashMap<String, CallEntry>,
     /// Chats waiting for older messages from the phone, with the request's serial.
     older: HashMap<String, u64>,
     serial: u64,
@@ -55,12 +58,6 @@ struct State {
     reads: Vec<(String, String, String)>,
     /// A problem that retrying will not solve; keeps its text on screen.
     fatal: bool,
-}
-
-struct Ring {
-    from: Jid,
-    creator: Jid,
-    entry: CallEntry,
 }
 
 struct Live {
@@ -262,7 +259,8 @@ impl Live {
             .await?)
     }
 
-    async fn stop(&self, bot: Option<BotHandle>) {
+    async fn stop(self: &Arc<Self>, bot: Option<BotHandle>) {
+        self.abandon_call().await;
         self.online.store(false, Ordering::Relaxed);
         *self.client.write() = None;
         if let Some(bot) = bot

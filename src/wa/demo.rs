@@ -1,8 +1,9 @@
 //! An offline account: the same commands and events as the real one, answered from a script.
 //!
-//! `TERN_DEMO_STILL=1` keeps everybody quiet, `TERN_DEMO_CALL=1` lets the phone ring once and
-//! `TERN_DEMO_PAIRING=1` stops at the pairing screen with an empty archive.
+//! `TERN_DEMO_STILL=1` keeps everybody quiet, `TERN_DEMO_CALL=1` lets the phone ring once (`video` for a
+//! video call) and `TERN_DEMO_PAIRING=1` stops at the pairing screen with an empty archive.
 
+mod calls;
 mod media;
 mod seed;
 
@@ -33,11 +34,17 @@ const PRIVACY: [(&str, &str); 7] = [
 ];
 const CALLER: &str = "DEMORING";
 
+#[derive(Clone, Copy, PartialEq)]
+enum Ring {
+    Voice,
+    Video,
+}
+
 /// Knobs from the environment, passed in so tests do not depend on it.
 #[derive(Clone, Copy, Default)]
 struct Mode {
     still: bool,
-    call: bool,
+    call: Option<Ring>,
     pairing: bool,
 }
 
@@ -58,12 +65,13 @@ struct State {
     links: HashMap<String, String>,
     /// Chats where somebody is already writing an answer.
     answering: HashSet<String>,
-    ringing: bool,
+    call: Option<calls::Running>,
 }
 
 pub async fn run(store: Arc<Store>, events: Events, rx: Commands) {
     let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty() && v != "0");
-    let mode = Mode { still: set("TERN_DEMO_STILL"), call: set("TERN_DEMO_CALL"), pairing: set("TERN_DEMO_PAIRING") };
+    let call = set("TERN_DEMO_CALL").then(|| if std::env::var("TERN_DEMO_CALL").is_ok_and(|v| v == "video") { Ring::Video } else { Ring::Voice });
+    let mode = Mode { still: set("TERN_DEMO_STILL"), call, pairing: set("TERN_DEMO_PAIRING") };
     serve(store, events, rx, mode, std::env::temp_dir().join("tern-demo")).await
 }
 
@@ -93,8 +101,8 @@ async fn serve(store: Arc<Store>, events: Events, mut rx: Commands, mode: Mode, 
         demo.events.emit(Event::Connection(Connection::Online));
         demo.events.emit(Event::Me(demo.me()));
         demo.events.emit(Event::Chats);
-        if mode.call {
-            demo.clone().ring();
+        if let Some(ring) = mode.call {
+            demo.ring(ring == Ring::Video);
         }
     }
 
@@ -324,30 +332,6 @@ impl Demo {
         });
     }
 
-    fn ring(self: Arc<Self>) {
-        let from = self.script.people.get("noor").map(|p| (p.jid.clone(), p.name.clone())).unwrap_or_default();
-        self.later(6., move |demo| {
-            demo.state.lock().ringing = true;
-            demo.events.emit(Event::Call(Call::incoming(CALLER.into(), from.0, from.1, false)));
-            demo.later(30., |demo| demo.hang_up());
-            Ok(())
-        });
-    }
-
-    fn hang_up(&self) -> Result<()> {
-        if !std::mem::take(&mut self.state.lock().ringing) {
-            return Ok(());
-        }
-        self.events.emit(Event::CallGone(CALLER.into()));
-        let Some(noor) = self.script.people.get("noor") else { return Ok(()) };
-        let mut m = self.draft(&noor.jid, Kind::Call, "Missed voice call")?;
-        (m.sender, m.from_me) = (noor.jid.clone(), false);
-        self.store.insert(&m, false, false)?;
-        self.store.log_call(&CallEntry { id: m.id, chat: m.chat, ts: m.ts, video: false, from_me: false, missed: true })?;
-        self.changed(&noor.jid);
-        Ok(())
-    }
-
     fn send_due(self: &Arc<Self>) -> Result<()> {
         for due in self.store.scheduled()?.into_iter().filter(|s| s.at <= now()) {
             if self.store.take_scheduled(due.id)? {
@@ -360,7 +344,8 @@ impl Demo {
     fn handle(self: &Arc<Self>, command: Command) -> Result<()> {
         let store = &self.store;
         match command {
-            Command::Policy(_) | Command::Typing { .. } | Command::Played { .. } | Command::Shutdown => {}
+            Command::Policy(policy) => crate::call::prefer(policy.calls),
+            Command::Typing { .. } | Command::Played { .. } | Command::Shutdown => {}
             Command::PairWithPhone(_) => self.pairing(Some("TERN2468".into())),
             Command::Reconnect if self.mode.pairing => self.pairing(None),
             Command::Reconnect => {
@@ -582,8 +567,11 @@ impl Demo {
                 store.set("demo_privacy", &serde_json::to_string(&list)?)?;
                 self.events.emit(Event::Privacy(list));
             }
-            Command::Call { .. } | Command::AnswerCall { .. } | Command::HangUp(_) | Command::MuteCall { .. } | Command::CameraCall { .. } => {}
-            Command::RejectCall(_) => self.hang_up()?,
+            Command::Call { chat, video } => self.place_call(chat, video)?,
+            Command::AnswerCall { id, video } => self.answer_call(&id, video),
+            Command::RejectCall(id) | Command::HangUp(id) => self.end_call(&id)?,
+            Command::MuteCall { id, on } => self.mute_call(&id, on),
+            Command::CameraCall { id, on } => self.camera_call(&id, on),
         }
         Ok(())
     }
@@ -1017,7 +1005,7 @@ mod tests {
         let store = Arc::new(Store::open(std::path::Path::new(":memory:")).unwrap());
         let (tx, rx) = unbounded_channel();
         let (etx, events) = async_channel::unbounded();
-        let worker = tokio::spawn(serve(store.clone(), Events(etx), rx, Mode { call: true, ..Default::default() }, dir.clone()));
+        let worker = tokio::spawn(serve(store.clone(), Events(etx), rx, Mode { call: Some(Ring::Voice), ..Default::default() }, dir.clone()));
         wait(&events, |e| *e == Event::Connection(Connection::Online)).await;
         let script = Script::read(now());
         let (daniel, noor, lena) = (&script.people["daniel"].jid, &script.people["noor"].jid, &script.people["lena"].jid);
@@ -1037,13 +1025,60 @@ mod tests {
         tx.send(Command::RejectCall(id)).unwrap();
         wait(&events, |e| matches!(e, Event::CallGone(_))).await;
         wait(&events, |e| *e == Event::Messages(noor.clone())).await;
-        assert!(store.calls().unwrap()[0].missed);
+        assert!(!store.calls().unwrap()[0].missed, "I declined it, so I did not miss it");
 
         let photo = store.gallery(noor, &[Kind::Image], 1).unwrap().pop().unwrap();
         tx.send(Command::Forward { from: noor.clone(), ids: vec![photo.id], to: vec![lena.clone()] }).unwrap();
         wait(&events, |e| *e == Event::Messages(lena.clone())).await;
         let copy = store.page_before(lena, None, 1).unwrap().pop().unwrap();
         assert!(copy.detail.forwarded && copy.has_thumb && copy.detail.media.as_ref().unwrap().path != photo.detail.media.unwrap().path);
+        drop(tx);
+        worker.await.unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_call_is_placed_talked_in_and_ended() {
+        let dir = folder("call");
+        let store = Arc::new(Store::open(std::path::Path::new(":memory:")).unwrap());
+        let (tx, rx) = unbounded_channel();
+        let (etx, events) = async_channel::unbounded();
+        let mode = Mode { still: true, ..Default::default() };
+        let worker = tokio::spawn(serve(store.clone(), Events(etx), rx, mode, dir.clone()));
+        wait(&events, |e| *e == Event::Connection(Connection::Online)).await;
+        let yuki = Script::read(now()).people["yuki"].jid.clone();
+        tx.send(Command::Call { chat: yuki.clone(), video: true }).unwrap();
+        let mut steps = vec![];
+        let call = loop {
+            if let Event::Call(c) = wait(&events, |e| matches!(e, Event::Call(_))).await {
+                assert!(c.chat == yuki && !c.incoming && c.camera);
+                steps.push(c.phase.clone());
+                if matches!(c.phase, CallPhase::Active { .. }) {
+                    break c;
+                }
+            }
+        };
+        assert_eq!(steps[..3], [CallPhase::Calling { rings: false }, CallPhase::Calling { rings: true }, CallPhase::Connecting]);
+        assert!(call.peer_camera);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while crate::call::theirs().is_none() || crate::call::mine().is_none() || crate::call::levels().1 == 0. {
+                sleep(seconds(0.05)).await;
+            }
+        })
+        .await
+        .expect("both pictures and the level");
+        // A second call has to wait.
+        tx.send(Command::Call { chat: yuki.clone(), video: false }).unwrap();
+        wait(&events, |e| matches!(e, Event::Error(_))).await;
+        tx.send(Command::MuteCall { id: call.id.clone(), on: true }).unwrap();
+        wait(&events, |e| matches!(e, Event::Call(c) if c.muted)).await;
+        tx.send(Command::CameraCall { id: call.id.clone(), on: false }).unwrap();
+        wait(&events, |e| matches!(e, Event::Call(c) if !c.camera)).await;
+        tx.send(Command::HangUp(call.id.clone())).unwrap();
+        wait(&events, |e| matches!(e, Event::Call(c) if c.phase == CallPhase::Ended("Call ended".into()))).await;
+        wait(&events, |e| *e == Event::CallGone(call.id.clone())).await;
+        let logged = &store.calls().unwrap()[0];
+        assert!(logged.chat == yuki && logged.from_me && logged.video && !logged.missed);
         drop(tx);
         worker.await.unwrap();
         std::fs::remove_dir_all(dir).unwrap();
