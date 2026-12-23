@@ -9,7 +9,7 @@ use crate::model::*;
 use crate::settings::{ActiveSettings, change};
 use crate::theme::ActiveLook;
 use crate::ui::kit::*;
-use crate::ui::nav::{self, Menu};
+use crate::ui::nav::Menu;
 use crate::wa::Command;
 
 /// WhatsApp's name of each account-wide rule, ours, and the values it takes.

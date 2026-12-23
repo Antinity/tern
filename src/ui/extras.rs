@@ -121,11 +121,11 @@ impl Render for ChatLookDialog {
                 .into_any_element()
         });
         let shapes: Vec<_> = shapes.collect();
-        let papers = Wallpaper::ALL.iter().enumerate().map(|(i, &w)| {
-            let picture = wallpaper_tile(w, &look, look.a.wallpaper_image.as_deref(), w, HIGH).into_any_element();
-            option(("paper", i), w.label(), self.over.wallpaper == Some(w), picture, cx).on_click(cx.listener(move |this, _, window, cx| {
-                if w != Wallpaper::Image {
-                    return this.set(cx, |o| (o.wallpaper, o.wallpaper_image) = ((o.wallpaper != Some(w)).then_some(w), None));
+        let papers = Wallpaper::ALL.iter().enumerate().map(|(i, &paper)| {
+            let picture = wallpaper_tile(paper, &look, look.a.wallpaper_image.as_deref(), w, HIGH).into_any_element();
+            option(("paper", i), paper.label(), self.over.wallpaper == Some(paper), picture, cx).on_click(cx.listener(move |this, _, window, cx| {
+                if paper != Wallpaper::Image {
+                    return this.set(cx, |o| (o.wallpaper, o.wallpaper_image) = ((o.wallpaper != Some(paper)).then_some(paper), None));
                 }
                 let view = cx.entity().downgrade();
                 let picked = move |path: String, _: &mut Window, cx: &mut App| {
