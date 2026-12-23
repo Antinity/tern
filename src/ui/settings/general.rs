@@ -598,11 +598,11 @@ fn slash_field(input: &gpui::Entity<InputState>, cx: &App) -> gpui::Div {
         .h(px(STRIP))
         .w_full()
         .pl(px(10.))
-        .rounded(px(9.))
+        .rounded(px(8.))
         .bg(t.field)
         .text_size(px(13.))
         .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_color(t.accent_ink).child("/"))
-        .child(grow().child(Input::new(input).appearance(false).bordered(false).pl(px(1.))))
+        .child(grow().child(Input::new(input).appearance(false).bordered(false).px_0().pl(px(1.)).text_size(px(13.)).line_height(px(18.))))
 }
 
 fn choose_reaction(slot: usize, at: gpui::Bounds<gpui::Pixels>, window: &mut Window, cx: &mut App) {
