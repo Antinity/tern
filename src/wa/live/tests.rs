@@ -67,6 +67,7 @@ async fn fixture(name: &str) -> Fixture {
         client: RwLock::new(None),
         online: AtomicBool::new(false),
         trouble: AtomicBool::new(false),
+        warned: AtomicBool::new(false),
         network: AtomicBool::new(true),
         front: AtomicBool::new(false),
         me: RwLock::new(Me { jid: ME.into(), ..Default::default() }),
@@ -166,7 +167,10 @@ async fn messages_are_acknowledged_only_once_they_are_stored() {
     assert_eq!(f.message(MAYA, "A").text, "hi");
     let broken = archive_of(&f);
     broken.execute_batch("ALTER TABLE messages RENAME TO gone").unwrap();
+    f.drain();
     assert!(offer("B").await.is_err(), "the server must keep what could not be stored");
+    assert!(offer("B").await.is_err());
+    assert_eq!(f.drain().iter().filter(|e| matches!(e, Out::Error(_))).count(), 1, "said once");
     broken.execute_batch("ALTER TABLE gone RENAME TO messages").unwrap();
     assert!(offer("B").await.is_ok());
     // After logging out nothing of the old account is stored any more.

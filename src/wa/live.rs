@@ -101,6 +101,8 @@ struct Live {
     online: AtomicBool,
     /// The archive refused a read or a write since this was last looked at.
     trouble: AtomicBool,
+    /// The person has been told that messages cannot be stored.
+    warned: AtomicBool,
     /// Names could be looked up at the last try.
     network: AtomicBool,
     /// Tern's window is in front.
@@ -168,6 +170,7 @@ pub async fn run(
         client: RwLock::new(None),
         online: AtomicBool::new(false),
         trouble: AtomicBool::new(false),
+        warned: AtomicBool::new(false),
         network: AtomicBool::new(true),
         front: AtomicBool::new(false),
         me: RwLock::new(me.clone()),
@@ -309,8 +312,13 @@ impl Live {
         for message in batch {
             self.on_message(message, !message.info.is_offline, client);
         }
-        if !self.trouble.load(Ordering::Relaxed) {
+        let stored = !self.trouble.load(Ordering::Relaxed);
+        if stored {
             let _ = done.send(());
+        }
+        // Once, until it works again.
+        if !self.warned.swap(!stored, Ordering::Relaxed) && !stored {
+            self.emit(Out::Error("New messages cannot be saved. Make room on the disk, then reconnect to get them.".into()));
         }
     }
 
