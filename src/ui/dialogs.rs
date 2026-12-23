@@ -66,9 +66,9 @@ pub fn location(chat: String, window: &mut Window, cx: &mut App) {
 pub fn new_status(window: &mut Window, cx: &mut App) {
     nav::dialog(compose::status(window, cx), window, cx)
 }
-/// Sends `text` later; asks for the time.
-pub fn schedule(chat: String, text: String, window: &mut Window, cx: &mut App) {
-    nav::dialog(later::schedule(chat, text, window, cx), window, cx)
+/// Sends what was written later; asks for the time.
+pub fn schedule(written: crate::model::Written, window: &mut Window, cx: &mut App) {
+    nav::dialog(later::schedule(written, window, cx), window, cx)
 }
 /// Reminds about a message at a chosen time.
 pub fn remind(chat: String, id: String, window: &mut Window, cx: &mut App) {

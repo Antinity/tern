@@ -13,7 +13,7 @@ use gpui::{App, AppContext, Context, Entity, EventEmitter, Global, Task};
 use crate::audio::{self, Player};
 use crate::model::*;
 use crate::settings::ActiveSettings;
-use crate::store::{Flag, Store};
+use crate::store::{Flag, Store, name_mentions};
 use crate::theme::ChatLook;
 use crate::wa::{Backend, Command, Event, Policy, Upload};
 
@@ -50,8 +50,7 @@ pub enum HubEvent {
 /// A sent message inside its undo window.
 pub struct Held {
     pub token: u64,
-    pub chat: String,
-    pub text: String,
+    pub written: Written,
     command: Command,
     _timer: Task<()>,
 }
@@ -250,12 +249,13 @@ impl Hub {
     pub fn send_text(&mut self, chat: &str, text: String, quote: Option<String>, mentions: Vec<String>, cx: &mut Context<Self>) {
         let s = cx.settings();
         let (hold, preview) = (s.undo_send, s.link_previews);
-        let command = Command::Send { chat: chat.to_owned(), text: text.clone(), quote, mentions, preview };
-        self.set_draft(chat, "", cx);
+        self.set_draft(chat, "", None, cx);
         if hold == 0 {
-            self.send(command);
+            self.send(Command::Send { chat: chat.to_owned(), text, quote, mentions, preview });
             return;
         }
+        let written = self.written(chat, &text, &mentions, quote.clone());
+        let command = Command::Send { chat: chat.to_owned(), text, quote, mentions, preview };
         let token = self.next_token;
         self.next_token += 1;
         let wait = Duration::from_secs(hold as u64);
@@ -263,8 +263,18 @@ impl Hub {
             cx.background_executor().timer(wait).await;
             this.update(cx, |hub, cx| hub.release(token, cx)).ok();
         });
-        self.held.push(Held { token, chat: chat.to_owned(), text, command, _timer: timer });
+        self.held.push(Held { token, written, command, _timer: timer });
         cx.emit(HubEvent::Held(token));
+    }
+
+    /// The reverse of what a composer does when it sends: people get their names back.
+    fn written(&self, chat: &str, text: &str, mentions: &[String], quote: Option<String>) -> Written {
+        // The composer names people as the list of the group does.
+        let members = self.groups.get(chat).map(|g| g.members.as_slice()).unwrap_or_default();
+        let name = |jid: &String| members.iter().find(|m| m.jid == *jid).map_or_else(|| self.name(jid), |m| m.name.clone());
+        let people: Vec<(String, String)> = mentions.iter().map(|jid| (name(jid), jid.clone())).collect();
+        let named: Vec<_> = people.iter().map(|(name, jid)| (user_of(jid).to_owned(), name.clone())).collect();
+        Written { chat: chat.to_owned(), text: name_mentions(text, &named), people, quote }
     }
 
     fn release(&mut self, token: u64, cx: &mut Context<Self>) {
@@ -275,12 +285,12 @@ impl Hub {
         }
     }
 
-    /// Takes a held message back; returns its chat and text so it can be edited again.
-    pub fn take_back(&mut self, token: u64, cx: &mut Context<Self>) -> Option<(String, String)> {
+    /// Takes a held message back, so it can be written again.
+    pub fn take_back(&mut self, token: u64, cx: &mut Context<Self>) -> Option<Written> {
         let i = self.held.iter().position(|h| h.token == token)?;
         let held = self.held.remove(i);
         cx.notify();
-        Some((held.chat, held.text))
+        Some(held.written)
     }
 
     /// Nothing may be lost because the app is closing.
@@ -338,9 +348,11 @@ impl Hub {
         }
     }
 
-    pub fn set_draft(&mut self, chat: &str, draft: &str, cx: &mut Context<Self>) {
-        if self.chat(chat).is_some_and(|c| c.draft != draft) {
-            let r = self.store.set_draft(chat, draft);
+    /// Keeps what is being written, and the message it answers. [`Chat::draft`] and
+    /// [`Chat::draft_quote`] give both back.
+    pub fn set_draft(&mut self, chat: &str, draft: &str, quote: Option<&str>, cx: &mut Context<Self>) {
+        if self.chat(chat).is_some_and(|c| c.draft != draft || c.draft_quote.as_deref() != quote) {
+            let r = self.store.set_draft(chat, draft, quote);
             self.local(r, cx);
         }
     }

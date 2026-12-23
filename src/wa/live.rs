@@ -478,8 +478,8 @@ impl Live {
                     let _ = self.commands.send(Command::Send {
                         chat: due.chat,
                         text: due.text,
-                        quote: None,
-                        mentions: vec![],
+                        quote: due.quote,
+                        mentions: due.mentions,
                         preview,
                     });
                 }

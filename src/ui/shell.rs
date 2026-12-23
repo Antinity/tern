@@ -143,11 +143,11 @@ impl Shell {
                 let token = *token;
                 let wait = Duration::from_secs(cx.settings().undo_send as u64);
                 let undo = move |window: &mut Window, cx: &mut App| {
-                    if let Some((chat, text)) = cx.hub().update(cx, |h, cx| h.take_back(token, cx)) {
+                    if let Some(written) = cx.hub().update(cx, |h, cx| h.take_back(token, cx)) {
                         nav::shell(window, cx, move |s, window, cx| {
-                            s.open_chat(&chat, None, window, cx);
+                            s.open_chat(&written.chat, None, window, cx);
                             if let Some(c) = s.chat.clone() {
-                                c.update(cx, |c, cx| c.insert(&text, window, cx));
+                                c.update(cx, |c, cx| c.insert(&written.text, window, cx));
                             }
                         });
                     }

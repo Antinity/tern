@@ -82,6 +82,11 @@ CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE OF text ON messages BEGIN
   INSERT INTO search(rowid, text) VALUES (new.rowid, new.text); END;
 "#;
 
+/// Columns that came later: (table, column, definition). The statements above leave a table that is
+/// already there as it is.
+const ADDED: [(&str, &str, &str); 3] =
+    [("chats", "draft_quote", "TEXT"), ("scheduled", "mentions", "TEXT NOT NULL DEFAULT '[]'"), ("scheduled", "quote", "TEXT")];
+
 /// A name for `jid`: address book, then what the person calls themselves.
 const NAME_OF: &str = "COALESCE(NULLIF(c.saved_name,''), NULLIF(c.push_name,''))";
 
@@ -159,6 +164,12 @@ impl Store {
         db.pragma_update(None, "temp_store", "MEMORY")?;
         db.pragma_update(None, "cache_size", -16_000)?;
         db.execute_batch(SCHEMA)?;
+        for (table, column, definition) in ADDED {
+            let known = "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)";
+            if !db.query_row(known, [table, column], |r| r.get::<_, bool>(0))? {
+                db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"))?;
+            }
+        }
         Ok(Self { db: Mutex::new(db) })
     }
 
@@ -200,7 +211,7 @@ impl Store {
               k.archived, k.muted_until, k.locked, k.favorite, k.draft, k.note, k.ephemeral, \
               k.appearance, k.alert, c.avatar, {NAME_OF}, \
               m.from_me, m.sender, m.kind, m.text, m.status, m.deleted, \
-              COALESCE(NULLIF(s.saved_name,''), NULLIF(s.push_name,'')), m.detail \
+              COALESCE(NULLIF(s.saved_name,''), NULLIF(s.push_name,'')), m.detail, k.draft_quote \
              FROM chats k LEFT JOIN contacts c ON c.jid = k.jid \
              LEFT JOIN messages m ON m.rowid = (SELECT rowid FROM messages WHERE chat = k.jid \
                ORDER BY ts DESC, rowid DESC LIMIT 1) \
@@ -259,6 +270,7 @@ impl Store {
                 locked: r.get(9)?,
                 favorite: r.get(10)?,
                 draft: r.get(11)?,
+                draft_quote: r.get(26)?,
                 note: r.get(12)?,
                 ephemeral: r.get(13)?,
                 appearance: r.get(14)?,
@@ -286,8 +298,9 @@ impl Store {
         self.exec("UPDATE chats SET muted_until = ?2 WHERE jid = ?1", params![chat, until])
     }
 
-    pub fn set_draft(&self, chat: &str, draft: &str) -> Result<()> {
-        self.exec("UPDATE chats SET draft = ?2 WHERE jid = ?1", params![chat, draft])
+    /// Keeps what is being written in a chat, and the message it answers.
+    pub fn set_draft(&self, chat: &str, draft: &str, quote: Option<&str>) -> Result<()> {
+        self.exec("UPDATE chats SET draft = ?2, draft_quote = ?3 WHERE jid = ?1", params![chat, draft, quote])
     }
 
     pub fn set_note(&self, chat: &str, note: &str) -> Result<()> {
@@ -838,15 +851,28 @@ impl Store {
         self.exec("DELETE FROM snippets WHERE id = ?1", [id])
     }
 
-    pub fn schedule(&self, chat: &str, text: &str, at: i64) -> Result<()> {
-        self.exec("INSERT INTO scheduled(chat, text, at) VALUES (?1,?2,?3)", params![chat, text, at])
+    /// Plans a message. `text`, `mentions` and `quote` are what [`crate::wa::Command::Send`] takes.
+    pub fn schedule(&self, chat: &str, text: &str, mentions: &[String], quote: Option<&str>, at: i64) -> Result<()> {
+        self.exec(
+            "INSERT INTO scheduled(chat, text, mentions, quote, at) VALUES (?1,?2,?3,?4,?5)",
+            params![chat, text, serde_json::to_string(mentions)?, quote, at],
+        )
     }
 
     pub fn scheduled(&self) -> Result<Vec<Scheduled>> {
         let db = self.db.lock();
-        let mut q = db.prepare_cached("SELECT id, chat, text, at FROM scheduled ORDER BY at")?;
-        Ok(q.query_map([], |r| Ok(Scheduled { id: r.get(0)?, chat: r.get(1)?, text: r.get(2)?, at: r.get(3)? }))?
-            .collect::<rusqlite::Result<_>>()?)
+        let mut q = db.prepare_cached("SELECT id, chat, text, mentions, quote, at FROM scheduled ORDER BY at")?;
+        Ok(q.query_map([], |r| {
+            Ok(Scheduled {
+                id: r.get(0)?,
+                chat: r.get(1)?,
+                text: r.get(2)?,
+                mentions: serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default(),
+                quote: r.get(4)?,
+                at: r.get(5)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
     }
 
     /// Removes a scheduled message; true when it was still there, so it is sent once.
@@ -1153,13 +1179,14 @@ impl Tx<'_> {
         if had {
             self.exec(
                 "INSERT INTO chats(jid, name, last_ts, unread, marked_unread, mentions, pinned, archived, muted_until, \
-                   locked, favorite, draft, note, ephemeral, appearance, alert) \
+                   locked, favorite, draft, draft_quote, note, ephemeral, appearance, alert) \
                  SELECT ?2, name, last_ts, unread, marked_unread, mentions, pinned, archived, muted_until, \
-                   locked, favorite, draft, note, ephemeral, appearance, alert FROM chats WHERE jid = ?1 \
+                   locked, favorite, draft, draft_quote, note, ephemeral, appearance, alert FROM chats WHERE jid = ?1 \
                  ON CONFLICT(jid) DO UPDATE SET last_ts = MAX(last_ts, excluded.last_ts), unread = unread + excluded.unread, \
                    marked_unread = MAX(marked_unread, excluded.marked_unread), mentions = mentions + excluded.mentions, \
                    locked = MAX(locked, excluded.locked), favorite = MAX(favorite, excluded.favorite), \
                    draft = CASE WHEN draft = '' THEN excluded.draft ELSE draft END, \
+                   draft_quote = CASE WHEN draft = '' THEN excluded.draft_quote ELSE draft_quote END, \
                    note = CASE WHEN note = '' THEN excluded.note ELSE note END, \
                    appearance = COALESCE(appearance, excluded.appearance), \
                    alert = CASE WHEN alert = 'Default' THEN excluded.alert ELSE alert END",
@@ -1340,15 +1367,16 @@ mod tests {
                 s.insert(&msg(A, "2", 6, "from pn"), true, false).unwrap();
             }
             s.set_flag(lid, Flag::Locked, true).unwrap();
-            s.set_draft(lid, "half a sentence").unwrap();
+            s.set_draft(lid, "half a sentence", Some("1")).unwrap();
             s.set_alert(lid, AlertRule::Never).unwrap();
             let folder = s.add_folder("Work").unwrap();
             s.set_in_folder(folder, lid, true).unwrap();
-            s.schedule(lid, "later", 10).unwrap();
+            s.schedule(lid, "later", &[], None, 10).unwrap();
             s.learn_alias(lid, A).unwrap();
             let chat = s.chat("", A).unwrap().unwrap();
             assert!(chat.locked, "a locked chat must not come into the open");
-            assert_eq!((chat.draft.as_str(), chat.alert, chat.folders), ("half a sentence", AlertRule::Never, vec![folder]));
+            assert_eq!((chat.draft.as_str(), chat.draft_quote.as_deref()), ("half a sentence", Some("1")));
+            assert_eq!((chat.alert, chat.folders), (AlertRule::Never, vec![folder]));
             assert_eq!(s.scheduled().unwrap()[0].chat, A);
         }
     }
@@ -1515,9 +1543,31 @@ mod tests {
     #[test]
     fn a_scheduled_message_is_taken_once() {
         let s = store();
-        s.schedule(A, "later", 10).unwrap();
+        s.schedule(A, "later", &[], None, 10).unwrap();
         let id = s.scheduled().unwrap()[0].id;
         assert!(s.take_scheduled(id).unwrap());
         assert!(!s.take_scheduled(id).unwrap());
+    }
+
+    #[test]
+    fn an_older_archive_gains_the_new_columns() {
+        let dir = std::env::temp_dir().join(format!("tern-older-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("archive.db");
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(SCHEMA).unwrap();
+            db.execute_batch("INSERT INTO chats(jid, draft) VALUES ('1@g.us', 'hm'); INSERT INTO scheduled(chat, text, at) VALUES ('1@g.us', 'soon', 5)")
+                .unwrap();
+        }
+        // Twice, because the second start finds them there.
+        for _ in 0..2 {
+            let s = Store::open(&path).unwrap();
+            let chat = s.chat("", "1@g.us").unwrap().unwrap();
+            assert_eq!((chat.draft.as_str(), chat.draft_quote), ("hm", None));
+            let plan = s.scheduled().unwrap().remove(0);
+            assert_eq!((plan.text.as_str(), plan.mentions, plan.quote, plan.at), ("soon", vec![], None, 5));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
