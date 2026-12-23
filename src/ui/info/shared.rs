@@ -162,13 +162,18 @@ impl Info {
                     }
                 }))
                 .into_any_element(),
-            Some(Row::One(n)) => match self.shelf.get(n).cloned() {
-                Some(m) if matches!(self.page, Page::Starred(_)) => self.starred_row(&m, cx),
-                Some(m) if self.tab == 2 => self.link_row(&m, cx),
-                Some(m) if self.tab == VOICE => self.voice_row(&m, cx),
-                Some(m) => self.file_row(&m, cx),
-                None => div().into_any_element(),
-            },
+            Some(Row::One(n)) => {
+                // A row on its own would grow as wide as its text; inside a block it is as wide as the panel.
+                div()
+                    .w_full()
+                    .children(self.shelf.get(n).cloned().map(|m| match self.tab {
+                        _ if matches!(self.page, Page::Starred(_)) => self.starred_row(&m, cx),
+                        2 => self.link_row(&m, cx),
+                        VOICE => self.voice_row(&m, cx),
+                        _ => self.file_row(&m, cx),
+                    }))
+                    .into_any_element()
+            }
             None => div().into_any_element(),
         }
     }
@@ -201,7 +206,7 @@ impl Info {
             .child(sign)
             .child(
                 grow()
-                    .child(div().text_size(px(13.)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).overflow_hidden().whitespace_nowrap().text_ellipsis().child(title))
+                    .child(div().text_size(px(13.)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).overflow_hidden().whitespace_nowrap().text_ellipsis().child(words(title)))
                     .child(hint(about, cx).overflow_hidden().whitespace_nowrap().text_ellipsis()),
             )
             .on_mouse_down(gpui::MouseButton::Right, move |e, window, cx| {
@@ -314,10 +319,10 @@ impl Info {
                     .child(
                         row()
                             .gap(px(8.))
-                            .child(grow().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(if m.from_me { t.accent_ink } else { cx.look().person(&m.sender, t.panel) }).overflow_hidden().whitespace_nowrap().text_ellipsis().child(Self::who(m, cx)))
+                            .child(grow().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(if m.from_me { t.accent_ink } else { cx.look().person(&m.sender, t.panel) }).overflow_hidden().whitespace_nowrap().text_ellipsis().child(words(Self::who(m, cx))))
                             .child(div().flex_none().text_size(px(11.)).text_color(t.text3).child(fmt::row(m.ts, now(), cx.settings().clock_24h))),
                     )
-                    .child(div().mt(px(2.)).max_h(px(76.)).overflow_hidden().text_size(px(13.)).line_height(px(19.)).child(text)),
+                    .child(div().mt(px(2.)).max_h(px(76.)).overflow_hidden().text_size(px(13.)).line_height(px(19.)).child(words(text))),
             )
             .children(picture)
             // On the line of the name, with the star on the gutter.

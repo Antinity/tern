@@ -6,7 +6,7 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 
-use super::{area, cancel, dialog_view, problem};
+use super::{area, cancel, dialog_view, labelled, problem};
 use crate::hub::ActiveHub;
 use crate::theme::ActiveLook;
 use crate::ui::kit::*;
@@ -103,10 +103,8 @@ impl Render for Poll {
         let ready = !self.question.read(cx).value().trim().is_empty() && answers.as_ref().is_ok_and(|a| a.len() >= 2);
         let entity = cx.entity();
         dialog("New poll", 440., cx)
-            .child(heading("Question", cx))
-            .child(field(&self.question, None, cx))
-            .child(heading("Options", cx).mt(px(4.)))
-            .child(col().gap(px(6.)).children(self.options.iter().map(|o| field(o, Some("circle-dashed"), cx))))
+            .child(labelled("Question", field(&self.question, None, cx), cx))
+            .child(labelled("Options", col().gap(px(6.)).children(self.options.iter().map(|o| field(o, Some("circle-dashed"), cx))), cx).mt(px(4.)))
             .when_some(answers.err(), |d, e| d.child(problem(e, cx)))
             .child(
                 row().mt(px(4.)).gap(px(12.)).child(grow().text_size(px(13.)).child("Allow several answers")).child(switch(
@@ -205,8 +203,7 @@ impl Render for Place {
         let text = self.at.read(cx).value();
         let found = parse_place(&text);
         dialog("Send a location", 440., cx)
-            .child(heading("Place", cx))
-            .child(field(&self.at, Some("map-pin"), cx))
+            .child(labelled("Place", field(&self.at, Some("map-pin"), cx), cx))
             .when_some(found, |d, (lat, lon)| {
                 d.child(
                     row()
@@ -227,8 +224,7 @@ impl Render for Place {
             .when(text.trim().is_empty(), |d| {
                 d.child(hint("Copy a link from OpenStreetMap or Google Maps, or type latitude and longitude.", cx))
             })
-            .child(heading("Name (optional)", cx).mt(px(4.)))
-            .child(field(&self.name, None, cx))
+            .child(labelled("Name (optional)", field(&self.name, None, cx), cx).mt(px(4.)))
             .action(cancel(cx))
             .action(button("send", "Send location").primary().disabled(found.is_none()).on_click(cx.listener(|this, _, _, cx| this.send(cx))))
     }

@@ -189,7 +189,7 @@ impl StarredPane {
                             .text_color(t.text2)
                             .line_height(px(18.))
                             .when_some(who, |el, who| {
-                                el.child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(t.text3).child(line(who)))
+                                el.child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(t.text3).child(line(words(who))))
                             })
                             .child(
                                 div()

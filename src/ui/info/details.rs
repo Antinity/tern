@@ -66,7 +66,7 @@ impl Info {
             .rounded(px(12.))
             .bg(fill)
             .text_color(ink)
-            .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(sender))
+            .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(words(sender)))
             .when(m.kind.is_visual(), |el| el.child(div().size(px(120.)).child(self.tile(m, cx))))
             .when(!m.kind.is_visual() && m.kind != Kind::Text, |el| {
                 el.child(row().gap(px(6.)).when_some(m.kind.icon(), |el, i| el.child(icon(i, 15., ink))).child(div().text_size(px(13.)).child(m.kind.label())))
@@ -84,7 +84,7 @@ impl Info {
                 .text_size(px(13.))
                 .line_height(px(18.))
                 .child(div().w(px(84.)).flex_none().text_color(cx.look().t.text2).child(label))
-                .child(grow().child(value))
+                .child(grow().child(words(value)))
         };
         let mut facts_col = col().pt(px(12.)).child(fact(if m.from_me { "Sent" } else { "Received" }, fmt::moment(m.ts, now, h24), cx));
         if m.from_me && !group {

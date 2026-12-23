@@ -9,7 +9,7 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState, MoveDown, MoveUp};
 
-use super::{cancel, dialog_view, problem};
+use super::{LIST_END, cancel, dialog_view, problem};
 use crate::hub::{ActiveHub, HubEvent};
 use crate::model::*;
 use crate::theme::ActiveLook;
@@ -101,7 +101,7 @@ fn everyone(job: &Job, cx: &App) -> Vec<Person> {
     let myself = matches!(job, Job::NewChat | Job::Forward { .. });
     // Locked chats are not even hinted at, so they must not come back as contacts either.
     seen.extend(h.chats.iter().filter(|c| c.locked).map(|c| c.jid.clone()));
-    for c in h.chats.iter().filter(|c| (c.kind == ChatKind::Direct || (chats && c.kind == ChatKind::Group))) {
+    for c in h.chats.iter().filter(|c| c.kind == ChatKind::Direct || (chats && c.kind == ChatKind::Group)) {
         if (!myself && h.is_me(&c.jid)) || taken.contains(&c.jid) || !seen.insert(c.jid.clone()) {
             continue;
         }
@@ -521,7 +521,9 @@ impl Render for Choose {
                 uniform_list("people", self.items.len(), cx.processor(|this, range: std::ops::Range<usize>, _, cx| range.map(|i| this.row(i, cx)).collect::<Vec<_>>()))
                     .track_scroll(&self.scroll)
                     .h(px(height))
+                    .pb(px(LIST_END))
                     .mx(px(-8.))
+                    .mb(px(-BODY_END))
                     .into_any_element()
             };
             let mut d = dialog(self.job.title(), 420., cx).child(field(&self.query, Some("magnifying-glass"), cx));

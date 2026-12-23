@@ -16,7 +16,7 @@ use crate::settings::ActiveSettings;
 use crate::store::{SearchFilter, name_mentions};
 use crate::theme::ActiveLook;
 use crate::ui::fmt;
-use crate::ui::kit::*;
+use crate::ui::kit::{self, *};
 use crate::ui::nav;
 use crate::wa::Command;
 
@@ -399,7 +399,7 @@ impl Sidebar {
                 let menu = c.clone();
                 let name = mark(&c.name, cx);
                 Some(
-                    self.result(i, face, name, Some(time), Some(line(about).into_any_element()), selected, cx)
+                    self.result(i, face, name, Some(time), Some(line(kit::words(about)).into_any_element()), selected, cx)
                         .aria_label(private(&c.name, cx))
                         .on_mouse_down(MouseButton::Right, move |e: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
@@ -412,7 +412,7 @@ impl Sidebar {
                 let p = s.people.get(*n)?;
                 let face = avatar(&p.jid, &p.name, p.avatar.as_deref(), size).into_any_element();
                 let about = if p.about.is_empty() { phone_label(&p.jid) } else { p.about.clone() };
-                let below = line(private(&about, cx)).into_any_element();
+                let below = line(shown(&about, cx)).into_any_element();
                 let name = mark(&p.name, cx);
                 Some(self.result(i, face, name, None, Some(below), false, cx).aria_label(private(&p.name, cx)).into_any_element())
             }
@@ -465,14 +465,14 @@ impl Sidebar {
                 let below = row()
                     .min_w_0()
                     .gap(px(4.))
-                    .when_some(who, |el, who| el.child(div().flex_none().child(who)))
+                    .when_some(who, |el, who| el.child(div().flex_none().child(kit::words(who))))
                     .when_some(m.kind.icon(), |el, g| el.child(icon(g, 14., t.text3)))
                     .child(line(mark(&text, cx)))
                     .into_any_element();
                 let time = fmt::row(m.ts, now(), cx.settings().clock_24h);
                 let title = private(&name, cx);
                 Some(
-                    self.result(i, face, SharedString::from(title.clone()).into_any_element(), Some(time), Some(below), false, cx)
+                    self.result(i, face, kit::words(title.clone()).into_any_element(), Some(time), Some(below), false, cx)
                         .aria_label(format!("Message in {title}"))
                         .into_any_element(),
                 )

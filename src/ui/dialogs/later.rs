@@ -9,7 +9,7 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, TextareaState};
 
-use super::{area, cancel, problem};
+use super::{area, cancel, labelled, problem};
 use crate::hub::ActiveHub;
 use crate::model::*;
 use crate::settings::ActiveSettings;
@@ -299,8 +299,7 @@ impl Render for Later {
                 dialog(title, 460., cx)
                     .child(top)
                     .child(row().flex_wrap().gap(px(6.)).children(quick))
-                    .child(heading("Day and time", cx).mt(px(4.)))
-                    .child(row().flex_wrap().gap(px(6.)).children(days))
+                    .child(labelled("Day and time", row().flex_wrap().gap(px(6.)).children(days), cx).mt(px(4.)))
                     .child(clock)
                     .when_some(self.error.clone(), |d, e| d.child(problem(e, cx)))
                     .when_some(listed, |d, l| d.child(l))
