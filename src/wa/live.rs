@@ -16,7 +16,7 @@ mod tests;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
@@ -104,7 +104,10 @@ struct Live {
     /// One lock per chat keeps its messages in order on the wire.
     outbox: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     avatars: AtomicBool,
-    history: UnboundedSender<Arc<Event>>,
+    /// Goes up when an account is forgotten, so that nothing of it is written afterwards.
+    epoch: AtomicU64,
+    /// History for the importer, with the epoch it belongs to.
+    history: UnboundedSender<(u64, Arc<Event>)>,
 }
 
 /// Logs a library error at debug level and replaces it with a sentence for people.
@@ -162,6 +165,7 @@ pub async fn run(
         prepare: Default::default(),
         outbox: Mutex::default(),
         avatars: AtomicBool::new(false),
+        epoch: AtomicU64::new(0),
         history,
     });
     if !me.jid.is_empty() {
@@ -331,6 +335,7 @@ impl Live {
             .with_device_props(props)
             .with_presence_policy(PresencePolicy::Manual)
             .with_inbound_durability_hook(Commit { generation, to: events.clone() })
+            .with_history_sync_capture_hook(history::Capture(self.paths.root.join(history::SPOOL)))
             .on_event(move |event: Arc<Event>, client: Arc<Client>| {
                 let _ = events.send((generation, Inbound::Event(event), client));
                 std::future::ready(())
@@ -388,15 +393,24 @@ impl Live {
         self.keep(self.store.set(DEAD_SESSION, if left { "1" } else { "0" }));
     }
 
-    async fn forget_everything(&self) {
+    /// Deletes the archive's content and all files that came with it.
+    fn wipe(&self) {
+        // First, so that an import that is still running stops at its next write.
+        self.epoch.fetch_add(1, Ordering::SeqCst);
         self.keep(self.store.wipe());
-        *self.me.write() = Me::default();
-        for dir in [self.paths.media(), self.paths.avatars()] {
-            if let Err(error) = std::fs::remove_dir_all(&dir) {
+        for dir in [self.paths.media(), self.paths.avatars(), self.paths.root.join(history::SPOOL)] {
+            if let Err(error) = std::fs::remove_dir_all(&dir)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
                 log::warn!("a data folder could not be emptied: {error}");
             }
             let _ = std::fs::create_dir_all(&dir);
         }
+    }
+
+    async fn forget_everything(&self) {
+        self.wipe();
+        *self.me.write() = Me::default();
         self.clear_session().await;
         self.emit(Out::Me(Me::default()));
         self.emit(Out::Chats);
@@ -475,7 +489,7 @@ impl Live {
         if !old.jid.is_empty() && old.jid != jid {
             // Another account's messages must never mix with this one's.
             log::info!("a different account was linked; clearing the previous archive");
-            self.keep(self.store.wipe());
+            self.wipe();
             self.emit(Out::Chats);
         }
         let lid = lid.map(|l| bare(&l.to_string())).unwrap_or(old.lid);

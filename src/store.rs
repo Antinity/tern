@@ -1072,16 +1072,23 @@ impl Store {
         })
     }
 
+    /// Forgets the account: everything but the text snippets.
     pub fn wipe(&self) -> Result<()> {
         self.write(|tx| {
+            // Emptying the search index as a whole is far quicker than message by message.
+            tx.0.execute_batch("DROP TRIGGER messages_ad; INSERT INTO search(search) VALUES ('delete-all');")?;
             for t in [
                 "messages", "chats", "reactions", "votes", "receipts", "edits", "late", "contacts", "aliases",
-                "folder_chats", "scheduled", "reminders", "calls", "kv",
+                "folders", "folder_chats", "scheduled", "reminders", "calls", "stickers", "kv",
             ] {
                 tx.exec(&format!("DELETE FROM {t}"), [])?;
             }
-            Ok(())
-        })
+            Ok(tx.0.execute_batch(SCHEMA)?)
+        })?;
+        // Deleted rows stay readable in the file until it is written anew. Only safe while it is
+        // empty: this may renumber the rows that the search index points at.
+        self.db.lock().execute_batch("VACUUM")?;
+        self.checkpoint()
     }
 
     fn exec(&self, sql: &str, args: impl rusqlite::Params) -> Result<()> {
@@ -1116,6 +1123,15 @@ impl Tx<'_> {
              name = CASE WHEN ?2 <> '' THEN ?2 ELSE name END, last_ts = MAX(last_ts, ?3), \
              unread = ?4, pinned = ?5, archived = ?6, muted_until = ?7, ephemeral = ?8",
             params![jid, name, ts, unread, pinned, archived, muted, ephemeral],
+        )
+    }
+
+    /// The same for a chat that has been here for a while: what the person did since, such as
+    /// reading or muting it, is newer than the history.
+    pub fn revisit_chat(&self, jid: &str, name: &str, ts: i64) -> Result<()> {
+        self.exec(
+            "UPDATE chats SET last_ts = MAX(last_ts, ?3), name = CASE WHEN name = '' THEN ?2 ELSE name END WHERE jid = ?1",
+            params![jid, name, ts],
         )
     }
 
@@ -1685,6 +1701,27 @@ mod tests {
             let plan = s.scheduled().unwrap().remove(0);
             assert_eq!((plan.text.as_str(), plan.mentions, plan.quote, plan.at), ("soon", vec![], None, 5));
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_wiped_archive_works_and_remembers_nothing() {
+        let dir = std::env::temp_dir().join(format!("tern-wipe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("archive.db");
+        let s = Store::open(&path).unwrap();
+        s.insert(&msg(A, "1", 1, "a secret nobody should find"), true, false).unwrap();
+        s.add_folder("Work").unwrap();
+        s.wipe().unwrap();
+        assert!(s.chats("").unwrap().is_empty() && s.folders().unwrap().is_empty());
+        let left = |name: &str| std::fs::read(dir.join(name)).unwrap_or_default().windows(6).any(|w| w == b"secret");
+        assert!(!left("archive.db") && !left("archive.db-wal"));
+        s.insert(&msg(A, "1", 1, "hello"), true, false).unwrap();
+        assert_eq!(s.search("hello", &SearchFilter::default(), 5).unwrap().len(), 1);
+        assert_eq!(s.search("secret", &SearchFilter::default(), 5).unwrap().len(), 0);
+        s.delete_message(A, "1").unwrap();
+        assert_eq!(s.search("hello", &SearchFilter::default(), 5).unwrap().len(), 0);
+        drop(s);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

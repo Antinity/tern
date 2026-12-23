@@ -102,7 +102,7 @@ impl Live {
             }
             Event::UndecryptableMessage(lost) => self.on_undecryptable(lost),
             Event::HistorySync(_) => {
-                let _ = self.history.send(event.clone());
+                let _ = self.history.send((self.epoch.load(Ordering::SeqCst), event.clone()));
             }
             Event::Receipt(receipt) => self.on_receipt(receipt, client),
 

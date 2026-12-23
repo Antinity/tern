@@ -3,14 +3,17 @@
 //! Chunks are large, so each is read off the network threads as a stream of conversations, one
 //! chunk at a time and one transaction per conversation.
 
+use std::path::{Path, PathBuf};
+
 use tokio::sync::mpsc::UnboundedReceiver;
+use whatsapp_rust::HistorySyncCaptureHook;
 use whatsapp_rust::types::events::LazyHistorySync;
 use whatsapp_rust::wacore::history_sync::{HistorySyncStream, MAX_DECOMPRESSED};
 
 use super::actions::picked;
 use super::incoming::mute_end;
 use super::*;
-use crate::store::{Flag, NewMessage};
+use crate::store::{Flag, NewMessage, Tx};
 use crate::wa::convert::{self, Parsed};
 
 const INITIAL: i32 = 0;
@@ -18,11 +21,45 @@ const FULL: i32 = 2;
 const RECENT: i32 = 3;
 const ON_DEMAND: i32 = 6;
 
-pub async fn importer(app: Arc<Live>, mut queue: UnboundedReceiver<Arc<Event>>) {
+/// The folder for chunks that have arrived but are not in the archive yet.
+pub const SPOOL: &str = "history";
+/// How often a chunk is tried that was still there at the start of Tern.
+const TRIES: u32 = 5;
+
+/// Keeps a chunk on disk until it has been read. The phone sends each only once, and reading them
+/// all takes a while, in which Tern may be closed.
+pub struct Capture(pub PathBuf);
+
+#[whatsapp_rust::async_trait]
+impl HistorySyncCaptureHook for Capture {
+    async fn on_history_sync(
+        &self,
+        _: Arc<Client>,
+        _: &str,
+        kind: Option<wa::message::HistorySyncType>,
+        compressed: &[u8],
+    ) -> HookResult<()> {
+        let path = place(&self.0, kind.map_or(INITIAL, |k| k as i32), compressed);
+        let half = path.with_extension("part");
+        tokio::fs::create_dir_all(&self.0).await?;
+        tokio::fs::write(&half, compressed).await?;
+        Ok(tokio::fs::rename(&half, &path).await?)
+    }
+}
+
+/// A chunk is named by its content and kind; the extension counts how often it was tried.
+fn place(dir: &Path, kind: i32, compressed: &[u8]) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    dir.join(format!("{}-{kind}.0", crate::settings::hex(&Sha256::digest(compressed)[..16])))
+}
+
+pub async fn importer(app: Arc<Live>, mut queue: UnboundedReceiver<(u64, Arc<Event>)>) {
+    let worker = app.clone();
+    let _ = tokio::task::spawn_blocking(move || worker.resume()).await;
     let mut syncing = false;
     loop {
-        let event = match tokio::time::timeout(Duration::from_secs(45), queue.recv()).await {
-            Ok(Some(event)) => event,
+        let (epoch, event) = match tokio::time::timeout(Duration::from_secs(45), queue.recv()).await {
+            Ok(Some(item)) => item,
             Ok(None) => return,
             // The phone does not always announce the end; silence means the same.
             Err(_) => {
@@ -41,7 +78,11 @@ pub async fn importer(app: Arc<Live>, mut queue: UnboundedReceiver<Arc<Event>>) 
         let done = chunk.progress() == Some(100);
         let (worker, event) = (app.clone(), event.clone());
         let result = tokio::task::spawn_blocking(move || match &*event {
-            Event::HistorySync(chunk) => worker.import(chunk),
+            Event::HistorySync(chunk) => {
+                worker.import(chunk, epoch)?;
+                let _ = std::fs::remove_file(place(&worker.paths.root.join(SPOOL), chunk.sync_type(), chunk.compressed_bytes()));
+                Ok(())
+            }
             _ => Ok(()),
         })
         .await;
@@ -73,19 +114,50 @@ struct Batch {
 }
 
 impl Live {
-    pub(super) fn import(&self, chunk: &LazyHistorySync) -> Result<()> {
+    /// Reads the chunks an earlier run did not get to.
+    pub(super) fn resume(&self) {
+        let epoch = self.epoch.load(Ordering::SeqCst);
+        let Ok(files) = std::fs::read_dir(self.paths.root.join(SPOOL)) else { return };
+        for path in files.flatten().map(|f| f.path()) {
+            let tries = path.extension().and_then(|e| e.to_str()?.parse::<u32>().ok()).filter(|n| *n < TRIES);
+            let kind = path.file_stem().and_then(|s| s.to_str()?.rsplit('-').next()?.parse::<i32>().ok());
+            // Counted before the attempt: a chunk that brings Tern down must not do so for ever.
+            let next = path.with_extension(tries.map_or(TRIES, |n| n + 1).to_string());
+            let done = match (tries, kind) {
+                (Some(_), Some(kind)) if std::fs::rename(&path, &next).is_ok() => match std::fs::read(&next) {
+                    Ok(bytes) => {
+                        let result = self.import(&LazyHistorySync::new(bytes.into(), 0, kind, None, None), epoch);
+                        self.emit(Out::Chats);
+                        result.inspect_err(|error| log::error!("a part of the history could not be read: {error}")).is_ok()
+                    }
+                    Err(_) => false,
+                },
+                // Half written, or tried often enough.
+                _ => std::fs::remove_file(&path).is_ok(),
+            };
+            if done {
+                let _ = std::fs::remove_file(&next);
+            }
+        }
+    }
+
+    pub(super) fn import(&self, chunk: &LazyHistorySync, epoch: u64) -> Result<()> {
         let kind = chunk.sync_type();
         let mut stream = HistorySyncStream::new(chunk.compressed_bytes(), MAX_DECOMPRESSED);
         while let Some(conversation) = stream.next_conversation()? {
-            // One chat that cannot be read must not cost the person all the others.
-            if let Err(error) = self.import_chat(conversation, kind) {
+            if let Err(error) = self.import_chat(conversation, kind, epoch) {
+                // A full disk is not the chat's fault; the chunk is read again at the next start.
+                if error.is::<rusqlite::Error>() {
+                    return Err(error);
+                }
+                // One chat that cannot be read must not cost the person all the others.
                 log::warn!("a chat in the history could not be read: {error}");
             }
         }
         let rest = stream.remainder()?;
         let bare_pair = |lid: &Option<String>, pn: &Option<String>| Some((bare(lid.as_deref()?), bare(pn.as_deref()?)));
         let pairs: Vec<_> = rest.phone_number_to_lid_mappings.iter().filter_map(|m| bare_pair(&m.lid_jid, &m.pn_jid)).collect();
-        self.store.batch(|tx| {
+        self.write_part(epoch, |tx| {
             for (lid, pn) in &pairs {
                 if lid.ends_with("@lid") && pn.ends_with("@s.whatsapp.net") {
                     tx.learn_alias(lid, pn)?;
@@ -98,18 +170,24 @@ impl Live {
             .iter()
             .filter_map(|p| Some((self.store.canonical(p.id.as_deref()?), p.pushname.clone()?)))
             .collect();
-        self.store.batch(|tx| {
-            names.iter().try_for_each(|(jid, name)| tx.push_name(jid, name))
-        })?;
+        self.write_part(epoch, |tx| names.iter().try_for_each(|(jid, name)| tx.push_name(jid, name)))?;
         let mut statuses = Batch::default();
         for info in &rest.status_v3_messages {
             self.gather(STATUS_CHAT, info, &mut statuses);
         }
-        self.write(STATUS_CHAT, statuses)?;
+        self.write(STATUS_CHAT, statuses, epoch)?;
         Ok(())
     }
 
-    fn import_chat(&self, c: wa::Conversation, kind: i32) -> Result<()> {
+    /// One transaction of an import. Once the account is forgotten nothing more is written.
+    fn write_part<T>(&self, epoch: u64, work: impl FnOnce(&Tx) -> Result<T>) -> Result<T> {
+        self.store.batch(|tx| {
+            anyhow::ensure!(self.epoch.load(Ordering::SeqCst) == epoch, "it belongs to an account that was logged out");
+            work(tx)
+        })
+    }
+
+    fn import_chat(&self, c: wa::Conversation, kind: i32, epoch: u64) -> Result<()> {
         let id = c.id.parse::<Jid>()?;
         if id.is_newsletter() || (id.is_broadcast_list() && !id.is_status_broadcast()) {
             return Ok(());
@@ -125,16 +203,26 @@ impl Live {
             }
         }
         let newest = batch.rows.iter().map(|r| r.ts).max().unwrap_or(0);
-        let found = self.write(&chat, batch)?;
+        let known = self.store.chat(&self.me(), &chat)?.is_some();
+        let found = self.write(&chat, batch, epoch)?;
         if chat != STATUS_CHAT && matches!(kind, INITIAL | FULL | RECENT) {
             let ts = (c.conversation_timestamp.or(c.last_msg_timestamp).unwrap_or(0) as i64).max(newest);
             // Without a time there is nothing in it: a contact the phone merely knows.
             if ts > 0 {
                 let name = c.name.clone().or(c.display_name.clone()).unwrap_or_default();
+                // All chunks were packed when this computer was linked; only the first says
+                // something new about a chat that is here already.
+                if known && kind != INITIAL {
+                    self.write_part(epoch, |tx| tx.revisit_chat(&chat, &name, ts))?;
+                    if found {
+                        self.emit(Out::Messages(chat));
+                    }
+                    return Ok(());
+                }
                 let muted = c.mute_end_time.map_or(0, |v| mute_end(i64::try_from(v).unwrap_or(-1)));
                 let pinned = c.pinned.unwrap_or(0) as i64;
                 let (unread, archived) = (c.unread_count.unwrap_or(0), c.archived == Some(true));
-                self.store.batch(|tx| tx.sync_chat(&chat, &name, ts, unread, pinned, archived, muted, c.ephemeral_expiration.unwrap_or(0)))?;
+                self.write_part(epoch, |tx| tx.sync_chat(&chat, &name, ts, unread, pinned, archived, muted, c.ephemeral_expiration.unwrap_or(0)))?;
                 if c.marked_as_unread == Some(true) {
                     self.store.set_flag(&chat, Flag::MarkedUnread, true)?;
                 }
@@ -150,14 +238,20 @@ impl Live {
     }
 
     /// Writes one conversation; true when it held messages that were not here yet.
-    fn write(&self, chat: &str, batch: Batch) -> Result<bool> {
-        self.store.batch(|tx| {
-            let mut new = false;
+    fn write(&self, chat: &str, batch: Batch, epoch: u64) -> Result<bool> {
+        let mut new = false;
+        // In parts, so that the interface never waits long to write something of its own.
+        for rows in batch.rows.chunks(500) {
+            self.write_part(epoch, |tx| {
+                for row in rows {
+                    new |= tx.insert(row)?;
+                }
+                Ok(())
+            })?;
+        }
+        self.write_part(epoch, |tx| {
             for (jid, name) in &batch.names {
                 tx.push_name(jid, name)?;
-            }
-            for row in &batch.rows {
-                new |= tx.insert(row)?;
             }
             for (id, sender, emoji, ts) in &batch.reactions {
                 tx.react(chat, id, sender, emoji, *ts)?;

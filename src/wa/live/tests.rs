@@ -1,5 +1,7 @@
 //! Drives the worker without a connection: what it files, and what it tells the interface.
 
+use whatsapp_rust::HistorySyncCaptureHook;
+use whatsapp_rust::types::events::LazyHistorySync;
 use whatsapp_rust::types::message::MessageSource;
 
 use super::*;
@@ -54,6 +56,7 @@ async fn fixture(name: &str) -> Fixture {
         prepare: Default::default(),
         outbox: Mutex::default(),
         avatars: AtomicBool::new(false),
+        epoch: AtomicU64::new(0),
         history,
     });
     Fixture { app, client, events, root, _commands: rx }
@@ -433,9 +436,16 @@ async fn history_from_the_phone_fills_the_archive() {
     sync.pushnames = vec![name];
     let bytes = sync.encode_to_vec();
 
-    let chunk = whatsapp_rust::types::events::LazyHistorySync::new(zlib(&bytes).into(), bytes.len(), 0, Some(1), Some(100));
+    // Taken in through the folder where chunks wait, as after a restart.
+    let dir = f.root.join(history::SPOOL);
+    let capture = history::Capture(dir.clone());
+    let kind = wa::message::HistorySyncType::INITIAL_BOOTSTRAP;
+    capture.on_history_sync(f.client.clone(), "id", Some(kind), &zlib(&bytes)).await.unwrap();
+    std::fs::write(dir.join("half.part"), b"x").unwrap();
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
     let app = f.app.clone();
-    tokio::task::spawn_blocking(move || app.import(&chunk)).await.unwrap().unwrap();
+    tokio::task::spawn_blocking(move || app.resume()).await.unwrap();
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "nothing waits any more");
 
     let chats = f.app.store.chats(ME).unwrap();
     assert_eq!(chats.iter().map(|c| c.jid.as_str()).collect::<Vec<_>>(), [MAYA, GROUP], "the unreadable chat is skipped, the rest arrives");
@@ -449,4 +459,20 @@ async fn history_from_the_phone_fills_the_archive() {
     let asked = f.message(GROUP, "G1");
     assert_eq!(asked.sender, MAYA, "hidden members are filed under their number");
     assert_eq!(asked.reactions.iter().map(|r| (r.emoji.as_str(), r.from_me)).collect::<Vec<_>>(), [("🧗", true)]);
+
+    // The same chats come again in later chunks, packed before Maya's message was read here.
+    f.app.launch(Command::MarkRead(MAYA.into())).await;
+    f.app.launch(Command::Archive { chat: GROUP.into(), on: false }).await;
+    let import = |kind: i32, epoch: u64| {
+        let (app, chunk) = (f.app.clone(), LazyHistorySync::new(zlib(&bytes).into(), 0, kind, None, None));
+        tokio::task::spawn_blocking(move || app.import(&chunk, epoch))
+    };
+    import(3, 0).await.unwrap().unwrap();
+    let chats = f.app.store.chats(ME).unwrap();
+    assert_eq!((chats[0].unread, chats[1].archived), (0, false));
+
+    // What is left of an import when the account is logged out stays out.
+    f.app.wipe();
+    assert!(import(0, 0).await.unwrap().is_err());
+    assert!(f.app.store.chats(ME).unwrap().is_empty());
 }
