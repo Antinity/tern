@@ -275,7 +275,7 @@ impl Demo {
         let nth = self.count.fetch_add(1, Ordering::Relaxed);
         let group = ChatKind::of(chat) == ChatKind::Group;
         let others = self.others(chat);
-        if self.mode.still || others.is_empty() || (chat == STATUS_CHAT) || (group && nth % 3 != 0) {
+        if self.mode.still || others.is_empty() || (chat == STATUS_CHAT) || (group && !nth.is_multiple_of(3)) {
             return Ok(());
         }
         // The message may have been taken back while it was being read.
@@ -292,7 +292,7 @@ impl Demo {
         }
         let line = lines[nth as usize % lines.len()].clone();
         sleep(seconds(0.7)).await;
-        let result = if group && nth % 2 == 0 {
+        let result = if group && nth.is_multiple_of(2) {
             self.store.react(chat, id, &who, "👍", now()).map(|_| {
                 self.events.emit(Event::Reacted { chat: chat.into(), id: id.into(), who: who.clone(), emoji: "👍".into() });
                 self.changed(chat);

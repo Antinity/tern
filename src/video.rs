@@ -48,7 +48,7 @@ fn pack(data: &[u8], w: usize, h: usize, stride: i32) -> Option<Vec<u8>> {
         let from = if stride < 0 { h - 1 - y } else { y } * pitch;
         out.extend_from_slice(&data[from..from + w * 4]);
     }
-    for p in out.chunks_exact_mut(4) {
+    for p in out.as_chunks_mut::<4>().0 {
         p[3] = 255;
     }
     Some(out)
@@ -178,7 +178,7 @@ pub fn render_image(width: u32, height: u32, bgra: Vec<u8>) -> Option<Arc<Render
 pub fn poster(path: &Path) -> Option<(Vec<u8>, u32, u32, u32)> {
     let mut reader = Reader::open(path).ok()?;
     let mut p = reader.next().ok()??;
-    for px in p.bgra.chunks_exact_mut(4) {
+    for px in p.bgra.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
     let rgb = image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(p.width, p.height, p.bgra)?).to_rgb8();
@@ -333,10 +333,14 @@ impl Playback {
         let share = self.position() / self.sound_seconds;
         self.sound.seek(share as f32);
         let should = self.is_playing() && share < 1.;
-        if should != self.sound.is_playing()
-            && let Err(error) = if should { self.sound.toggle() } else { Ok(self.sound.pause()) }
-        {
-            log::warn!("sound of a video: {error:#}");
+        match should {
+            true if !self.sound.is_playing() => {
+                if let Err(error) = self.sound.toggle() {
+                    log::warn!("sound of a video: {error:#}");
+                }
+            }
+            false if self.sound.is_playing() => self.sound.pause(),
+            _ => {}
         }
     }
 

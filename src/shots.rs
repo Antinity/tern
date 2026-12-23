@@ -214,7 +214,6 @@ async fn run(main: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncApp)
                         modifiers: Modifiers::default(),
                         key: if c == ' ' { "space".into() } else { c.to_lowercase().to_string() },
                         key_char: Some(c.to_string()),
-                        ..Default::default()
                     };
                     window.update(cx, |_, w, cx| w.dispatch_keystroke(k, cx))?;
                 }

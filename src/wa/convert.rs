@@ -236,10 +236,8 @@ fn body(m: &wa::Message) -> Option<Body> {
         b.text = [s(&t.title), s(&t.description)].iter().filter(|v| !v.is_empty()).cloned().collect::<Vec<_>>().join("\n");
     } else if let Some(t) = m.interactive_message.as_option() {
         b.text = t.body.as_option().map(|b| s(&b.text)).unwrap_or_default();
-    } else if let Some(t) = m.template_button_reply_message.as_option() {
-        b.text = s(&t.selected_display_text);
     } else {
-        return None;
+        b.text = s(&m.template_button_reply_message.as_option()?.selected_display_text);
     }
     if b.kind == Kind::Text && b.text.is_empty() {
         return None;
