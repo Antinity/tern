@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use gpui::{
-    AnimationExt, App, AppContext, Context, Entity, Focusable, FontWeight, IntoElement, ObjectFit, ParentElement, Render, Styled, StyledImage,
-    Subscription, Window, div, img, prelude::FluentBuilder, px,
+    AnimationExt, App, AppContext, Context, Entity, Focusable, FontWeight, IntoElement, ParentElement, Render, Styled, Subscription, Window, div,
+    prelude::FluentBuilder, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 
@@ -171,7 +171,7 @@ impl Render for Lock {
                 .justify_center()
                 .gap(px(14.))
                 .pb(px(BAR))
-                .child(img("app/tern.png").size(px(72.)).object_fit(ObjectFit::Contain))
+                .child(crate::icon::mark(72.))
                 .child(div().text_size(px(18.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).child("Tern is locked"))
                 .child(frame)
                 .child(

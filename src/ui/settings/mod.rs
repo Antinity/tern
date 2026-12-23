@@ -6,6 +6,7 @@
 mod calls;
 mod emoji;
 mod general;
+mod icon;
 pub mod looks;
 pub mod motion;
 mod passcode;

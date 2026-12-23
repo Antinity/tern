@@ -476,6 +476,7 @@ impl SettingsPane {
             self.easing(room, window, cx),
             effects(room, window, cx),
             self.saved(cx),
+            super::icon::app_icon(cells, cx),
         ]
     }
 
