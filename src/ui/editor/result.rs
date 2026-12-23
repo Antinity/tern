@@ -6,10 +6,11 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use gpui::{DevicePixels, SvgRenderer, SvgSize, size};
-use image::codecs::{jpeg::JpegEncoder, png::PngEncoder};
+use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageEncoder, RgbImage};
 use parking_lot::Mutex;
 
+use super::jpeg;
 use super::letters::{self, Block};
 use super::marks::{Edits, Mark, SOFT, Step};
 use super::photo::{Photo, by_rows, cut};
@@ -147,21 +148,22 @@ fn compose(photo: &Photo, edits: &Edits, veil: &Veil, renderer: &SvgRenderer) ->
 pub fn finish(photo: &Photo, edits: &Edits, veil: &Veil, renderer: &SvgRenderer, folder: &Path) -> Result<PathBuf, String> {
     let picture = compose(photo, edits, veil, renderer)?;
     let exact = photo.exact && picture.width() * picture.height() <= EXACT;
-    let mut bytes = vec![];
-    let written = if exact { encode(PngEncoder::new(&mut bytes), &picture, photo) } else { encode(JpegEncoder::new_with_quality(&mut bytes, QUALITY), &picture, photo) };
-    written.map_err(|error| format!("The picture could not be saved: {error}"))?;
+    let bytes = if exact { png(&picture, photo.profile.as_deref()) } else { jpeg::write(&picture, QUALITY, photo.profile.as_deref()) };
+    let bytes = bytes.map_err(|error| format!("The picture could not be saved: {error}"))?;
     let name = format!("edited-{}.{}", chrono::Local::now().format("%Y%m%d-%H%M%S%3f"), if exact { "png" } else { "jpg" });
     let path = folder.join(name);
     std::fs::create_dir_all(folder).and_then(|_| std::fs::write(&path, bytes)).map_err(|error| format!("The picture could not be saved: {error}"))?;
     Ok(path)
 }
 
-fn encode(mut encoder: impl ImageEncoder, picture: &RgbImage, photo: &Photo) -> image::ImageResult<()> {
-    if let Some(profile) = photo.profile.clone() {
-        // Without it the colours of a phone's photo would be a little pale; it is no reason to fail.
-        let _ = encoder.set_icc_profile(profile);
+fn png(picture: &RgbImage, profile: Option<&[u8]>) -> image::ImageResult<Vec<u8>> {
+    let mut bytes = vec![];
+    let mut encoder = PngEncoder::new(&mut bytes);
+    if let Some(profile) = profile {
+        let _ = encoder.set_icc_profile(profile.to_vec());
     }
-    encoder.write_image(picture.as_raw(), picture.width(), picture.height(), ExtendedColorType::Rgb8)
+    encoder.write_image(picture.as_raw(), picture.width(), picture.height(), ExtendedColorType::Rgb8)?;
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -172,6 +174,7 @@ mod tests {
     use super::super::veil;
     use super::*;
     use crate::assets::Assets;
+    use image::codecs::jpeg::JpegEncoder;
     use image::{DynamicImage, ImageDecoder};
     use std::sync::Arc;
 
@@ -378,13 +381,16 @@ mod tests {
         }
         let points = |n: usize| (0..300).map(|i| (i as f32 * 19., 2000. + (i as f32 * 0.2 + n as f32).sin() * 1500.)).collect();
         let marks: Vec<_> = (0..40).map(|n| Arc::new(Mark::Line { points: points(n), pen: RED })).collect();
+        let (start, map) = (std::time::Instant::now(), Map::new(Pose::default(), photo.size(), 0.2, (600., 400.)));
+        assert!(marks.iter().all(|m| super::super::stage::path(m, &map).is_some()));
+        time("40 lines bent for the screen", start);
         for angle in [0., 7.] {
             let edits = Edits { pose: Pose { angle, ..Default::default() }, marks: marks.clone(), ..Default::default() };
             let start = std::time::Instant::now();
             let result = compose(&photo, &edits, &veil, &renderer()).unwrap();
             time(&format!("composed at {angle} degrees with 40 lines"), start);
-            let (start, mut bytes) = (std::time::Instant::now(), vec![]);
-            encode(JpegEncoder::new_with_quality(&mut bytes, QUALITY), &result, &photo).unwrap();
+            let start = std::time::Instant::now();
+            let bytes = jpeg::write(&result, QUALITY, None).unwrap();
             time(&format!("written as a JPEG of {} KB", bytes.len() / 1024), start);
         }
     }

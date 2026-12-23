@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use gpui::{
-    App, Bounds, ContentMask, Context, Corners, CursorStyle, DevicePixels, Hsla, LineCap, LineJoin, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    App, Bounds, ContentMask, Context, Corners, CursorStyle, DevicePixels, Hsla, LineCap, LineJoin, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     PathBuilder, PathStyle, Pixels, RenderImage, StrokeOptions, SvgSize, Window, fill, outline, point, px, size,
 };
 
@@ -39,7 +39,7 @@ pub(super) struct Print {
 }
 
 /// The way of a pen on the screen.
-fn path(mark: &Mark, map: &Map) -> Option<gpui::Path> {
+pub(super) fn path(mark: &Mark, map: &Map) -> Option<gpui::Path> {
     let pen = mark.pen()?;
     let options = StrokeOptions { line_width: pen.width * map.scale(), line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() };
     let mut path = PathBuilder::default().with_style(PathStyle::Stroke(options));
@@ -63,6 +63,10 @@ impl Editor {
 
     pub(super) fn paint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.listen(window, cx);
+        // The photo is still on its way here.
+        if self.small.is_some() {
+            return;
+        }
         let look = cx.look().clone();
         let (stage, (view, come)) = (self.stage.get(), self.now(&look));
         let Some(base) = &self.base else { return };
@@ -179,13 +183,19 @@ impl Editor {
             }
         }
         let white = |opacity: f32| gpui::white().opacity(opacity * share);
+        // On white paper a white line is only seen beside a dark one.
+        let dark = gpui::black().opacity(0.22 * share);
         let pulling = matches!(self.drag, Some(Drag::Frame { .. } | Drag::Angle));
         let (w, h) = (frame.size.width, frame.size.height);
         for third in [1. / 3., 2. / 3.] {
-            let line = white(if pulling { 0.55 } else { 0.28 });
-            window.paint_quad(fill(Bounds::new(point(frame.left() + w * third, frame.top()), size(px(1.), h)), line));
-            window.paint_quad(fill(Bounds::new(point(frame.left(), frame.top() + h * third), size(w, px(1.))), line));
+            let line = white(if pulling { 0.7 } else { 0.36 });
+            let (x, y) = (frame.left() + w * third, frame.top() + h * third);
+            for (aside, ink) in [(px(1.), dark), (px(0.), line)] {
+                window.paint_quad(fill(Bounds::new(point(x + aside, frame.top()), size(px(1.), h)), ink));
+                window.paint_quad(fill(Bounds::new(point(frame.left(), y + aside), size(w, px(1.))), ink));
+            }
         }
+        window.paint_quad(outline(frame.dilate(px(2.)), dark, gpui::BorderStyle::Solid));
         window.paint_quad(outline(frame.dilate(px(1.)), white(0.9), gpui::BorderStyle::Solid));
         // Corners around the frame, and a bar in the middle of each side that is long enough for it.
         let (thick, long) = (px(4.), px(20.).min(w / 3.).min(h / 3.));
@@ -248,11 +258,11 @@ impl Editor {
         let (moved, released) = (cx.entity(), cx.entity());
         window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
             if phase.bubble() {
-                moved.update(cx, |this, cx| if e.pressed_button == Some(MouseButton::Left) { this.moved(e, cx) } else { this.release(cx) })
+                moved.update(cx, |this, cx| if e.pressed_button.is_some() { this.moved(e, cx) } else { this.release(cx) })
             }
         });
-        window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
-            if phase.bubble() && e.button == MouseButton::Left {
+        window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+            if phase.bubble() {
                 released.update(cx, |this, cx| this.release(cx))
             }
         });
@@ -329,6 +339,14 @@ impl Editor {
             Tool::Text => self.press_text(at, p, e.click_count, window, cx),
         };
         cx.notify();
+    }
+
+    /// Another button than the left one takes hold of the photo itself, when there is more of it than can be seen.
+    pub(super) fn hold(&mut self, e: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.near > 1. && self.drag.is_none() && self.here(cx).is_some() {
+            self.drag = Some(Drag::Pan { last: (e.position.x.into(), e.position.y.into()) });
+            cx.notify();
+        }
     }
 
     fn press_text(&mut self, at: P, p: P, clicks: usize, window: &mut Window, cx: &mut Context<Self>) -> Option<Drag> {
@@ -415,6 +433,12 @@ impl Editor {
                 }
             }
             Some(Drag::Angle) => self.lean_to(at.0, cx),
+            Some(Drag::Pan { last }) => {
+                let by = (at.0 - last.0, at.1 - last.1);
+                *last = at;
+                let middle = self.view(self.seen()).middle;
+                self.put((middle.0 + by.0, middle.1 + by.1), cx);
+            }
         }
         cx.notify();
     }

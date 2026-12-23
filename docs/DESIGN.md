@@ -72,6 +72,9 @@ Check with `zoom 1.6` in the off-screen driver.
   A column that scrolls follows the keyboard: `kit::follows` on the column, `kit::in_sight` around what
   has to be seen as a whole (the rows of a `kit::section` already are).
 * Work off the interface thread for anything over a few milliseconds (`cx.background_spawn`).
+* What is done to a photo before it is sent is a list in the pixels of that photo (`ui/editor/marks.rs`). The screen
+  and the result are both drawn from the same steps, so they look alike, and undo is another list. What is hidden
+  takes nothing from what is below it: not even its average, which would be enough to find out a number.
 
 ## Windows of a call
 

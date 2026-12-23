@@ -103,14 +103,15 @@ impl Editor {
         let typing = self.typing.as_ref()?;
         let map = self.map(self.view(self.seen()));
         let (corner, size) = (map.to(typing.corner), typing.size * map.scale());
-        let stage = self.stage.get().origin;
+        // The field keeps some room around its text, which has to begin exactly where it will stay.
+        let (stage, room) = (self.stage.get().origin, gpui_component::Size::default());
         let wide = letters::measure(&typing.input.read(cx).value(), &cx.svg_renderer()).0 * size;
         let ink = gpui::Hsla::from(gpui::rgb(typing.ink));
         let style = InputEditorStyle { foreground: ink, muted_foreground: ink.opacity(0.5), caret: ink, selection: ink.opacity(0.3), ..Default::default() };
         let field = Textarea::new(&typing.input)
             .appearance(false)
             .bordered(false)
-            .p_0()
+            .text_color(ink)
             .text_size(px(size))
             .line_height(px(size * letters::LINE))
             .aria_label("Text on the photo")
@@ -121,14 +122,13 @@ impl Editor {
         Some(
             div()
                 .absolute()
-                .left(px(corner.0) - stage.x)
-                .top(px(corner.1) - stage.y)
+                .left(px(corner.0) - stage.x - room.input_px())
+                .top(px(corner.1) - stage.y - room.input_py())
                 // Room for the next letter and for the caret behind the last one.
-                .w(px(wide + size * 1.6))
+                .w(px(wide + size * 1.6) + room.input_px() * 2.)
                 .text_size(px(size))
                 .line_height(px(size * letters::LINE))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(ink)
                 // A click in it is for the text, and not for the photo below.
                 .occlude()
                 .capture_action(cx.listener(|this, e: &Enter, window, cx| {

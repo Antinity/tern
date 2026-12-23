@@ -11,10 +11,10 @@ use std::sync::Arc;
 use super::photo::{Photo, Pixel, by_rows, channels};
 use super::place::{P, far};
 
-/// How many cells there are along the side of a photo that is as high as it is wide.
-const ALONG: f32 = 30.;
+/// How many cells there are along the shorter side of a photo.
+const ALONG: usize = 22;
 /// A cell is never smaller than this, however small the photo is.
-const LEAST: f32 = 12.;
+const LEAST: usize = 12;
 /// How much lighter or darker chance makes a cell.
 const CHANCE: f32 = 24.;
 
@@ -38,7 +38,7 @@ impl Veil {
 
     fn with(photo: &Photo, chance: impl Fn(usize) -> f32) -> Self {
         let sheet = photo.whole();
-        let side = (((sheet.w * sheet.h) as f32).sqrt() / ALONG).max(LEAST).round() as usize;
+        let side = (sheet.w.min(sheet.h) / ALONG).max(LEAST);
         let (columns, rows) = (sheet.w.div_ceil(side), sheet.h.div_ceil(side));
         let mut colours = vec![[0f32; 3]; columns * rows];
         by_rows(&mut colours, columns, |first, cells| {
@@ -246,7 +246,7 @@ pub mod tests {
         let cells = veil.touched((190., 300.), (530., 300.), 20.);
         let mask = veil.mask(&cells);
         let covered = photo.covered(&mask).unwrap();
-        for (y, row) in covered.px.chunks_exact(900).enumerate() {
+        for (y, row) in covered.px.as_chunks::<900>().0.iter().enumerate() {
             for (x, p) in row.iter().enumerate() {
                 let cell = (y / veil.side * veil.columns + x / veil.side) as u32;
                 let wanted = if cells.contains(&cell) { mask.cells[cell as usize] } else { photo.whole().px[y * 900 + x] };
@@ -273,7 +273,7 @@ pub mod tests {
     #[test]
     fn cells_are_as_large_as_the_photo_asks_for() {
         let side = |w: u32, h: u32| Veil::new(&Photo::of(DynamicImage::ImageRgb8(RgbImage::new(w, h)))).side;
-        // On a screenshot a cell is higher than two lines of text, and small pictures do not become finer.
-        assert_eq!((side(1920, 1080), side(200, 100)), (48, 12));
+        // On a screenshot a cell is higher than two lines of text, however long it is, and small pictures do not become finer.
+        assert_eq!((side(1920, 1080), side(1080, 6000), side(200, 100)), (49, 49, 12));
     }
 }

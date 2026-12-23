@@ -67,6 +67,8 @@ const HERE: &[(&str, &str, &str)] = &[
     ("Editing a photo", "R, F", "Rotate or flip"),
     ("Editing a photo", "1, 2, 3", "Another colour, or another shape to crop to"),
     ("Editing a photo", "+, -", "Thicker or thinner; text larger or smaller"),
+    ("Editing a photo", "Wheel, Shift+Wheel", "Closer or further away, and along a long photo"),
+    ("Editing a photo", "0", "All of the photo again"),
     ("Editing a photo", "Left, Right, Up, Down", "Move the frame or a text"),
     ("Editing a photo", "Shift+Right, Shift+Down", "Make the frame wider or higher; the other way, smaller"),
     ("Editing a photo", "Shift", "While you draw: straight lines and squares"),

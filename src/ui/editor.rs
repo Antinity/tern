@@ -7,6 +7,7 @@
 //! Always dark, like the viewer: a picture is judged against what surrounds it.
 
 mod bars;
+mod jpeg;
 mod letters;
 mod marks;
 mod photo;
@@ -24,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     Animation, AnimationExt, App, AppContext, Bounds, Context, CursorStyle, DismissEvent, EventEmitter, FocusHandle, Focusable, Global, ImageSource,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ObjectFit, ParentElement, Pixels, Render, RenderImage, Role, SharedString,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ObjectFit, ParentElement, Pixels, Render, RenderImage, Role, ScrollEvent, SharedString,
     StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, Window, canvas, div, img, point, prelude::FluentBuilder, px,
 };
 
@@ -38,7 +39,7 @@ use crate::hub::ActiveHub;
 use crate::theme::{ActiveLook, Appearance, Effect, Look, Mode, Tokens};
 use crate::ui::kit::*;
 use crate::ui::nav::{self, Place, Toast};
-use crate::ui::Close;
+use crate::ui::{Close, viewer};
 
 /// How long the photo takes from where it was seen small to its place, as in the viewer.
 const FLIGHT: u64 = 240;
@@ -47,7 +48,7 @@ const GLIDE: u64 = 200;
 /// The room around the photo, which its handles need, and the room it has without them.
 const MARGIN: f32 = 26.;
 const EDGE: f32 = 12.;
-/// A small photo is not drawn larger than this, or it would be all pixels.
+/// A pixel of the photo is never drawn larger than this.
 const LARGEST: f32 = 4.;
 /// The least a frame may be wide and high, on the screen and in the photo.
 const LEAST: (f32, f32) = (28., 8.);
@@ -114,6 +115,8 @@ enum Drag {
     /// Pulling a text larger: its size when its corner was one pixel from its middle.
     Scale { at: usize, part: f32 },
     Angle,
+    /// Moving the photo itself, once it is larger than the stage. Where the pointer was last.
+    Pan { last: P },
 }
 
 /// How the photo lies on the screen: its scale, and where its middle is from the middle of the stage.
@@ -166,6 +169,10 @@ pub struct Editor {
     prints: Vec<Print>,
     /// The view the photo is on its way from.
     glide: Option<(View, Instant)>,
+    /// How many times larger than it fits the photo is shown, and how far it was moved aside for that. On a long
+    /// screenshot nothing could be aimed at otherwise.
+    near: f32,
+    shift: P,
     /// Where the photo was seen small, until it has flown to its place.
     small: Option<(Bounds<Pixels>, ImageSource)>,
     arrived: bool,
@@ -300,6 +307,8 @@ impl Editor {
             paths: vec![],
             prints: vec![],
             glide: None,
+            near: 1.,
+            shift: (0., 0.),
             arrived: small.is_none(),
             since: small.is_none().then(Instant::now),
             small,
@@ -323,16 +332,72 @@ impl Editor {
         edits.frame_in(self.whole(), edits.pose).sides(self.whole(), edits.pose)
     }
 
-    /// Where the photo belongs: all of it while it is being cut, and otherwise only what is left of it.
-    fn view(&self, edits: &Edits) -> View {
-        let room = self.stage.get().size;
-        let fit = |(w, h): P, edge: f32| ((f32::from(room.width) - 2. * edge).max(40.) / w).min((f32::from(room.height) - 2. * edge).max(40.) / h).min(LARGEST);
+    /// The part of the photo that belongs on the stage: all of it while it is being cut, and otherwise only what is
+    /// left of it. Its size and its middle as seen, and the room around it.
+    fn part(&self, edits: &Edits) -> (P, P, f32) {
         if self.tool == Tool::Crop {
-            return View { scale: fit(edits.pose.turned(self.whole()), MARGIN), middle: (0., 0.) };
+            return (edits.pose.turned(self.whole()), (0., 0.), MARGIN);
         }
         let [l, t, r, b] = self.frame(edits);
-        let scale = fit((r - l, b - t), EDGE);
-        View { scale, middle: (-(l + r) / 2. * scale, -(t + b) / 2. * scale) }
+        ((r - l, b - t), ((l + r) / 2., (t + b) / 2.), EDGE)
+    }
+    /// How far the photo may be moved out of the middle: only as far as there is more of it to see.
+    fn aside(&self, shift: P, (w, h): P, edge: f32, scale: f32) -> P {
+        let room = self.stage.get().size;
+        let most = |long: f32, room: Pixels| ((long * scale - f32::from(room)) / 2. + edge).max(0.);
+        let (x, y) = (most(w, room.width), most(h, room.height));
+        (shift.0.clamp(-x, x), shift.1.clamp(-y, y))
+    }
+    fn view(&self, edits: &Edits) -> View {
+        let (size, c, edge) = self.part(edits);
+        let room = self.stage.get().size;
+        let fit = |long: f32, room: Pixels| (f32::from(room) - 2. * edge).max(40.) / long;
+        let scale = fit(size.0, room.width).min(fit(size.1, room.height)).min(LARGEST) * self.near;
+        let aside = self.aside(self.shift, size, edge, scale);
+        View { scale, middle: (aside.0 - c.0 * scale, aside.1 - c.1 * scale) }
+    }
+
+    /// Shows the photo larger or smaller. What is under the pointer stays there.
+    fn zoom(&mut self, by: f32, at: P, cx: &mut Context<Self>) {
+        let (view, stage) = (self.view(self.seen()), self.stage.get().center());
+        let near = (self.near * by).clamp(1., (LARGEST * self.near / view.scale).max(1.));
+        let at = point(at.0 - f32::from(stage.x), at.1 - f32::from(stage.y));
+        let middle = viewer::toward(at, point(view.middle.0, view.middle.1), near / self.near);
+        self.near = near;
+        self.put((middle.x, middle.y), cx);
+    }
+    /// Moves the middle of the photo to a spot, measured from the middle of the stage, as far as that goes.
+    fn put(&mut self, middle: P, cx: &mut Context<Self>) {
+        let (size, c, edge) = self.part(self.seen());
+        let scale = self.view(self.seen()).scale;
+        self.shift = self.aside((middle.0 + c.0 * scale, middle.1 + c.1 * scale), size, edge, scale);
+        cx.notify();
+    }
+    fn wheel(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.drag.is_some() || self.here(cx).is_none() {
+            return;
+        }
+        let turned = e.delta.pixel_delta(px(40.));
+        let (x, y) = (f32::from(turned.x), f32::from(turned.y));
+        let middle = self.view(self.seen()).middle;
+        if e.modifiers.shift {
+            // Along a photo that is longer than the stage, whichever way that is.
+            let ((_, h), .., edge) = self.part(self.seen());
+            let is_tall = h * self.scale() + 2. * edge > f32::from(self.stage.get().size.height) + 1.;
+            self.put(if is_tall { (middle.0, middle.1 + x + y) } else { (middle.0 + x + y, middle.1) }, cx)
+        } else if x.abs() > y.abs() {
+            self.put((middle.0 + x, middle.1), cx)
+        } else {
+            self.zoom((y * 0.0035).exp(), (e.position.x.into(), e.position.y.into()), cx)
+        }
+    }
+    /// All of it again.
+    fn fit(&mut self, cx: &mut Context<Self>) {
+        if self.near > 1. {
+            self.glide(cx);
+            (self.near, self.shift) = (1., (0., 0.));
+            cx.notify();
+        }
     }
     fn scale(&self) -> f32 {
         self.view(self.seen()).scale
@@ -371,17 +436,24 @@ impl Editor {
     /// What has to be drawn of the photo for the view it belongs to.
     fn sight(&self, scale: f32) -> Sight {
         let edits = &self.history.now;
-        let (pose, view) = (edits.pose, self.view(edits));
-        let area = if self.tool == Tool::Crop {
-            // All of a photo that leans, as far as it is on the stage.
-            let ((w, h), room) = (self.whole(), self.stage.get().size);
+        let (pose, view, room) = (edits.pose, self.view(edits), self.stage.get().size);
+        let [l, t, r, b] = if self.tool == Tool::Crop {
+            // All of a photo that leans, with its corners.
+            let (w, h) = self.whole();
             let (a, b) = (pose.out((w / 2., h / 2.)), pose.out((w / 2., -h / 2.)));
-            let x = a.0.abs().max(b.0.abs()).min(f32::from(room.width) / 2. / view.scale);
-            let y = a.1.abs().max(b.1.abs()).min(f32::from(room.height) / 2. / view.scale);
+            let (x, y) = (a.0.abs().max(b.0.abs()), a.1.abs().max(b.1.abs()));
             [-x, -y, x, y]
         } else {
             self.frame(edits)
         };
+        // As much of it as is on the stage.
+        let (x, y) = (f32::from(room.width) / 2., f32::from(room.height) / 2.);
+        let area = [
+            l.max((-x - view.middle.0) / view.scale),
+            t.max((-y - view.middle.1) / view.scale),
+            r.min((x - view.middle.0) / view.scale),
+            b.min((y - view.middle.1) / view.scale),
+        ];
         let count = |from: f32, to: f32| ((to - from) * view.scale * scale).round().clamp(1., 8192.) as u32;
         Sight { pose, area, size: (count(area[0], area[2]), count(area[1], area[3])) }
     }
@@ -437,6 +509,7 @@ impl Editor {
         }
         if (self.tool == Tool::Crop) != (tool == Tool::Crop) {
             self.glide(cx);
+            (self.near, self.shift) = (1., (0., 0.));
         }
         (self.tool, self.drag, self.chosen) = (tool, None, None);
         cx.notify();
@@ -458,11 +531,13 @@ impl Editor {
     }
     fn rotate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_typing(window, cx);
+        (self.near, self.shift) = (1., (0., 0.));
         self.history.change(None, Edits::rotate);
         cx.notify();
     }
     fn flip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_typing(window, cx);
+        self.shift.0 = -self.shift.0;
         self.history.change(None, Edits::flip);
         cx.notify();
     }
@@ -622,6 +697,7 @@ impl Editor {
             ("f", ..) => self.flip(window, cx),
             ("+" | "=", ..) => self.thicken(true, cx),
             ("-", ..) => self.thicken(false, cx),
+            ("0", ..) => self.fit(cx),
             ("delete" | "backspace", ..) => self.delete_text(cx),
             ("left", _, wide) => self.nudge((-1., 0.), wide, cx),
             ("right", _, wide) => self.nudge((1., 0.), wide, cx),
@@ -719,8 +795,11 @@ impl Render for Editor {
                     .cursor(self.cursor(cx))
                     .role(Role::Image)
                     .aria_label("Photo")
-                    .child(measure.absolute().inset_0().size_full().opacity(if hidden { 0. } else { dark }))
+                    .child(div().absolute().inset_0().opacity(dark).child(measure.size_full()))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
+                    .on_mouse_down(MouseButton::Middle, cx.listener(Self::hold))
+                    .on_mouse_down(MouseButton::Right, cx.listener(Self::hold))
+                    .on_scroll(cx.listener(Self::wheel))
                     .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| {
                         this.pointer = Some((e.position.x.into(), e.position.y.into()));
                         cx.notify()
@@ -731,6 +810,7 @@ impl Render for Editor {
                         }
                     }))
                     .children(self.field(cx))
+                    .children(self.closer(&t, cx))
                     .when(self.failed.is_some() || (self.photo.is_none() && !hidden && self.since.is_some_and(|s| s.elapsed() > Duration::from_millis(400))), |el| el.child(self.waiting(&t, cx))),
             )
             .child(div().w_full().flex_none().opacity(around).child(self.bottom(&t, window, cx)))
@@ -753,6 +833,9 @@ impl Editor {
 
     fn cursor(&self, cx: &App) -> CursorStyle {
         let Some((at, _)) = self.pointer.zip(self.here(cx)) else { return CursorStyle::Arrow };
+        if matches!(self.drag, Some(Drag::Pan { .. })) {
+            return CursorStyle::ClosedHand;
+        }
         let grip = match (&self.drag, self.tool) {
             (Some(Drag::Frame { grip, .. }), _) => Some(*grip),
             (None, Tool::Crop) => self.grip(at, cx),

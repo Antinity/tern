@@ -25,8 +25,21 @@ pub const LINE: f32 = 1.25;
 /// The place an emoji gets, and the middle of a capital letter, where it is centred. As everywhere in the app.
 const PLACE: f32 = 1.28;
 const MIDDLE: f32 = 0.364;
-/// Fonts of Windows for what Inter lacks. The renderer goes on looking when these lack it too.
-const OTHERS: SvgTextFont = SvgTextFont { family: "Segoe UI, Nirmala UI", size: SIZE, weight: "600", style: "normal" };
+/// The font of Windows that has a letter which Inter lacks. Without a name the renderer takes the first one it finds,
+/// which may be one without bold letters; when this one is not there it does so anyway.
+fn family(c: char) -> &'static str {
+    match u32::from(c) {
+        0x0900..=0x0dff | 0xa8e0..=0xa8ff => "Nirmala UI",
+        0x0e00..=0x0eff | 0x1780..=0x17ff => "Leelawadee UI",
+        0x1100..=0x11ff | 0x3130..=0x318f | 0xac00..=0xd7af => "Malgun Gothic",
+        0x3040..=0x30ff => "Yu Gothic UI",
+        0x2e80..=0x9fff | 0xf900..=0xfaff | 0xff00..=0xffef | 0x20000..=0x3ffff => "Microsoft YaHei UI",
+        _ => "Segoe UI",
+    }
+}
+fn other(family: &str) -> SvgTextFont<'_> {
+    SvgTextFont { family, size: SIZE, weight: "600", style: "normal" }
+}
 
 struct Font {
     data: Cow<'static, [u8]>,
@@ -49,8 +62,8 @@ pub struct Block {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Letters,
-    /// Not in Inter.
-    Other,
+    /// Not in Inter, but in this family.
+    Other(&'static str),
     Emoji,
 }
 
@@ -64,11 +77,11 @@ fn pieces(line: &str, knows: impl Fn(char) -> bool) -> Vec<(Range<usize>, Kind)>
             _ if emoji.contains(&range) => Kind::Emoji,
             // A space or a comma stays with what it follows, or words would be set one by one.
             _ if sign.chars().all(|c| c.is_ascii() && !c.is_ascii_alphanumeric()) => match out.last() {
-                Some((_, Kind::Other)) => Kind::Other,
+                Some((_, other @ Kind::Other(_))) => *other,
                 _ => Kind::Letters,
             },
             _ if sign.chars().all(&knows) => Kind::Letters,
-            _ => Kind::Other,
+            _ => Kind::Other(sign.chars().next().map_or("Segoe UI", family)),
         };
         match out.last_mut() {
             Some((last, k)) if *k == kind && kind != Kind::Emoji => last.end = range.end,
@@ -126,7 +139,7 @@ pub fn measure(text: &str, renderer: &SvgRenderer) -> (f32, f32) {
 /// Whether there are letters in it that Inter lacks.
 pub fn is_foreign(text: &str) -> bool {
     let face = INTER.as_ref().filter(|_| !text.is_ascii()).and_then(|font| ttf_parser::Face::parse(&font.data, 0).ok());
-    face.is_some_and(|face| text.split('\n').any(|line| pieces(line, |c| face.glyph_index(c).is_some()).iter().any(|(_, kind)| *kind == Kind::Other)))
+    face.is_some_and(|face| text.split('\n').any(|line| pieces(line, |c| face.glyph_index(c).is_some()).iter().any(|(_, kind)| matches!(kind, Kind::Other(_)))))
 }
 
 fn set(text: &str, ink: Option<u32>, renderer: &SvgRenderer) -> Block {
@@ -143,7 +156,7 @@ fn set(text: &str, ink: Option<u32>, renderer: &SvgRenderer) -> Block {
                     let piece = &line[range];
                     let wide = match kind {
                         Kind::Letters => letters(piece, (0., 0.), font, &face, None),
-                        Kind::Other => renderer.measure_text_width(piece, &OTHERS).unwrap_or_default(),
+                        Kind::Other(family) => renderer.measure_text_width(piece, &other(family)).unwrap_or_default(),
                         Kind::Emoji => PLACE * SIZE,
                     };
                     (piece, kind, wide)
@@ -172,8 +185,8 @@ fn set(text: &str, ink: Option<u32>, renderer: &SvgRenderer) -> Block {
                 Kind::Letters => {
                     letters(piece, (x, y), font, &face, Some(&mut path));
                 }
-                Kind::Other => {
-                    let SvgTextFont { family, weight, .. } = OTHERS;
+                Kind::Other(family) => {
+                    let weight = other(family).weight;
                     let piece = escaped(piece);
                     let _ = write!(rest, r##"<text x="{x:.2}" y="{y:.2}" font-family="{family}" font-weight="{weight}" font-size="{SIZE}" xml:space="preserve" fill="#{ink:06x}">{piece}</text>"##);
                 }
@@ -206,7 +219,8 @@ mod tests {
         let of = |all: &[(&str, Kind)]| all.iter().map(|(t, k)| (t.to_string(), *k)).collect::<Vec<_>>();
         assert_eq!(kinds("Hé, you"), of(&[("Hé, you", Kind::Letters)]));
         assert_eq!(kinds("ok 👋🏽👍 done"), of(&[("ok ", Kind::Letters), ("👋🏽", Kind::Emoji), ("👍", Kind::Emoji), (" done", Kind::Letters)]));
-        assert_eq!(kinds("नमस्ते दुनिया ok"), of(&[("नमस्ते दुनिया ", Kind::Other), ("ok", Kind::Letters)]));
+        assert_eq!(kinds("नमस्ते दुनिया ok"), of(&[("नमस्ते दुनिया ", Kind::Other("Nirmala UI")), ("ok", Kind::Letters)]));
+        assert_eq!(kinds("你好, שלום"), of(&[("你好, ", Kind::Other("Microsoft YaHei UI")), ("שלום", Kind::Other("Segoe UI"))]));
         assert!(kinds("").is_empty());
     }
 

@@ -109,7 +109,7 @@ fn fitting(size: (f32, f32), room: (f32, f32)) -> f32 {
 }
 
 /// Where the picture must move so that what is under `pointer` (from the middle) stays there.
-fn toward(pointer: Point<f32>, shift: Point<f32>, factor: f32) -> Point<f32> {
+pub(super) fn toward(pointer: Point<f32>, shift: Point<f32>, factor: f32) -> Point<f32> {
     point(pointer.x - (pointer.x - shift.x) * factor, pointer.y - (pointer.y - shift.y) * factor)
 }
 

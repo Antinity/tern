@@ -202,6 +202,41 @@ impl Editor {
             })
     }
 
+    /// How large the photo is shown when that is larger than it fits, and the way back.
+    pub(super) fn closer(&self, t: &Tokens, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let hover = t.press;
+        (self.near > 1.).then(|| {
+            row()
+                .id("closer")
+                .absolute()
+                .right(px(GUTTER))
+                .bottom(px(10.))
+                .h(px(28.))
+                .px(px(10.))
+                .gap(px(6.))
+                .rounded(px(14.))
+                .bg(t.popover)
+                .border_1()
+                .border_color(t.line)
+                .occlude()
+                .text_size(px(12.))
+                .cursor_pointer()
+                .tab_index(0)
+                .role(Role::Button)
+                .aria_label("Show all of the photo")
+                .tooltip(tip("Show all of it. Drag with the right button to move the photo", Some("0")))
+                .hover(move |s| s.bg(hover))
+                .child(icon("magnifying-glass-minus", 15., t.text2))
+                .child(format!("{:.0}%", self.scale() * 100.))
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    cx.stop_propagation();
+                    window.prevent_default()
+                })
+                .on_click(cx.listener(|this, _, _, cx| this.fit(cx)))
+                .into_any_element()
+        })
+    }
+
     /// The colour that would be drawn with, or that of the text in hand.
     fn ink(&self) -> u32 {
         let text = self.chosen.and_then(|i| self.history.now.text(i)).map(|t| t.ink);
