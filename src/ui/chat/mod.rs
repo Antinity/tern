@@ -6,7 +6,7 @@ mod bubble;
 mod flow;
 pub(crate) mod media;
 mod outline;
-mod text;
+pub mod text;
 pub mod wallpaper;
 mod who;
 

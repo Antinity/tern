@@ -124,7 +124,11 @@ pub const INDEX: &[Entry] = &[
     e(Storage, 1, "Everything", "clear all files free up space"),
     e(Shortcuts, 0, "Keyboard shortcuts", "keys hotkeys"),
     e(About, 0, "Version", "tern unofficial"),
-    e(About, 1, "Open source", "licences licenses legal credits"),
+    e(About, 1, concat!("Made by ", env!("CARGO_PKG_AUTHORS")), "author maker developer contributor"),
+    e(About, 1, "Source code", "github repository"),
+    e(About, 1, "Report a problem", "bug issue feedback github suggest"),
+    e(About, 1, "What is new", "changelog versions releases update"),
+    e(About, 2, "Open source", "licences licenses legal credits"),
 ];
 
 /// Settings whose name or other words contain every word of `query`; matches in the name come first.
