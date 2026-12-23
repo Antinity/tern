@@ -193,8 +193,8 @@ impl Composer {
             deferred(
                 div()
                     .absolute()
-                    .left(px(12.))
-                    .right(px(12.))
+                    .left(px(GUTTER))
+                    .right(px(GUTTER))
                     .bottom(gpui::relative(1.))
                     .pb(px(6.))
                     .child(enter(card, "popup-in", look.a.motion.popover, 0., 140, look)),
