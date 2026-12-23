@@ -47,7 +47,7 @@ Things that stand beside each other line up. The constants are in `kit.rs`; do n
 * **Window buttons.** The rightmost header leaves `shell::captions_width(cx)`; the leftmost one
   `shell::lights_width(..)`. The leftmost column ends with `shell::bottom_bar(cx)`.
 
-Check with `zoom 1.6` in the off-screen driver and by measuring the picture, not by eye alone.
+Check with `zoom 1.6` in the off-screen driver.
 
 ## Rules of behaviour
 

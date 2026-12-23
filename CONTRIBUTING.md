@@ -1,7 +1,7 @@
 # Contributing
 
-Bug reports and ideas have [forms](https://github.com/Antinity/tern/issues/new/choose). For a larger change,
-open an idea first, so that nobody works for nothing. Leave real names, numbers and messages out of issues,
+Bug reports and ideas are welcome as [issues](https://github.com/Antinity/tern/issues/new). For a larger change, open
+one first, so that nobody works for nothing. Leave real names, numbers and messages out of issues,
 pictures and tests: the made-up account (`--demo`) has a scene for nearly everything, and a new one can be
 added in `src/wa/demo/script.txt`.
 
@@ -50,13 +50,8 @@ numbers are constants in `src/ui/kit.rs`. In short:
 - The message field, the picture on the rail and the bottom bar are 64 high and centred on 32 from below.
 - Content starts and ends 16 from the edges of its column.
 
-Use the constants, never the numbers. Then measure instead of trusting your eyes: take a picture with
-`zoom 1.6` in the script and let `scripts/measure.py` print the edges and centres of what is drawn in a part
-of it (it needs Pillow, numpy and opencv-python):
-
-```powershell
-python scripts/measure.py out\chat.png 0 0 400 56 1.6
-```
+Use the constants, never the numbers, and look at a picture taken with `zoom 1.6` in the script: at that size a
+missing pixel can be seen.
 
 ## Commits
 

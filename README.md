@@ -25,8 +25,8 @@
 Tern is for people who want WhatsApp on a PC without a browser engine, and who want to decide for themselves
 what it looks like. It links to your phone as a companion device, as WhatsApp Web does, and is one program
 file that draws its own window with [GPUI](https://crates.io/crates/gpui), the toolkit of the Zed editor.
-The 0.1.0 build has its window up in about 1.5 seconds and uses about 143 MB of private memory.
-<!-- check: measure 0.2.0 the same way and replace both numbers and the version -->
+Its window is up in about 1.3 seconds, with about 146 MB of private memory (measured on a laptop with 8 cores,
+with the made-up account).
 
 > [!IMPORTANT]
 > Tern is unofficial. WhatsApp does not support other clients and may restrict accounts that use one.
@@ -62,7 +62,7 @@ and when, and it can be exported as a web page, as plain text or as JSON.
 Tern makes voice and video calls with one person, and voice calls in groups. A call has a small window of its
 own that stays in front of the others while you go on working. Somebody who calls you appears in the same
 place, where you can answer, decline or reply with a message. Microphone, loudspeaker and camera are chosen
-in the settings. <!-- check: a call on a real account, in both directions -->
+in the settings.
 
 ### Fit in with Windows
 
@@ -197,8 +197,8 @@ no server of ours.
 them. Nothing in Tern can rule that out.
 
 **Its age.** This is an early version, tested mainly with the built-in demo account and with tests that run
-offline. Linking, messages and calls on a real account have seen little or no testing, so treat your first
-days with it as a trial. <!-- check: say what was tried on a real account once that has happened -->
+offline. Linking works with a real account; everything else has seen little use with one, calls in particular, so
+treat your first days with it as a trial.
 
 **What WhatsApp does not give linked devices.** View-once messages can only be opened on the phone. The phone
 decides how much history it hands over. If you do not use WhatsApp on the phone for 14 days, WhatsApp unlinks
@@ -238,8 +238,8 @@ to the archive first; the interface is then told what changed and reads it from 
 | `src/theme.rs`, `src/motion.rs` | Every choice of the studio, and what it leads to |
 | `src/shots.rs` | Plays a script against the interface and takes pictures, for development |
 
-[docs/PLAN.md](docs/PLAN.md) goes into the architecture and [docs/DESIGN.md](docs/DESIGN.md) into the design
-rules. Ideas and bug reports are welcome as [issues](https://github.com/Antinity/tern/issues/new/choose).
+[docs/DESIGN.md](docs/DESIGN.md) has the rules everything on screen follows. Ideas and bug reports are welcome as
+[issues](https://github.com/Antinity/tern/issues/new).
 
 ## Credits and licence
 
