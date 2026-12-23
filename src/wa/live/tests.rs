@@ -330,6 +330,21 @@ async fn attachments_and_forwards_are_filed_with_their_files() {
 }
 
 #[tokio::test]
+async fn polls_are_complete_before_they_are_sent() {
+    let f = fixture("poll").await;
+    for (multiple, selectable) in [(false, 1), (true, 3)] {
+        let options = ["Yes", "No", " Maybe ", "No", ""].map(str::to_owned).to_vec();
+        f.app.act(Command::SendPoll { chat: MAYA.into(), question: "Coming?".into(), options, multiple }).await.unwrap();
+        let sent = f.app.store.page_before(MAYA, None, 1).unwrap().pop().unwrap();
+        assert_eq!((sent.kind, sent.text.as_str(), sent.status), (Kind::Poll, "Coming?", Delivery::Pending));
+        let poll = sent.detail.poll.unwrap();
+        assert_eq!((poll.options, poll.selectable), (vec!["Yes".to_owned(), "No".into(), "Maybe".into()], selectable));
+        // With its secret in place it goes out under the id of its row, however often that takes.
+        assert!(f.app.poll_secret(MAYA, &sent.id).is_some());
+    }
+}
+
+#[tokio::test]
 async fn files_go_with_the_last_message_that_uses_them() {
     let f = fixture("files").await;
     let source = f.root.join("notes.pdf");

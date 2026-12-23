@@ -603,10 +603,6 @@ impl Store {
         Ok(n > 0)
     }
 
-    pub fn replace_id(&self, chat: &str, old: &str, new: &str, ts: i64) -> Result<()> {
-        self.exec("UPDATE OR REPLACE messages SET id = ?3, ts = MAX(ts, ?4) WHERE chat = ?1 AND id = ?2", params![chat, old, new, ts])
-    }
-
     pub fn set_receipt(&self, chat: &str, id: &str, who: &str, status: Delivery, ts: i64) -> Result<()> {
         self.exec(
             "INSERT OR IGNORE INTO receipts(chat, id, who, status, ts) VALUES (?1,?2,?3,?4,?5)",

@@ -521,7 +521,7 @@ impl Live {
     }
 
     /// The secret that locks a poll's votes, from the message that created it.
-    fn poll_secret(&self, chat: &str, id: &str) -> Option<MessageSecret> {
+    pub(super) fn poll_secret(&self, chat: &str, id: &str) -> Option<MessageSecret> {
         let message = convert::decode(&self.keep(self.store.raw(chat, id)).flatten()?)?;
         let own = |m: &wa::Message| m.message_context_info.as_option().and_then(|c| c.message_secret.clone());
         MessageSecret::try_from(own(&message).or_else(|| own(message.get_base_message()))?).ok()
