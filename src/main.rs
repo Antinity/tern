@@ -134,6 +134,8 @@ fn run() -> anyhow::Result<()> {
                 h.send(Command::Shutdown);
             });
             // A sound device or a slow network must not keep a closed app running.
+            // Here too, because Windows ends the process right after this when it shuts down.
+            settings::save_now();
             std::thread::spawn(|| {
                 std::thread::sleep(std::time::Duration::from_secs(4));
                 std::process::exit(0);

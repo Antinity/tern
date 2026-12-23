@@ -2,6 +2,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::{App, AppContext, Global};
 use parking_lot::Mutex;
@@ -195,18 +196,30 @@ pub fn change(cx: &mut App, edit: impl FnOnce(&mut Settings)) {
     }
     *UNSAVED.lock() = Some((g.value.clone(), g.path.clone()));
     let restyle = g.value.appearance != before.appearance;
-    // A slider changes something with every step, and a disk may take its time.
-    cx.background_spawn(async { save_now() }).detach();
+    // A slider changes something with every step: one write takes them all, soon enough.
+    if !PLANNED.swap(true, Ordering::AcqRel) {
+        let soon = cx.background_executor().timer(SAVE_AFTER);
+        cx.background_spawn(async move {
+            soon.await;
+            PLANNED.store(false, Ordering::Release);
+            save_now()
+        })
+        .detach();
+    }
     if restyle {
         crate::ui::apply_look(cx);
     }
     cx.refresh_windows();
 }
 
+const SAVE_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
+/// A write is on its way and will take what is changed until then.
+static PLANNED: AtomicBool = AtomicBool::new(false);
+
 /// The newest settings, until they are on the disk.
 static UNSAVED: Mutex<Option<(Settings, PathBuf)>> = Mutex::new(None);
 
-/// Writes what [`change`] left to be written. Also called at the very end.
+/// Writes what [`change`] left to be written. Also called when Tern quits.
 pub fn save_now() {
     static WRITING: Mutex<()> = Mutex::new(());
     let _turn = WRITING.lock();
