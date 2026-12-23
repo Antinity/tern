@@ -36,6 +36,9 @@ use crate::wa::{Command, Upload};
 
 actions!(composer, [Bold, Italic, Strike, Code]);
 
+/// Marks the tokens that are emoji rather than people.
+const EMOJI_TOKEN: &str = "emoji";
+
 /// Typing is announced again only this often, and over after this much silence.
 const TYPING_EVERY: Duration = Duration::from_secs(4);
 const TYPING_ENDS: Duration = Duration::from_secs(3);
@@ -277,6 +280,7 @@ impl Composer {
             let end = s.value().len();
             s.set_selected_range(end..end, cx);
         });
+        self.mark_emoji(cx);
     }
 
     fn leave_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -304,7 +308,7 @@ impl Composer {
             None => return,
         };
         self.input.update(cx, |s, cx| {
-            if !s.tokens().is_empty() {
+            if s.tokens().iter().any(|t| t.token().id().as_ref() != EMOJI_TOKEN) {
                 return;
             }
             let text = s.value();
@@ -316,9 +320,30 @@ impl Composer {
             // Refused while a word is being composed or the cursor is inside a name; the text stays plain.
             let _ = s.set_tokens(content, cx);
         });
+        self.mark_emoji(cx);
+    }
+
+    /// Makes a token of every emoji. A text field draws with one font and leaves emoji to whatever
+    /// Windows has, which may lack them or be a font the toolkit cannot draw; tokens we draw ourselves.
+    fn mark_emoji(&mut self, cx: &mut Context<Self>) {
+        self.input.update(cx, |s, cx| {
+            let text = s.value();
+            let known: Vec<_> = s.tokens().iter().map(|t| (t.range(), t.token().clone())).collect();
+            let new: Vec<_> = each_emoji(&text).into_iter().filter(|r| !known.iter().any(|(k, _)| k.start < r.end && r.start < k.end)).collect();
+            if new.is_empty() {
+                return;
+            }
+            let emoji = new.into_iter().map(|r| (r.clone(), InlineToken::new(EMOJI_TOKEN, text[r].to_owned())));
+            let mut content = InputContent::new(text.clone());
+            for (range, token) in known.into_iter().chain(emoji) {
+                content = content.clone().with_token(range, token).unwrap_or(content);
+            }
+            let _ = s.set_tokens(content, cx);
+        });
     }
 
     fn changed(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.mark_emoji(cx);
         self.refresh_popup(cx);
         if self.edit.is_none() {
             if self.tray.is_empty() {
@@ -403,7 +428,8 @@ impl Composer {
         }
         let input = self.input.read(cx);
         let shown = input.value();
-        let spans: Vec<_> = input.tokens().iter().map(|s| (s.range(), s.token().id().to_string())).collect();
+        let people = input.tokens().iter().filter(|s| s.token().id().as_ref() != EMOJI_TOKEN);
+        let spans: Vec<_> = people.map(|s| (s.range(), s.token().id().to_string())).collect();
         let length = shown.chars().count();
         if length > text::LIMIT {
             let over = fmt::thousands(length - text::LIMIT);
@@ -693,14 +719,11 @@ impl Composer {
                 .line_height(px((size * 1.42).round()))
                 .aria_label("Message")
                 .token(move |token, _, _| {
-                    div()
-                        .h(token.line_height())
-                        .rounded(px(4.))
-                        .px(px(2.))
-                        .bg(tint.opacity(if token.is_selected() { 0.3 } else { 0.12 }))
-                        .text_color(ink)
-                        .whitespace_nowrap()
-                        .child(token.token().label().clone())
+                    let piece = div().h(token.line_height()).whitespace_nowrap().child(token.token().label().clone());
+                    if token.token().id().as_ref() == EMOJI_TOKEN {
+                        return piece.font_family(EMOJI).when(token.is_selected(), |el| el.bg(tint.opacity(0.3)));
+                    }
+                    piece.rounded(px(4.)).px(px(2.)).bg(tint.opacity(if token.is_selected() { 0.3 } else { 0.12 })).text_color(ink)
                 })
                 .on_paste(move |item, window, cx| this.update(cx, |this, cx| this.paste(item, window, cx)).unwrap_or(false)),
         )

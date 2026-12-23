@@ -728,6 +728,7 @@ impl Viewer {
                     .id(("film", i))
                     .flex_none()
                     .size(px(48.))
+                    .overflow_hidden()
                     .p(px(2.))
                     .rounded(px(9.))
                     .border_2()

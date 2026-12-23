@@ -75,6 +75,7 @@ pub fn search(query: &str, limit: usize) -> Vec<&'static Emoji> {
         }
     };
     let mut hits: Vec<_> = emojis::iter()
+        .filter(|e| drawable(e))
         .filter_map(|e| e.shortcodes().chain([e.name()]).filter_map(rank).min().map(|r| (r, e)))
         .collect();
     hits.sort_by_key(|h| h.0);
@@ -141,6 +142,11 @@ const SECTIONS: [Section; 9] = [
     Section { name: "Symbols", icon: "hash" },
     Section { name: "Flags", icon: "flag" },
 ];
+
+/// Whether the built-in font has it; it knows the emoji up to Unicode 14.
+fn drawable(emoji: &Emoji) -> bool {
+    emoji.unicode_version() <= emojis::UnicodeVersion::new(14, 0)
+}
 
 fn groups(section: usize) -> &'static [Group] {
     match section {
@@ -231,7 +237,7 @@ impl Picker {
             self.cells = recent;
             for section in 1..SECTIONS.len() {
                 let before = self.cells.len();
-                self.cells.extend(groups(section).iter().flat_map(|g| g.emojis()));
+                self.cells.extend(groups(section).iter().flat_map(|g| g.emojis()).filter(|e| drawable(e)));
                 self.sizes.push(self.cells.len() - before);
             }
             self.lines = lines(&self.sizes, true);

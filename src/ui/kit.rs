@@ -66,21 +66,26 @@ pub const EMOJI: &str = "Twemoji Mozilla";
 /// Where the emoji of `text` are. Windows 10's own emoji font stopped in 2020 and shows an empty box
 /// for everything newer, so these ranges are drawn with [`EMOJI`].
 pub fn emoji_ranges(text: &str) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = vec![];
+    for r in each_emoji(text) {
+        match out.last_mut() {
+            Some(last) if last.end == r.start => last.end = r.end,
+            _ => out.push(r),
+        }
+    }
+    out
+}
+
+/// The same, with one range for every emoji.
+pub fn each_emoji(text: &str) -> Vec<Range<usize>> {
     use unicode_segmentation::UnicodeSegmentation;
     if text.is_ascii() {
         return vec![];
     }
-    let mut out: Vec<Range<usize>> = vec![];
-    for (at, g) in text.grapheme_indices(true) {
-        if g.is_ascii() || emojis::get(g).is_none() {
-            continue;
-        }
-        match out.last_mut() {
-            Some(last) if last.end == at => last.end = at + g.len(),
-            _ => out.push(at..at + g.len()),
-        }
-    }
-    out
+    text.grapheme_indices(true)
+        .filter(|(_, g)| !g.is_ascii() && emojis::get(g).is_some())
+        .map(|(at, g)| at..at + g.len())
+        .collect()
 }
 
 /// Text that may contain emoji: names, previews, anything people wrote.
