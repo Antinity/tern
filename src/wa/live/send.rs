@@ -243,7 +243,7 @@ impl Live {
         }
         let failure = match self.transmit(&client, &row).await {
             Ok(()) => {
-                self.keep(self.store.set_status(&chat, &id, Delivery::Sent));
+                self.keep(self.store.mark_sent(&chat, &id));
                 None
             }
             // A dropped connection is not the message's fault; it goes out after reconnecting.

@@ -595,12 +595,36 @@ impl Store {
     }
 
     pub fn set_status(&self, chat: &str, id: &str, status: Delivery) -> Result<bool> {
-        // Receipts arrive out of order; a message never goes back from read to delivered.
+        // Receipts arrive out of order; a message never goes back from read to delivered. Only one
+        // that nobody has received can still fail.
         let n = self.db.lock().execute(
-            "UPDATE messages SET status = ?3 WHERE chat = ?1 AND id = ?2 AND from_me = 1 AND (status < ?3 OR ?3 = 0)",
+            "UPDATE messages SET status = ?3 WHERE chat = ?1 AND id = ?2 AND from_me = 1 AND (status < ?3 OR (?3 = 0 AND status <= 2))",
             params![chat, id, status as i64],
         )?;
         Ok(n > 0)
+    }
+
+    /// A pending message left this computer. The server may have refused it already, or the other
+    /// side received it, and that stands.
+    pub fn mark_sent(&self, chat: &str, id: &str) -> Result<()> {
+        self.exec("UPDATE messages SET status = 2 WHERE chat = ?1 AND id = ?2 AND from_me = 1 AND status = 1", params![chat, id])
+    }
+
+    /// Gives a message I sent the time the server took it in, which is the time everybody else
+    /// sees. True when this moved it.
+    pub fn stamp(&self, chat: &str, id: &str, ts: i64) -> Result<bool> {
+        self.write(|tx| {
+            // The clock here may be a second off; that is no reason to draw the chat again.
+            let moved = tx
+                .0
+                .prepare_cached("UPDATE messages SET ts = ?3 WHERE chat = ?1 AND id = ?2 AND from_me = 1 AND ABS(ts - ?3) > 2")?
+                .execute(params![chat, id, ts])?
+                > 0;
+            if moved {
+                tx.exec("UPDATE chats SET last_ts = (SELECT MAX(ts) FROM messages WHERE chat = ?1) WHERE jid = ?1", [chat])?;
+            }
+            Ok(moved)
+        })
     }
 
     pub fn set_receipt(&self, chat: &str, id: &str, who: &str, status: Delivery, ts: i64) -> Result<()> {
@@ -1420,6 +1444,20 @@ mod tests {
         assert!(s.set_status(A, "1", Delivery::Read).unwrap());
         assert!(!s.set_status(A, "1", Delivery::Delivered).unwrap());
         assert_eq!(s.message(A, "1").unwrap().unwrap().status, Delivery::Read);
+        assert!(!s.set_status(A, "1", Delivery::Failed).unwrap(), "what was read has not failed");
+    }
+
+    #[test]
+    fn sent_messages_take_the_time_of_the_server() {
+        let s = store();
+        s.insert(&msg(A, "theirs", 1000, "question"), false, false).unwrap();
+        // This computer's clock is an hour ahead.
+        s.insert(&NewMessage { from_me: true, ..msg(A, "mine", 4600, "answer") }, false, false).unwrap();
+        assert!(!s.stamp(A, "mine", 4601).unwrap());
+        assert!(s.stamp(A, "mine", 1010).unwrap());
+        s.insert(&msg(A, "next", 1020, "thanks"), false, false).unwrap();
+        assert_eq!(s.page_before(A, None, 9).unwrap().iter().map(|m| m.id.clone()).collect::<Vec<_>>(), ["theirs", "mine", "next"]);
+        assert_eq!(s.chat("", A).unwrap().unwrap().last_ts, 1020);
     }
 
     #[test]

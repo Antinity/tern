@@ -3,7 +3,7 @@
 use whatsapp_rust::ChatActivity;
 use whatsapp_rust::PresenceStatus;
 use whatsapp_rust::types::call::{CallAction, IncomingCall};
-use whatsapp_rust::types::events::{GroupUpdate, Receipt, TempBanReason, UnavailableType, UndecryptableMessage};
+use whatsapp_rust::types::events::{GroupUpdate, Receipt, ServerAck, TempBanReason, UnavailableType, UndecryptableMessage};
 use whatsapp_rust::types::message::{MessageInfo, MessageSource};
 use whatsapp_rust::types::presence::ReceiptType;
 use whatsapp_rust::types::wire_enums::DecryptFailMode;
@@ -105,6 +105,7 @@ impl Live {
                 let _ = self.history.send((self.epoch.load(Ordering::SeqCst), event.clone()));
             }
             Event::Receipt(receipt) => self.on_receipt(receipt, client),
+            Event::ServerAck(ack) if ack.class.as_deref() == Some("message") => self.on_ack(ack),
 
             // ---- people -------------------------------------------------------------------
             Event::Presence(p) => {
@@ -449,6 +450,26 @@ impl Live {
     }
 
     // ---- receipts -------------------------------------------------------------------------
+
+    /// The server took a message of mine in, or refused it. For the library both are sent.
+    fn on_ack(&self, ack: &ServerAck) {
+        let Some(chat) = ack.from.as_ref().map(|from| self.canonical(from)) else { return };
+        let moved = match &ack.error {
+            Some(code) => {
+                log::warn!("the server refused a message: {code}");
+                let failed = self.keep(self.store.set_status(&chat, &ack.id, Delivery::Failed)) == Some(true);
+                if failed {
+                    let why = "WhatsApp did not accept this message. Try again in a moment.".to_owned();
+                    self.keep(self.store.update_detail(&chat, &ack.id, |d| d.error = Some(why)));
+                }
+                failed
+            }
+            None => ack.timestamp.is_some_and(|at| self.keep(self.store.stamp(&chat, &ack.id, at.as_secs())) == Some(true)),
+        };
+        if moved {
+            self.changed(&chat);
+        }
+    }
 
     fn on_receipt(self: &Arc<Self>, receipt: &Receipt, client: Arc<Client>) {
         let source = &receipt.source;

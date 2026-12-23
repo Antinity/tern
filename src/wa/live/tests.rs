@@ -330,6 +330,24 @@ async fn attachments_and_forwards_are_filed_with_their_files() {
 }
 
 #[tokio::test]
+async fn a_refused_message_says_so() {
+    use whatsapp_rust::types::events::ServerAck;
+    let f = fixture("ack").await;
+    f.app.launch(Command::Send { chat: MAYA.into(), text: "hi".into(), quote: None, mentions: vec![], preview: false }).await;
+    let id = f.app.store.page_before(MAYA, None, 1).unwrap().pop().unwrap().id;
+    let ack = |error: Option<&str>| {
+        let ack = ServerAck::builder().id(id.clone()).class("message".into()).from(MAYA.parse().unwrap()).maybe_error(error.map(str::to_owned)).build();
+        f.app.on_event(Arc::new(Event::ServerAck(ack)), f.client.clone());
+    };
+    // The refusal may come before the send call returns.
+    ack(Some("479"));
+    f.app.store.mark_sent(MAYA, &id).unwrap();
+    let refused = f.message(MAYA, &id);
+    assert_eq!(refused.status, Delivery::Failed);
+    assert!(refused.detail.error.is_some());
+}
+
+#[tokio::test]
 async fn polls_are_complete_before_they_are_sent() {
     let f = fixture("poll").await;
     for (multiple, selectable) in [(false, 1), (true, 3)] {
