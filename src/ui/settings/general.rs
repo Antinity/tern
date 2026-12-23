@@ -305,7 +305,7 @@ impl SettingsPane {
                 .role(gpui::Role::Button)
                 .aria_label(format!("Quick reaction {}: {}", i + 1, if blank { "empty" } else { &emoji }))
                 .child(gpui::canvas(move |b, _, _| set.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
-                .map(|el| if blank { el.child(icon("plus", 16., t.text3)) } else { el.child(emoji) })
+                .map(|el| if blank { el.child(icon("plus", 16., t.text3)) } else { el.child(crate::ui::kit::emoji(emoji, 24.)) })
                 .on_click(move |_, window, cx| choose_reaction(i, at.get(), window, cx))
         });
         let quick = section("Quick reactions", cx)

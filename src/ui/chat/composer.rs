@@ -724,7 +724,7 @@ impl Composer {
                 .token(move |token, _, _| {
                     let piece = div().h(token.line_height()).whitespace_nowrap().child(token.token().label().clone());
                     if token.token().id().as_ref() == EMOJI_TOKEN {
-                        return piece.font_family(EMOJI).when(token.is_selected(), |el| el.bg(tint.opacity(0.3)));
+                        return div().h(token.line_height()).flex().items_center().px(px(size * 0.04)).child(crate::ui::kit::emoji(token.token().label().clone(), size * crate::emoji::SIDE)).when(token.is_selected(), |el| el.bg(tint.opacity(0.3)));
                     }
                     piece.rounded(px(4.)).px(px(2.)).bg(tint.opacity(if token.is_selected() { 0.3 } else { 0.12 })).text_color(ink)
                 })

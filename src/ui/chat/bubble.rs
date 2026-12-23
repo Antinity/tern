@@ -499,7 +499,7 @@ fn reactions(ctx: &Ctx, m: &Arc<Message>) -> Option<Div> {
                     .role(Role::Button)
                     .aria_label(format!("{emoji} from {}", who.join(", ")))
                     .tooltip(tip(who.join(", "), None))
-                    .child(div().font_family(EMOJI).child(emoji.clone()))
+                    .child(crate::ui::kit::emoji(emoji.clone(), 15.))
                     .when(n > 1, |el| el.child(n.to_string()))
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
@@ -713,7 +713,7 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
                 2 => 44.,
                 _ => 38.,
             };
-            parts.push(div().text_size(px(size)).line_height(px(size * 1.2)).font_family(EMOJI).child(if hide { private(&m.text, cx) } else { m.text.trim().to_owned() }).into_any_element());
+            parts.push(crate::ui::kit::big_emoji(if hide { private(&m.text, cx) } else { m.text.trim().to_owned() }, size).into_any_element());
         } else if speaks && !m.text.is_empty() {
             let (w, _) = m.detail.media.as_ref().map_or((0., 0.), |x| media::fit(x.width, x.height));
             parts.push(

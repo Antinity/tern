@@ -85,69 +85,133 @@ pub fn heading(text: impl Into<SharedString>, cx: &App) -> Div {
     div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(cx.look().t.text2).child(text.into())
 }
 
-/// The colour emoji font built into Tern; see [`emoji_ranges`].
-pub const EMOJI: &str = "Twemoji Mozilla";
+/// The colour emoji font built into Tern. It always draws Twemoji; text goes through [`words`] and a
+/// single emoji through [`emoji`], which follow the chosen set.
+pub const EMOJI: &str = crate::emoji::TWEMOJI;
 
-/// Where the emoji of `text` are. Windows 10's own emoji font stopped in 2020 and shows an empty box
-/// for everything newer, so these ranges are drawn with [`EMOJI`].
-pub fn emoji_ranges(text: &str) -> Vec<Range<usize>> {
-    let mut out: Vec<Range<usize>> = vec![];
-    for r in each_emoji(text) {
-        match out.last_mut() {
-            Some(last) if last.end == r.start => last.end = r.end,
-            _ => out.push(r),
-        }
-    }
-    out
-}
-
-/// The same, with one range for every emoji.
+/// Where the emoji of `text` are, one range for every emoji.
 pub fn each_emoji(text: &str) -> Vec<Range<usize>> {
     use unicode_segmentation::UnicodeSegmentation;
     if text.is_ascii() {
         return vec![];
     }
+    // Text that was cut short may end in the joiner of a sequence. The signs of law are letters
+    // unless they ask for colour.
     text.grapheme_indices(true)
-        .filter(|(_, g)| !g.is_ascii() && emojis::get(g).is_some())
+        .filter(|(_, g)| !matches!(*g, "©" | "®" | "™") && !g.is_ascii() && emojis::get(g.trim_end_matches('\u{200d}')).is_some())
         .map(|(at, g)| at..at + g.len())
         .collect()
 }
 
+/// One emoji, `side` high and wide, with its artwork exactly in the middle.
+pub fn emoji(text: impl Into<SharedString>, side: f32) -> AnyElement {
+    let text = text.into();
+    canvas(|_, _, _| {}, move |place, _, window, cx| crate::emoji::paint(&text, px(side), place.center(), window, cx))
+        .size(px(side))
+        .flex_none()
+        .into_any_element()
+}
+
+/// Text of only a few emoji, drawn `side` high.
+pub fn big_emoji(text: impl Into<SharedString>, side: f32) -> Div {
+    div().text_size(px(side / crate::emoji::SIDE)).line_height(px((side * 1.2).round())).child(words(text))
+}
+
 /// Text that may contain emoji: names, previews, anything people wrote.
-pub fn words(text: impl Into<SharedString>) -> gpui::StyledText {
+pub fn words(text: impl Into<SharedString>) -> Words {
     styled(text.into(), vec![])
 }
 
-/// Text with styled ranges and its emoji in the right font. Ranges are in order and do not overlap.
-pub fn styled(text: SharedString, styles: Vec<(Range<usize>, gpui::HighlightStyle)>) -> gpui::StyledText {
-    let emoji = emoji_ranges(&text);
-    if emoji.is_empty() {
-        return gpui::StyledText::new(text).with_highlights(styles);
+/// Text with styled ranges and its emoji drawn. Ranges are in order and do not overlap.
+pub fn styled(text: SharedString, styles: Vec<(Range<usize>, gpui::HighlightStyle)>) -> Words {
+    let emoji = each_emoji(&text);
+    Words { inner: gpui::StyledText::new(""), text, styles, emoji }
+}
+
+/// Text whose emoji come from the chosen set. The text itself only keeps their places free.
+pub struct Words {
+    text: SharedString,
+    styles: Vec<(Range<usize>, gpui::HighlightStyle)>,
+    emoji: Vec<Range<usize>>,
+    inner: gpui::StyledText,
+}
+
+impl Words {
+    /// Where everything is, once the text has been laid out.
+    pub fn layout(&self) -> &gpui::TextLayout {
+        self.inner.layout()
     }
-    // A font override only takes effect on whole runs, so the styles are cut where emoji begin and end.
-    let mut cuts: Vec<usize> = styles.iter().map(|(r, _)| r).chain(&emoji).flat_map(|r| [r.start, r.end]).collect();
-    cuts.sort_unstable();
-    cuts.dedup();
-    let pieces: Vec<_> = cuts
-        .windows(2)
-        .filter_map(|w| {
-            let r = w[0]..w[1];
-            let style = styles.iter().find(|(s, _)| s.start <= r.start && r.end <= s.end).map(|(_, st)| *st);
-            let is_emoji = emoji.iter().any(|e| e.start <= r.start && r.end <= e.end);
-            (style.is_some() || is_emoji).then(|| (r, style.unwrap_or_default()))
-        })
-        .collect();
-    gpui::StyledText::new(text)
-        .with_highlights(pieces)
-        .with_font_family_overrides(emoji.into_iter().map(|r| (r, SharedString::new_static(EMOJI))))
+
+    fn build(&mut self) -> gpui::StyledText {
+        let (text, styles) = (self.text.clone(), std::mem::take(&mut self.styles));
+        let mut fonts: Vec<(Range<usize>, &'static str)> = vec![];
+        for r in &self.emoji {
+            let family = crate::emoji::family(&text[r.clone()]);
+            match fonts.last_mut() {
+                Some((last, f)) if last.end == r.start && *f == family => last.end = r.end,
+                _ => fonts.push((r.clone(), family)),
+            }
+        }
+        if fonts.is_empty() {
+            return gpui::StyledText::new(text).with_highlights(styles);
+        }
+        // A font override only takes effect on whole runs, so the styles are cut where emoji begin and end.
+        let mut cuts: Vec<usize> = styles.iter().map(|(r, _)| r).chain(fonts.iter().map(|(r, _)| r)).flat_map(|r| [r.start, r.end]).collect();
+        cuts.sort_unstable();
+        cuts.dedup();
+        let pieces: Vec<_> = cuts
+            .windows(2)
+            .filter_map(|w| {
+                let r = w[0]..w[1];
+                let inside = |o: &Range<usize>| o.start <= r.start && r.end <= o.end;
+                let style = styles.iter().find(|(s, _)| inside(s)).map(|(_, st)| *st);
+                (style.is_some() || fonts.iter().any(|(f, _)| inside(f))).then(|| (r, style.unwrap_or_default()))
+            })
+            .collect();
+        gpui::StyledText::new(text)
+            .with_highlights(pieces)
+            .with_font_family_overrides(fonts.into_iter().map(|(r, f)| (r, SharedString::new_static(f))))
+    }
+}
+
+impl gpui::Element for Words {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(&mut self, id: Option<&gpui::GlobalElementId>, i: Option<&gpui::InspectorElementId>, window: &mut Window, cx: &mut App) -> (gpui::LayoutId, ()) {
+        self.inner = self.build();
+        self.inner.request_layout(id, i, window, cx)
+    }
+    fn prepaint(&mut self, id: Option<&gpui::GlobalElementId>, i: Option<&gpui::InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        self.inner.prepaint(id, i, bounds, &mut (), window, cx)
+    }
+    fn paint(&mut self, id: Option<&gpui::GlobalElementId>, i: Option<&gpui::InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        self.inner.paint(id, i, bounds, &mut (), &mut (), window, cx);
+        if !self.emoji.is_empty() {
+            crate::emoji::paint_places(self.inner.layout(), window, cx)
+        }
+    }
+}
+
+impl IntoElement for Words {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
 }
 
 /// In discreet mode private text is replaced by dots of about the same length.
 pub fn private(text: &str, cx: &App) -> String {
     if cx.settings().discreet { mask(text) } else { text.to_owned() }
 }
-/// Private text as it is drawn: masked when that is wanted, with emoji in the right font.
-pub fn shown(text: &str, cx: &App) -> gpui::StyledText {
+/// Private text as it is drawn: masked when that is wanted, with its emoji drawn.
+pub fn shown(text: &str, cx: &App) -> Words {
     words(private(text, cx))
 }
 fn mask(text: &str) -> String {
@@ -155,7 +219,7 @@ fn mask(text: &str) -> String {
 }
 
 /// `text` with every occurrence of `query` marked in the accent colour.
-pub fn marked(text: &str, query: &str, cx: &App) -> gpui::StyledText {
+pub fn marked(text: &str, query: &str, cx: &App) -> Words {
     let look = cx.look();
     let style = gpui::HighlightStyle {
         color: Some(look.t.accent_ink),
@@ -1178,9 +1242,9 @@ mod tests {
 
     #[test]
     fn emoji_are_found_whole() {
-        assert_eq!(emoji_ranges("hi 👋🏽 there ❤️❤️"), vec![3..11, 18..30]);
-        assert!(emoji_ranges("1 # © plain ünï").iter().all(|r| r.start == 4));
-        assert_eq!(emoji_ranges("👨‍👩‍👧").len(), 1);
+        assert_eq!(each_emoji("hi 👋🏽 there ❤️❤️"), vec![3..11, 18..24, 24..30]);
+        assert!(each_emoji("1 # © plain ünï").is_empty());
+        assert_eq!(each_emoji("👨‍👩‍👧").len(), 1);
     }
 
     #[test]

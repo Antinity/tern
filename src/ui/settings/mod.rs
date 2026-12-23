@@ -3,6 +3,7 @@
 //! Each section is a file that returns its groups in order; the search index names a setting's
 //! section and group, so a result can scroll to it.
 
+mod emoji;
 mod general;
 pub mod looks;
 pub mod motion;
