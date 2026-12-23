@@ -12,7 +12,7 @@ use std::time::Duration;
 use gpui::{
     AnyElement, App, AppContext, Bounds, ClickEvent, ClipboardItem, Context, CursorStyle, DismissEvent, EventEmitter, FocusHandle,
     Focusable, FontWeight, Image, ImageFormat, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, ObjectFit, ParentElement,
-    Pixels, Point, Render, RenderImage, Role, ScrollWheelEvent, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledImage,
+    Pixels, Point, Render, RenderImage, Role, ScrollEvent, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledImage,
     Subscription, Task, Window, WindowControlArea, canvas, div, img, linear_color_stop, linear_gradient, point, prelude::FluentBuilder, px,
 };
 
@@ -853,7 +853,7 @@ impl Render for Viewer {
                     )
                     .child(middle)
                     .children(bottom)
-                    .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, cx| {
+                    .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
                         let by = f32::from(e.delta.pixel_delta(px(40.)).y);
                         this.zoom_to(this.scale() * (by * 0.0035).exp(), this.from_middle(e.position), cx)
                     }))
