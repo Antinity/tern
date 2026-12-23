@@ -163,6 +163,10 @@ fn run() -> anyhow::Result<()> {
                         ui::shell::close_window(window, cx);
                         false
                     });
+                    cx.hub().update(cx, |hub, cx| {
+                        hub.send(Command::Front(window.is_window_active()));
+                        cx.observe_window_activation(window, |hub, window, _| hub.send(Command::Front(window.is_window_active()))).detach();
+                    });
                     tray::install(window, instance, cx);
                     ui::dialogs::install_reminders(window, cx);
                     ui::dialogs::install_reminders(window, cx);

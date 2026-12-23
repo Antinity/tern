@@ -360,7 +360,7 @@ impl Demo {
     fn handle(self: &Arc<Self>, command: Command) -> Result<()> {
         let store = &self.store;
         match command {
-            Command::Policy(_) | Command::Typing { .. } | Command::Played { .. } | Command::Shutdown => {}
+            Command::Policy(_) | Command::Front(_) | Command::Typing { .. } | Command::Played { .. } | Command::Shutdown => {}
             Command::PairWithPhone(_) => self.pairing(Some("TERN2468".into())),
             Command::Reconnect if self.mode.pairing => self.pairing(None),
             Command::Reconnect => {

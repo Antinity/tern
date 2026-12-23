@@ -164,7 +164,12 @@ impl Live {
                     self.notice(&old, &format!("number-{at}"), at, text);
                 }
             }
-            Event::SelfPushNameUpdated(update) => self.renamed(update.new_name.clone()),
+            Event::SelfPushNameUpdated(update) => {
+                self.renamed(update.new_name.clone());
+                // Presence carries the name. After linking it arrives later than the connection.
+                let app = self.clone();
+                tokio::spawn(async move { app.show_presence(&client).await });
+            }
 
             // ---- changes made on other devices --------------------------------------------
             Event::PinUpdate(u) => {

@@ -47,6 +47,11 @@ impl Live {
                 }
             }
             Command::Open(chat) => self.open(chat).await?,
+            Command::Front(on) => {
+                if self.front.swap(on, Ordering::Relaxed) != on && let Ok(client) = self.client() {
+                    self.show_presence(&client).await;
+                }
+            }
             Command::MarkRead(chat) => self.mark_read(chat).await?,
             Command::MarkUnread(chat) => {
                 self.keep(self.store.set_flag(&chat, Flag::MarkedUnread, true));

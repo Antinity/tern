@@ -99,6 +99,8 @@ struct Live {
     trouble: AtomicBool,
     /// Names could be looked up at the last try.
     network: AtomicBool,
+    /// Tern's window is in front.
+    front: AtomicBool,
     me: RwLock<Me>,
     state: Mutex<State>,
     /// Files are prepared one at a time, in the order they were attached.
@@ -163,6 +165,7 @@ pub async fn run(
         online: AtomicBool::new(false),
         trouble: AtomicBool::new(false),
         network: AtomicBool::new(true),
+        front: AtomicBool::new(false),
         me: RwLock::new(me.clone()),
         state: Mutex::default(),
         prepare: Default::default(),
@@ -499,8 +502,10 @@ impl Live {
         self.fetch_avatars().await;
     }
 
+    /// Online only while Tern is in front: it runs all day beside the clock, and as long as a
+    /// computer is online the phone does not announce new messages.
     async fn show_presence(&self, client: &Client) {
-        let result = if self.policy.read().appear_online {
+        let result = if self.appears_online() {
             client.presence().set_available().await
         } else {
             client.presence().set_unavailable().await
@@ -508,6 +513,10 @@ impl Live {
         if let Err(error) = result {
             log::debug!("presence was not sent: {error}");
         }
+    }
+
+    fn appears_online(&self) -> bool {
+        self.policy.read().appear_online && self.front.load(Ordering::Relaxed)
     }
 
     fn remember_me(&self, pn: Option<Jid>, lid: Option<Jid>, name: &str) {

@@ -52,6 +52,7 @@ async fn fixture(name: &str) -> Fixture {
         online: AtomicBool::new(false),
         trouble: AtomicBool::new(false),
         network: AtomicBool::new(true),
+        front: AtomicBool::new(false),
         me: RwLock::new(Me { jid: ME.into(), ..Default::default() }),
         state: Mutex::default(),
         prepare: Default::default(),
@@ -346,6 +347,19 @@ async fn a_refused_message_says_so() {
     let refused = f.message(MAYA, &id);
     assert_eq!(refused.status, Delivery::Failed);
     assert!(refused.detail.error.is_some());
+}
+
+#[tokio::test]
+async fn i_am_only_online_while_tern_is_in_front() {
+    let f = fixture("front").await;
+    assert!(!f.app.appears_online(), "started beside the clock");
+    f.app.launch(Command::Front(true)).await;
+    assert!(f.app.appears_online());
+    f.app.launch(Command::Policy(Policy { appear_online: false, ..f.app.policy.read().clone() })).await;
+    assert!(!f.app.appears_online());
+    f.app.launch(Command::Policy(Policy { appear_online: true, ..f.app.policy.read().clone() })).await;
+    f.app.launch(Command::Front(false)).await;
+    assert!(!f.app.appears_online());
 }
 
 #[tokio::test]
