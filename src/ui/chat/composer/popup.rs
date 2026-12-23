@@ -4,20 +4,20 @@ use std::ops::Range;
 
 use emojis::Emoji;
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Role, ScrollStrategy, StatefulInteractiveElement,
+    AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, Role, ScrollStrategy, StatefulInteractiveElement,
     Styled, UniformListScrollHandle, Window, deferred, div, prelude::FluentBuilder, px, uniform_list,
 };
 use gpui_component::input::InlineToken;
 
 use super::Composer;
-use super::text::{Query, Trigger, query};
+use super::text::{Filled, Query, Trigger, addressed, fill, query};
 use crate::hub::ActiveHub;
-use crate::model::{EVERYONE, GroupInfo, Snippet, phone_label, user_of};
+use crate::model::{EVERYONE, GroupInfo, now, phone_label, user_of};
 use crate::motion::enter;
 use crate::settings::ActiveSettings;
 use crate::theme::Look;
 use crate::ui::kit::*;
-use crate::ui::picker;
+use crate::ui::{fmt, picker};
 
 /// In a larger group only an admin may name everybody at once.
 const SMALL_GROUP: usize = 32;
@@ -32,7 +32,8 @@ const SHOWN: usize = 6;
 pub(super) enum Choice {
     Person { jid: String, name: String, avatar: Option<String> },
     Emoji(&'static Emoji),
-    Snippet(Snippet),
+    /// What is shown is what goes in.
+    Snippet { shortcut: String, filled: Filled },
 }
 
 pub(super) struct Popup {
@@ -106,9 +107,23 @@ impl Composer {
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|s| s.shortcut.trim_start_matches('/').to_lowercase().starts_with(&needle))
-                .map(Choice::Snippet)
+                .map(|s| Choice::Snippet { filled: self.filled(&s.text, cx), shortcut: s.shortcut })
                 .collect(),
         }
+    }
+
+    /// A snippet as it is for this chat and at this moment.
+    fn filled(&self, text: &str, cx: &App) -> Filled {
+        let hub = cx.hub();
+        let hub = hub.read(cx);
+        fill(text, |blank| match blank {
+            "name" if self.is_group => hub.name(&self.chat),
+            "name" if hub.is_me(&self.chat) => addressed(&hub.me.name).to_owned(),
+            "name" => addressed(&hub.name(&self.chat)).to_owned(),
+            "time" => fmt::time(now(), cx.settings().clock_24h),
+            "date" => fmt::date(now()),
+            _ => cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default().trim_end().to_owned(),
+        })
     }
 
     pub(super) fn dismiss_popup(&mut self, cx: &mut Context<Self>) -> bool {
@@ -153,9 +168,12 @@ impl Composer {
                 s.replace(glyph, window, cx);
                 picker::remember(glyph, cx);
             }
-            Choice::Snippet(snippet) => {
+            Choice::Snippet { filled, .. } => {
                 s.set_selected_range(start..end, cx);
-                s.replace(snippet.text, window, cx);
+                s.replace(filled.text, window, cx);
+                if let Some(at) = filled.cursor {
+                    s.set_selected_range(start + at..start + at, cx);
+                }
             }
         });
         self.changed(window, cx);
@@ -264,10 +282,11 @@ impl Composer {
                 .child(line(format!(":{}:", e.shortcode().map_or_else(|| e.name().replace(' ', "_"), str::to_owned))))
                 .child(quiet(e.name().to_owned()))
                 .into_any_element(),
-            Choice::Snippet(s) => base
-                .aria_label(s.shortcut.clone())
-                .child(line(format!("/{}", s.shortcut.trim_start_matches('/'))).flex_none().text_color(t.accent_ink))
-                .child(quiet(s.text.replace('\n', " ")))
+            Choice::Snippet { shortcut, filled } => base
+                .aria_label(shortcut.clone())
+                .child(line(format!("/{}", shortcut.trim_start_matches('/'))).flex_none().text_color(t.accent_ink))
+                // As much as a line can have; somebody may have copied a book.
+                .child(quiet(filled.text.chars().take(200).collect::<String>().replace('\n', " ")))
                 .into_any_element(),
         })
     }
