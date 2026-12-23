@@ -3,6 +3,7 @@
 pub mod call;
 pub mod chat;
 pub mod dialogs;
+pub mod editor;
 pub mod extras;
 pub mod fmt;
 pub mod glass;
