@@ -66,7 +66,6 @@ impl Policy {
 pub enum Upload {
     /// Send as a photo or video when the type allows it.
     File { path: PathBuf, caption: String, as_document: bool },
-    Image { bytes: Vec<u8>, caption: String },
     Voice { ogg: Vec<u8>, seconds: u32, waveform: Vec<u8> },
     Sticker { path: PathBuf },
 }

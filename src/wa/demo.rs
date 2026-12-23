@@ -621,13 +621,6 @@ impl Demo {
                 media.file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 (to, kind, media, thumb, caption)
             }
-            Upload::Image { bytes, caption } => {
-                let ext = if bytes.starts_with(b"\x89PNG") { "png" } else { "jpg" };
-                let to = folder.join(format!("{}.{ext}", m.id));
-                std::fs::write(&to, bytes)?;
-                let (kind, media, thumb) = media::describe(&to, false)?;
-                (to, kind, media, thumb, caption)
-            }
             Upload::Voice { ogg, seconds, waveform } => {
                 let to = folder.join(format!("{}.ogg", m.id));
                 std::fs::write(&to, &ogg)?;
