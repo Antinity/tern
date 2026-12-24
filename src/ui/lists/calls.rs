@@ -15,9 +15,9 @@ use crate::model::*;
 use crate::settings::ActiveSettings;
 use crate::theme::ActiveLook;
 use crate::ui::kit::*;
+use crate::ui::settings::steady;
 use crate::ui::sidebar::row::{beside, chat_menu, frame, line};
 use crate::ui::{call, dialogs, fmt, nav};
-use crate::wa::Command;
 
 enum Row {
     Day(String),
@@ -127,7 +127,7 @@ impl CallsPane {
 
     /// The call that is going on, one step of the grid high; a click brings its window to the front.
     fn current(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let Some(status) = call::status(cx) else {
+        let Some((who, state)) = call::status(cx) else {
             self.second = None;
             return None;
         };
@@ -157,10 +157,11 @@ impl CallsPane {
                 .focus_visible(move |s| s.border_color(ring))
                 .hover(|s| s.opacity(0.92))
                 .role(Role::Button)
-                .aria_label(format!("{status}. Show the call"))
+                .aria_label(format!("{who}, {state}. Show the call"))
                 .on_click(|_, _, cx| call::raise(cx))
                 .child(icon("phone-fill", 16., t.accent_text))
-                .child(line(words(status)))
+                .child(line(words(format!("{who},"))))
+                .child(div().flex_none().font_features(steady()).child(state))
                 .into_any_element(),
         )
     }
@@ -310,7 +311,7 @@ fn ended(when: String, video: bool, t: &crate::theme::Tokens) -> gpui::Div {
 fn call_back(chat: &str) -> gpui::Div {
     let call = |video: bool| {
         let chat = chat.to_owned();
-        move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| cx.hub().read(cx).send(Command::Call { chat: chat.clone(), video })
+        move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| call::place(&chat, video, window, cx)
     };
     row()
         .flex_none()

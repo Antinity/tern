@@ -233,7 +233,7 @@ pub fn attach(new: Option<PathBuf>, photo: PathBuf, window: &mut Window, cx: &mu
 /// Whether there is an open chat to put a picture into.
 pub fn can_attach(window: &Window, cx: &App) -> bool {
     let shell = || cx.global::<nav::ShellGlobal>().0.upgrade()?.read(cx).chat.clone();
-    popout::chat(window, cx).or_else(shell).is_some_and(|c| c.read(cx).takes_files(cx))
+    popout::chat(window, cx).or_else(shell).is_some_and(|c| c.read(cx).no_files(cx).is_none())
 }
 
 /// The part of the way between two views, by how large they show the photo.

@@ -20,7 +20,7 @@ use super::{Conversation, media, outline};
 use crate::hub::ActiveHub;
 use crate::model::*;
 use crate::settings::{ActiveSettings, DoubleClick};
-use crate::theme::{AvatarIn, BubbleShape, Look, ReactionPlace, Side, Ticks, TimePlace, contrast};
+use crate::theme::{AvatarIn, BubbleShape, Look, ReactionPlace, Side, Ticks, TimePlace, contrast, readable};
 use crate::ui::info::Page;
 use crate::ui::kit::*;
 use crate::ui::glass::{self, Part};
@@ -593,31 +593,48 @@ fn follow(ctx: &Ctx) -> Option<Follow> {
     }))
 }
 
-fn failure(ctx: &Ctx, m: &Arc<Message>, right: bool) -> AnyElement {
+/// Why a message was not sent, and the way to try again. On a chip like the days, because nobody knows what the
+/// wallpaper behind it is like.
+fn failure(ctx: &Ctx, m: &Arc<Message>) -> AnyElement {
     let t = &ctx.look.t;
+    let ground = crate::ui::chat::over(t.other.opacity(0.92), t.chat);
+    let (ink, ring) = (readable(t.danger, ground, 4.5), t.accent);
     let why = m.detail.error.clone().filter(|e| !e.is_empty()).unwrap_or_else(|| "This message was not sent.".into());
     let msg = m.clone();
     row()
         .relative()
-        .mt(px(3.))
+        // As wide as its words, unless there is less room than that.
+        .max_w_full()
+        .mt(px(4.))
         .gap(px(6.))
-        .when(right, |el| el.justify_end())
+        .px(px(10.))
+        .py(px(4.))
+        .rounded(px(13.))
+        .bg(ground)
+        .shadow_xs()
         .text_size(px(12.))
         .line_height(px(16.))
-        .text_color(t.danger)
+        .text_color(ink)
         .child(note(ctx, None, true))
-        .child(icon("warning-circle-fill", 14., t.danger))
+        .child(icon("warning-circle-fill", 14., ink))
         .child(div().min_w_0().child(why))
         .child(
             div()
                 .id(SharedString::from(format!("retry-{}", m.id)))
                 .flex_none()
+                .px(px(5.))
+                .mr(px(-6.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(gpui::transparent_black())
                 .font_weight(FontWeight::SEMIBOLD)
                 .cursor_pointer()
                 .hover(|s| s.underline())
                 .tab_index(0)
+                .focus_visible(move |s| s.border_color(ring))
                 .role(Role::Button)
-                .child("Retry")
+                .aria_label("Try again to send this message")
+                .child("Try again")
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     cx.hub().read(cx).send(Command::Retry { chat: msg.chat.clone(), id: msg.id.clone() })
@@ -892,7 +909,8 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
     let place = if flat { ReactionPlace::Row } else { a.reactions };
     let below = match a.time {
         TimePlace::Below if !flat && s.last => Some(meta(ctx, m, &Colors { quiet: t.text3, read: t.accent_ink, fill: t.chat, danger: t.danger, ..c.clone() }, true, cx).0),
-        TimePlace::Hover if !flat && own && (s.newest_own || m.status <= Delivery::Pending) => {
+        // What was not sent says so in words.
+        TimePlace::Hover if !flat && own && m.status != Delivery::Failed && (s.newest_own || m.status == Delivery::Pending) => {
             let outside = Colors { quiet: t.text3, read: t.accent_ink, fill: t.chat, danger: t.danger, ..c.clone() };
             ticks(m, look, &outside).map(|k| row().h(px(15.)).text_size(px(11.)).line_height(px(15.)).child(k))
         }
@@ -939,7 +957,7 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
         .map(|el| if right { el.items_end() } else { el.items_start() })
         .child(framed)
         .children(below.map(|b| b.mt(px(3.)).px(px(4.))))
-        .when(m.status == Delivery::Failed && own, |el| el.child(failure(ctx, m, right)));
+        .when(m.status == Delivery::Failed && own, |el| el.child(failure(ctx, m)));
     if flat {
         let line_ = flat_row(ctx, m, s, faces, hide, column, cx);
         return outer(ctx, m, s, line_, cx);

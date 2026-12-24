@@ -18,7 +18,10 @@ use crate::hub::{ActiveHub, HubEvent};
 use crate::model::*;
 use crate::platform;
 use crate::settings::{ActiveSettings, Settings};
-use crate::ui::{kit, shell};
+use crate::ui::nav::{self, Toast};
+use crate::ui::sidebar::row::has_left;
+use crate::ui::{fmt, kit, shell};
+use crate::wa::Command;
 use view::CallView;
 
 struct Calls {
@@ -46,16 +49,40 @@ pub fn install(window: &mut Window, cx: &mut App) {
     cx.defer(follow);
 }
 
-/// The call that is going on in a few words, for the main window: "Call with Maya, 02:13". Nothing while
-/// somebody is only calling.
-pub fn status(cx: &App) -> Option<String> {
+/// Calls somebody, or everybody in a group once that was asked about. Whatever offers to call comes here.
+pub fn place(chat: &str, video: bool, window: &mut Window, cx: &mut App) {
+    let hub = cx.hub();
+    if ChatKind::of(chat) != ChatKind::Group {
+        return hub.read(cx).send(Command::Call { chat: chat.to_owned(), video });
+    }
+    let group = hub.read(cx).groups.get(chat).cloned();
+    if group.as_ref().is_some_and(|g| has_left(g)) {
+        return nav::toast(Toast::new("You are no longer in this group").icon("info"), window, cx);
+    }
+    let others = group.map_or(0, |g| g.members.iter().filter(|m| !m.me).count());
+    let title = format!("Call everyone in {}?", kit::private(&hub.read(cx).name(chat), cx));
+    let chat = chat.to_owned();
+    // The question says that there will be no pictures, so none are asked for.
+    let call = move |_: &mut Window, cx: &mut App| cx.hub().read(cx).send(Command::Call { chat: chat.clone(), video: false });
+    nav::propose(title, effect(others, video), "Call", call, window, cx)
+}
+
+/// What a call to a group does to the `others` in it, who may not be known yet.
+fn effect(others: usize, video: bool) -> String {
+    let rings = if others == 0 { "Everybody's phone will ring.".to_owned() } else { format!("{} will ring.", fmt::plural(others, "phone")) };
+    if video { format!("{rings} Group calls have no pictures in Tern yet, so this is a voice call.") } else { rings }
+}
+
+/// The call that is going on in a few words, for the main window: "Call with Maya" and "02:13". They are apart so that
+/// a long name is cut off and not the time. Nothing while somebody is only calling.
+pub fn status(cx: &App) -> Option<(String, String)> {
     let hub = cx.hub();
     let call = hub.read(cx).call.as_ref()?;
     if is_offer(call) {
         return None;
     }
     let who = if cx.settings().discreet { "Call".to_owned() } else { format!("Call with {}", name(call, cx)) };
-    Some(format!("{who}, {}", state(call, now_ms())))
+    Some((who, state(call, now_ms())))
 }
 
 /// Brings the window of the call to the front, with the keyboard.
@@ -292,6 +319,31 @@ mod tests {
         let group = chat("1@g.us");
         assert!(rings(&s, Some(&group), 12));
         assert!(!rings(&Settings { notify_groups: false, ..s }, Some(&group), 12));
+    }
+
+    #[test]
+    fn a_group_is_told_how_many_phones_ring() {
+        assert_eq!(effect(3, false), "3 phones will ring.");
+        assert_eq!(effect(1, false), "1 phone will ring.");
+        assert_eq!(effect(0, false), "Everybody's phone will ring.");
+        assert!(effect(3, true).starts_with("3 phones will ring. ") && effect(3, true).ends_with("a voice call."));
+    }
+
+    /// A button that sent the command itself would ring a whole group without a question.
+    #[test]
+    fn nothing_else_places_calls() {
+        let mut dirs = vec![std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src/ui"))];
+        let mut found = vec![];
+        while let Some(dir) = dirs.pop() {
+            for path in std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()) {
+                if path.is_dir() {
+                    dirs.push(path)
+                } else if std::fs::read_to_string(&path).unwrap().contains("Command::Call {") {
+                    found.push(path.file_name().unwrap().to_owned())
+                }
+            }
+        }
+        assert_eq!(found, ["call.rs"]);
     }
 
     #[test]

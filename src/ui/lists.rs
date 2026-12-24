@@ -13,16 +13,18 @@ pub use status::StatusPane;
 use gpui::{App, IntoElement, ParentElement, Styled, div, px};
 
 use crate::ui::kit::*;
+use crate::ui::offline;
 use crate::ui::shell::{lights_width, list_captions_width};
 
-/// The strip at the top of a pane: its title, and what can be done there.
+/// The strip at the top of a pane: its title, and what can be done there. Below it stands why there is no connection.
 fn header(name: &'static str, actions: impl IntoElement, cx: &App) -> impl IntoElement {
-    bar()
+    let bar = bar()
         .pl(px(GUTTER - BEARING) + lights_width(false, cx))
         .pr(px(EDGE) + list_captions_width(cx))
         .child(title(name, cx))
         .child(grow())
-        .child(actions)
+        .child(actions);
+    col().flex_none().w_full().child(bar).children(offline::above_list(cx))
 }
 
 /// A pane's empty state, a little above the middle where the eye rests.

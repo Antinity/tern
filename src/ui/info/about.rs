@@ -76,6 +76,8 @@ impl Info {
                     .child(gap(cx))
                     .child(self.private_note(cx))
                     .when(kind == ChatKind::Group, |el| match group {
+                        // Who is in a group I have left is not known any more.
+                        Some(g) if g.members.is_empty() && has_left(&g) => el,
                         Some(g) => el.child(gap(cx)).child(self.group_rows(&g, cx)),
                         None => el.child(gap(cx)).child(
                             row().justify_center().gap(px(8.)).py(px(14.)).child(spinner(16., cx.look().t.text3, cx)).child(hint("Loading members", cx)),
@@ -191,8 +193,8 @@ impl Info {
                 .child(
                     div()
                         .min_w_0()
-                        .max_h(px(72.))
-                        .overflow_hidden()
+                        .line_clamp(3)
+                        .text_ellipsis()
                         .text_center()
                         .text_size(px(18.))
                         .line_height(px(24.))

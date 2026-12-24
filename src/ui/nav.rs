@@ -113,6 +113,10 @@ pub fn dialog<V: ManagedView>(view: Entity<V>, window: &mut Window, cx: &mut App
 pub fn popover<V: ManagedView>(view: Entity<V>, at: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
     layers(window, cx, move |l, window, cx| l.push(Place::Beside(at), view, window, cx));
 }
+/// Whether what opens beside `at` hangs below it. In the lower part of the window it stands above.
+pub fn hangs(at: Bounds<Pixels>, window: &Window) -> bool {
+    at.bottom() < window.viewport_size().height * 0.6
+}
 /// A menu at a point (a right click) or below a button's bounds.
 pub fn menu(menu: Menu, at: impl Into<MenuAt>, window: &mut Window, cx: &mut App) {
     let place = match at.into() {
@@ -347,6 +351,11 @@ impl Layers {
         self.items.iter().any(|l| l.open && matches!(l.place, Place::Full | Place::Flight))
     }
 
+    /// Whether what is in front takes files itself, instead of the conversation behind it.
+    pub fn takes_files(&self) -> bool {
+        self.items.iter().rev().find(|l| l.open).is_some_and(|l| super::dialogs::takes_files(&l.view))
+    }
+
     pub fn close_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         while self.close_top(window, cx) {}
     }
@@ -443,7 +452,7 @@ impl Render for Layers {
                     .child(anchored().position(at).snap_to_window_with_margin(px(8.)).child(arrive(content.into_any_element(), 12.)))
                     .into_any_element(),
                 Place::Beside(b) => {
-                    let below = b.bottom() < window.viewport_size().height * 0.6;
+                    let below = hangs(b, window);
                     let left = b.left() < window.viewport_size().width * 0.6;
                     let (corner, x, y) = match (below, left) {
                         (true, true) => (gpui::Anchor::TopLeft, b.left(), b.bottom() + px(6.)),
@@ -863,7 +872,13 @@ impl Render for MenuView {
                         .when(!off, |el| {
                             el.cursor_pointer()
                                 .hover(move |s| s.bg(if danger { t.danger.opacity(0.14) } else { t.press }))
-                                .on_click(cx.listener(move |this, _, window, cx| this.pick(i, window, cx)))
+                                // Where there is little room a menu covers what opened it. The second click of a double
+                                // one was meant for that, and must not start whatever has come below the pointer.
+                                .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
+                                    if e.click_count() < 2 {
+                                        this.pick(i, window, cx)
+                                    }
+                                }))
                         })
                         .child(if glyph.is_empty() {
                             div().w(px(16.)).into_any_element()
