@@ -84,7 +84,7 @@ open Noor
 wait 400
 shot narrow
 
-# ---- liquid glass, with the frog half behind it: glass.png ----
+# ---- liquid glass, with the frog behind the header, a menu and the message field: glass.png ----
 size 480 620
 set {"appearance": {"material": "Liquid"}}
 open Kanaalstraat
@@ -94,9 +94,15 @@ type Gerrit
 wait 1200
 key escape
 wait 2500
-scroll 240 300 240
+scroll 240 300 90
 wait 400
+# The menu of the photo.
+rclick 330 330
+wait 600
+move 20 400
+wait 200
 shot glass
+key escape
 set {"appearance": {"material": "Solid"}}
 
 # ---- the window of a video call: call.png ----
