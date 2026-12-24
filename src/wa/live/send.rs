@@ -60,7 +60,7 @@ impl Live {
         } else {
             None
         };
-        let id = MessageId::new(id).say("This message has no usable id.")?;
+        let id = MessageId::new(id).say("This message cannot be changed from this computer. Try it on your phone.")?;
         Ok((Place { chat: jid, sender, id, mine: message.from_me }, message))
     }
 
@@ -315,7 +315,7 @@ impl Live {
     }
 
     async fn transmit(&self, client: &Client, row: &Message) -> Result<()> {
-        const UNSENT: &str = "WhatsApp did not accept this message. Try again in a moment.";
+        const UNSENT: &str = "WhatsApp did not accept this message.";
         let to = parse_jid(&row.chat)?;
         let raw = self.keep(self.store.raw(&row.chat, &row.id)).flatten().and_then(|r| convert::decode(&r));
         let mut message = raw.ok_or_else(|| anyhow!("This message is damaged and cannot be sent. Write it again."))?;
@@ -385,7 +385,7 @@ impl Live {
         let up = client
             .upload(bytes, kind, UploadOptions::new())
             .await
-            .say("The file could not be uploaded. Check your connection and try again.")?;
+            .say("The file could not be uploaded. Check your connection.")?;
         fill_upload(message, &up);
         Ok(true)
     }

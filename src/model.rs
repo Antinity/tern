@@ -657,6 +657,7 @@ pub enum Connection {
     Pairing { qr: Option<String>, code: Option<String> },
     Connecting,
     Online,
+    /// Why, in whole sentences that are shown as they are. Nothing when it was only lost and Tern keeps trying.
     Offline(String),
     LoggedOut(String),
 }

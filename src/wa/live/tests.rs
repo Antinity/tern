@@ -555,6 +555,29 @@ async fn waiting_for_the_code_is_not_a_lost_connection() {
     assert!(!f.app.has_session(), "or the code would be replaced by \"cannot be reached\" after 20 seconds");
 }
 
+/// The interface shows the reason as it is, and only offers to try again where that is something new.
+#[tokio::test]
+async fn a_refused_connection_has_a_reason_and_a_lost_one_has_none() {
+    use whatsapp_rust::types::events::{ClientOutdated, ConnectFailure, ConnectFailureReason, Disconnected, StreamReplaced, TempBanReason, TemporaryBan};
+    use whatsapp_rust::wacore::net::DisconnectReason;
+    let f = fixture("reasons").await;
+    let why = |event| {
+        f.app.state.lock().fatal = false;
+        f.app.on_event(Arc::new(event), f.client.clone());
+        let mut said = f.drain().into_iter().filter_map(|out| if let Out::Connection(Connection::Offline(why)) = out { Some(why) } else { None });
+        said.next_back().expect("it is said that the connection is gone")
+    };
+    f.app.online.store(true, Ordering::Relaxed);
+    assert_eq!(why(Event::Disconnected(Disconnected::builder().reason(DisconnectReason::StreamEnded).build())), "");
+    assert_eq!(why(Event::ClientOutdated(ClientOutdated::builder().build())), crate::wa::OUTDATED);
+    let refused = |reason| Event::ConnectFailure(ConnectFailure::builder().reason(reason).build());
+    let ban = TemporaryBan::builder().code(TempBanReason::SentToTooManyPeople).expire(Duration::from_secs(7_000)).build();
+    for event in [Event::StreamReplaced(StreamReplaced::builder().build()), Event::TemporaryBan(ban.into()), refused(ConnectFailureReason::BadUserAgent)] {
+        let why = why(event);
+        assert!(why.starts_with(char::is_uppercase) && why.ends_with('.') && why.contains(". "), "{why}");
+    }
+}
+
 #[tokio::test]
 async fn i_am_only_online_while_tern_is_in_front() {
     let f = fixture("front").await;

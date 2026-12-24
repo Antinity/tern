@@ -262,7 +262,7 @@ pub async fn run(
                 let waiting = bot.is_some() && app.has_session() && !app.is_online() && !app.state.lock().fatal;
                 unreachable = if waiting { unreachable + 1 } else { 0 };
                 if unreachable == 4 {
-                    app.emit(Out::Connection(Connection::Offline("WhatsApp cannot be reached. Trying again…".into())));
+                    app.emit(Out::Connection(Connection::Offline(String::new())));
                 }
                 // The clock runs on while the computer sleeps; no connection survives that, and
                 // without a word it takes a minute to notice.
