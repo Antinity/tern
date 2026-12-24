@@ -21,6 +21,14 @@ const PIXELS: u64 = 250_000_000;
 /// The same for pictures of web pages, which nobody here chose.
 const PAGE_PIXELS: u64 = 40_000_000;
 
+/// How long the longer side of a photo is when it is sent, and the quality of the JPEG.
+type Size = (u32, u8);
+/// What WhatsApp's own programs send unless they are asked for more.
+pub const USUAL: Size = (1600, 88);
+pub const HD: Size = (4096, 92);
+/// Phones stop showing a video in a status after this many seconds.
+pub const STATUS_SECONDS: u32 = 90;
+
 /// A file ready to be filed and sent.
 pub struct Prepared {
     pub kind: Kind,
@@ -30,6 +38,12 @@ pub struct Prepared {
     pub thumb: Option<Vec<u8>>,
     /// Travels inside the message, up to 100 px.
     pub wire_thumb: Option<Vec<u8>>,
+    /// It can be opened once.
+    pub once: bool,
+}
+
+pub fn mime_of(path: &Path) -> &'static str {
+    mime_guess2::from_path(path).first_raw().unwrap_or("application/octet-stream")
 }
 
 /// How a file of this type is sent. Anything the phone may not play goes as a document.
@@ -45,9 +59,41 @@ pub fn choose(mime: &str, as_document: bool) -> Kind {
     }
 }
 
+/// The size of a file that can be sent, or why it cannot.
+fn sendable(path: &Path) -> Result<u64> {
+    let size = std::fs::metadata(path).ok().filter(|m| m.is_file()).map(|m| m.len());
+    let Some(size) = size else { bail!("The file could not be opened. It may have been moved or deleted.") };
+    if size == 0 {
+        bail!("The file is empty, so there is nothing to send.");
+    }
+    if size > SEND_LIMIT {
+        bail!("The file is larger than {}. Send a smaller one.", human_size(SEND_LIMIT));
+    }
+    Ok(size)
+}
+
 /// Copies, converts and measures a file. Blocking: run it off the network threads.
 pub fn prepare(upload: Upload, dir: &Path, id: &str) -> Result<Prepared> {
     match upload {
+        Upload::Once(upload) => {
+            let ready = prepare(*upload, dir, id)?;
+            if !matches!(ready.kind, Kind::Image | Kind::Video | Kind::Voice) {
+                // The copy that was made to be sent; the file itself is somewhere else.
+                if let Some(copy) = ready.media.path.map(PathBuf::from).filter(|p| p.starts_with(dir)) {
+                    let _ = std::fs::remove_file(copy);
+                }
+                bail!("Phones cannot show this file, so it cannot be viewed once. Send it as a file instead.");
+            }
+            // Nothing gives away what it is before it is opened.
+            Ok(Prepared { once: true, thumb: None, wire_thumb: None, ..ready })
+        }
+        Upload::Gif { path } => {
+            let ready = prepare(Upload::File { path, caption: String::new(), as_document: false, hd: false }, dir, id)?;
+            if ready.kind != Kind::Video {
+                bail!("This GIF could not be read. Choose another one.");
+            }
+            Ok(Prepared { kind: Kind::Gif, ..ready })
+        }
         Upload::Voice { ogg, seconds, waveform } => {
             let path = dir.join(format!("{id}.ogg"));
             write(&path, &ogg)?;
@@ -59,27 +105,20 @@ pub fn prepare(upload: Upload, dir: &Path, id: &str) -> Result<Prepared> {
                 path: Some(text(&path)),
                 ..Default::default()
             };
-            Ok(Prepared { kind: Kind::Voice, media, caption: String::new(), thumb: None, wire_thumb: None })
+            Ok(Prepared { kind: Kind::Voice, media, caption: String::new(), thumb: None, wire_thumb: None, once: false })
         }
         Upload::Sticker { path } => sticker(&path, dir, id),
-        Upload::File { path, caption, as_document } => {
-            let size = std::fs::metadata(&path).ok().filter(|m| m.is_file()).map(|m| m.len());
-            let Some(size) = size else { bail!("The file could not be opened. It may have been moved or deleted.") };
-            if size == 0 {
-                bail!("The file is empty, so there is nothing to send.");
-            }
-            if size > SEND_LIMIT {
-                bail!("The file is larger than {}. Send a smaller one.", human_size(SEND_LIMIT));
-            }
-            let mime = mime_guess2::from_path(&path).first_raw().unwrap_or("application/octet-stream").to_owned();
+        Upload::File { path, caption, as_document, hd } => {
+            let size = sendable(&path)?;
+            let mime = mime_of(&path).to_owned();
             let kind = choose(&mime, as_document);
-            let image = if mime.starts_with("image/") {
-                std::fs::File::open(&path).ok().and_then(|f| decode(std::io::BufReader::new(f), PIXELS).ok())
-            } else {
-                None
+            let image = match kind {
+                Kind::Video => first_picture(&path),
+                _ if mime.starts_with("image/") => open(&path).ok(),
+                _ => None,
             };
             if kind == Kind::Image && let Some(image) = image {
-                return photo(image, caption, dir, id);
+                return photo(image, caption, hd, dir, id);
             }
             // A photo that cannot be read may still open on the other side.
             let kind = if kind == Kind::Image { Kind::Document } else { kind };
@@ -105,18 +144,77 @@ pub fn prepare(upload: Upload, dir: &Path, id: &str) -> Result<Prepared> {
                 caption,
                 thumb: image.and_then(|i| jpeg(i, 480, 80).ok()),
                 wire_thumb: image.and_then(|i| jpeg(i, 100, 60).ok()),
+                once: false,
             })
         }
     }
 }
 
+/// How many bytes a photo has when it is sent, in the usual size and in HD. Blocking, and slow for a large one.
+pub fn weigh(path: &Path) -> Option<[u64; 2]> {
+    let image = open(path).ok()?;
+    let bytes = |(edge, quality): Size| jpeg(&image, edge, quality).ok().map(|b| b.len() as u64);
+    let usual = bytes(USUAL)?;
+    let hd = size_of(&image, true);
+    Some([usual, if hd == USUAL { usual } else { bytes(hd)? }])
+}
+
+fn size_of(image: &DynamicImage, hd: bool) -> Size {
+    if hd && is_large((image.width(), image.height())) { HD } else { USUAL }
+}
+
+/// The width and height of a picture, from its header alone.
+pub fn pixels(path: &Path) -> Option<(u32, u32)> {
+    ImageReader::open(path).ok()?.with_guessed_format().ok()?.into_dimensions().ok()
+}
+
+/// Whether a photo loses something in the usual size.
+pub fn is_large((width, height): (u32, u32)) -> bool {
+    width.max(height) > USUAL.0
+}
+
+/// A photo or video as it is shown before it is posted.
+pub struct Look {
+    pub kind: Kind,
+    pub seconds: u32,
+    /// Upright and not larger than it has to be. Windows may not have what it takes to read a video.
+    pub picture: Option<Vec<u8>>,
+}
+
+/// Looks at a file for a status, or says why it cannot be one. Blocking.
+pub fn look(path: &Path) -> Result<Look> {
+    sendable(path)?;
+    let show = |image: &DynamicImage| jpeg(image, 900, 85).ok();
+    match choose(mime_of(path), false) {
+        Kind::Image => Ok(Look { kind: Kind::Image, seconds: 0, picture: show(&open(path)?) }),
+        Kind::Video => {
+            let seconds = measure_mp4(path).map_or(0, |m| m.2);
+            if seconds > STATUS_SECONDS {
+                bail!("This video lasts {}. In a status it can last {}, so shorten it first.", clock(seconds), clock(STATUS_SECONDS));
+            }
+            Ok(Look { kind: Kind::Video, seconds, picture: first_picture(path).as_ref().and_then(show) })
+        }
+        _ => bail!("Only photos and MP4 videos can be a status."),
+    }
+}
+
+fn open(path: &Path) -> Result<DynamicImage> {
+    let file = std::fs::File::open(path).say("The picture could not be opened. It may have been moved or deleted.")?;
+    decode(std::io::BufReader::new(file), PIXELS)
+}
+
+fn first_picture(video: &Path) -> Option<DynamicImage> {
+    image::load_from_memory(&crate::video::poster(video)?.0).ok()
+}
+
 /// Photos are always written anew: this turns them upright and drops the place and camera
 /// details that cameras hide in the file.
-fn photo(image: DynamicImage, caption: String, dir: &Path, id: &str) -> Result<Prepared> {
-    let bytes = jpeg(&image, 4096, 88)?;
+fn photo(image: DynamicImage, caption: String, hd: bool, dir: &Path, id: &str) -> Result<Prepared> {
+    let (edge, quality) = size_of(&image, hd);
+    let bytes = jpeg(&image, edge, quality)?;
     let path = dir.join(format!("{id}.jpg"));
     write(&path, &bytes)?;
-    let (width, height) = fit(image.width(), image.height(), 4096);
+    let (width, height) = fit(image.width(), image.height(), edge);
     let media = Media {
         mime: "image/jpeg".into(),
         size: bytes.len() as u64,
@@ -125,7 +223,7 @@ fn photo(image: DynamicImage, caption: String, dir: &Path, id: &str) -> Result<P
         path: Some(text(&path)),
         ..Default::default()
     };
-    Ok(Prepared { kind: Kind::Image, media, caption, thumb: Some(jpeg(&image, 480, 80)?), wire_thumb: Some(jpeg(&image, 100, 60)?) })
+    Ok(Prepared { kind: Kind::Image, media, caption, thumb: Some(jpeg(&image, 480, 80)?), wire_thumb: Some(jpeg(&image, 100, 60)?), once: false })
 }
 
 fn sticker(path: &Path, dir: &Path, id: &str) -> Result<Prepared> {
@@ -155,7 +253,7 @@ fn sticker(path: &Path, dir: &Path, id: &str) -> Result<Prepared> {
         path: Some(text(&to)),
         ..Default::default()
     };
-    Ok(Prepared { kind: Kind::Sticker, media, caption: String::new(), thumb: None, wire_thumb: None })
+    Ok(Prepared { kind: Kind::Sticker, media, caption: String::new(), thumb: None, wire_thumb: None, once: false })
 }
 
 fn decode(source: impl std::io::BufRead + Seek, most: u64) -> Result<DynamicImage> {
@@ -208,8 +306,7 @@ pub fn link_thumb(bytes: &[u8]) -> Option<Vec<u8>> {
 
 /// A centred square for profile and group pictures.
 pub fn square(path: &Path) -> Result<Vec<u8>> {
-    let file = std::fs::File::open(path).say("The picture could not be opened. It may have been moved or deleted.")?;
-    let image = decode(std::io::BufReader::new(file), PIXELS)?;
+    let image = open(path)?;
     let edge = image.width().min(image.height());
     let cut = image.crop_imm((image.width() - edge) / 2, (image.height() - edge) / 2, edge, edge);
     jpeg(&cut, 640, 88)
@@ -523,13 +620,105 @@ mod tests {
         let dir = folder("photo");
         let source = dir.join("in.png");
         image::RgbaImage::from_pixel(1200, 600, image::Rgba([255, 0, 0, 0])).save(&source).unwrap();
-        let p = prepare(Upload::File { path: source, caption: "hi".into(), as_document: false }, &dir, "ID").unwrap();
+        let p = prepare(Upload::File { path: source, caption: "hi".into(), as_document: false, hd: false }, &dir, "ID").unwrap();
         assert_eq!((p.kind, p.media.width, p.media.height, p.caption.as_str()), (Kind::Image, 1200, 600, "hi"));
         let saved = image::open(p.media.path.unwrap()).unwrap().to_rgb8();
         assert!(saved.get_pixel(5, 5).0.iter().all(|v| *v > 250), "transparent becomes white");
         let thumb = image::load_from_memory(&p.thumb.unwrap()).unwrap();
         let wire = image::load_from_memory(&p.wire_thumb.unwrap()).unwrap();
         assert_eq!((thumb.width(), wire.width(), wire.height()), (480, 100, 50));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A picture that JPEG cannot make small, so that sizes mean something.
+    fn grain(width: u32, height: u32) -> image::RgbImage {
+        let mut seed = 7u32;
+        image::RgbImage::from_fn(width, height, |x, y| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            image::Rgb([(x / 9) as u8, (y / 7) as u8, (seed >> 25) as u8])
+        })
+    }
+
+    #[test]
+    fn photos_come_in_two_sizes_and_weigh_what_was_said() {
+        let dir = folder("hd");
+        let source = dir.join("in.png");
+        grain(4400, 2200).save(&source).unwrap();
+        assert_eq!(pixels(&source), Some((4400, 2200)));
+        let said = weigh(&source).unwrap();
+        for (hd, width) in [(false, 1600), (true, 4096)] {
+            let upload = Upload::File { path: source.clone(), caption: String::new(), as_document: false, hd };
+            let m = prepare(upload, &dir, "ID").unwrap().media;
+            assert_eq!((m.width, m.height, m.size), (width, width / 2, said[hd as usize]));
+            assert_eq!(std::fs::metadata(m.path.unwrap()).unwrap().len(), m.size);
+        }
+        assert!(said[1] > said[0]);
+        // For one that is not larger than usual it makes no difference.
+        assert!(is_large((1601, 10)) && is_large((10, 4096)) && !is_large((1600, 1600)));
+        grain(900, 1200).save(&source).unwrap();
+        let [usual, hd] = weigh(&source).unwrap();
+        let m = prepare(Upload::File { path: source, caption: String::new(), as_document: false, hd: true }, &dir, "ID").unwrap().media;
+        assert_eq!((m.width, m.height, m.size, hd), (900, 1200, usual, usual));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn clip(dir: &Path) -> PathBuf {
+        let path = dir.join("goat.mp4");
+        std::fs::write(&path, include_bytes!("../../../assets/demo/clip/goat.mp4")).unwrap();
+        path
+    }
+
+    #[test]
+    fn what_is_viewed_once_shows_nothing_of_itself() {
+        let dir = folder("once");
+        let source = dir.join("in.png");
+        grain(300, 200).save(&source).unwrap();
+        let file = |path: PathBuf| Upload::File { path, caption: "look".into(), as_document: false, hd: false };
+        let p = prepare(Upload::Once(Box::new(file(source))), &dir, "ID").unwrap();
+        assert_eq!((p.once, p.kind, p.thumb, p.wire_thumb, p.caption.as_str()), (true, Kind::Image, None, None, "look"));
+        assert_eq!(prepare(Upload::Once(Box::new(file(clip(&dir)))), &dir, "ID").unwrap().kind, Kind::Video);
+        // What would go out as a document would stay there for good.
+        let text = dir.join("in.txt");
+        std::fs::write(&text, "hi").unwrap();
+        assert!(prepare(Upload::Once(Box::new(file(text.clone()))), &dir, "NO").err().unwrap().to_string().contains("viewed once"));
+        assert!(text.exists() && !dir.join("NO-in.txt").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn videos_and_gifs_come_with_their_first_picture() {
+        let dir = folder("clip");
+        let video = prepare(Upload::File { path: clip(&dir), caption: String::new(), as_document: false, hd: false }, &dir, "V").unwrap();
+        assert_eq!((video.kind, video.media.width, video.media.height, video.media.seconds), (Kind::Video, 480, 360, 2));
+        let small = image::load_from_memory(&video.wire_thumb.unwrap()).unwrap();
+        assert_eq!((small.width(), small.height()), (100, 75));
+        let gif = prepare(Upload::Gif { path: clip(&dir) }, &dir, "G").unwrap();
+        assert_eq!((gif.kind, gif.media.mime.as_str(), gif.thumb.is_some()), (Kind::Gif, "video/mp4", true));
+        let broken = dir.join("answer.html");
+        std::fs::write(&broken, "<p>no</p>").unwrap();
+        assert!(prepare(Upload::Gif { path: broken }, &dir, "G").is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_status_is_a_photo_or_a_short_video() {
+        let dir = folder("status");
+        let video = look(&clip(&dir)).unwrap();
+        assert_eq!((video.kind, video.seconds, video.picture.is_some()), (Kind::Video, 2, true));
+        let photo = dir.join("in.png");
+        grain(1800, 1200).save(&photo).unwrap();
+        let shown = image::load_from_memory(&look(&photo).unwrap().picture.unwrap()).unwrap();
+        assert_eq!((shown.width(), shown.height()), (900, 600));
+        // The same film, said to last ten times as long.
+        let mut long = std::fs::read(clip(&dir)).unwrap();
+        let at = long.windows(4).position(|w| w == b"mvhd").unwrap() + 4 + 16;
+        let second = u32::from_be_bytes(long[at - 4..at].try_into().unwrap());
+        long[at..at + 4].copy_from_slice(&(151 * second).to_be_bytes());
+        std::fs::write(dir.join("long.mp4"), long).unwrap();
+        let why = |name: &str| look(&dir.join(name)).err().unwrap().to_string();
+        assert!(why("long.mp4").contains("lasts 2:31") && why("long.mp4").contains("1:30"));
+        std::fs::write(dir.join("notes.pdf"), b"%PDF").unwrap();
+        assert!(why("notes.pdf").contains("Only photos and MP4 videos") && why("nothing.png").contains("could not be opened"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -548,7 +737,7 @@ mod tests {
     #[test]
     fn missing_and_empty_files_are_explained() {
         let dir = folder("missing");
-        let send = |path: PathBuf| prepare(Upload::File { path, caption: String::new(), as_document: false }, &dir, "ID").err().unwrap().to_string();
+        let send = |path: PathBuf| prepare(Upload::File { path, caption: String::new(), as_document: false, hd: false }, &dir, "ID").err().unwrap().to_string();
         assert!(send(dir.join("nope.pdf")).contains("could not be opened"));
         std::fs::write(dir.join("empty.pdf"), b"").unwrap();
         assert!(send(dir.join("empty.pdf")).contains("empty"));

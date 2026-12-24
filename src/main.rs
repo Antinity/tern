@@ -5,6 +5,7 @@ mod assets;
 mod audio;
 mod call;
 mod emoji;
+mod gifs;
 mod hub;
 mod icon;
 mod install;
@@ -146,6 +147,8 @@ fn run() -> anyhow::Result<()> {
     // The driver starts from nothing every time, so its pictures can be compared.
     let root = if scripted {
         let dir = std::env::temp_dir().join(format!("tern-shots-{}", std::process::id()));
+        // Windows gives numbers out again, and an earlier run may have left its settings under this one.
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)?;
         dir
     } else {

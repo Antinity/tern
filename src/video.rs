@@ -75,6 +75,9 @@ struct Reader {
     /// Quarter turns clockwise the picture still needs.
     turns: u32,
     seconds: f64,
+    /// How much of the pictures is one, from the top left. H.264 only knows sizes that 16 divides, and what is
+    /// added for that is green.
+    real: (u32, u32),
 }
 
 struct Picture {
@@ -85,31 +88,36 @@ struct Picture {
 }
 
 impl Reader {
-    fn open(path: &Path) -> Result<Self> {
+    /// `light` leaves the pictures at their size and the graphics card alone, which is enough for small films.
+    fn open(path: &Path, light: bool) -> Result<Self> {
         start()?;
         // SAFETY: every pointer passed is a live local, and every interface comes from the calls above it.
         unsafe {
             let mut attributes = None;
             MFCreateAttributes(&mut attributes, 1)?;
             let attributes = attributes.context("no attributes")?;
-            attributes.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
+            let converter = if light { &MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING } else { &MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING };
+            attributes.SetUINT32(converter, 1)?;
             let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path), &attributes)?;
             reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
             reader.SetStreamSelection(VIDEO, true)?;
             let native = reader.GetNativeMediaType(VIDEO, 0)?;
             let size = native.GetUINT64(&MF_MT_FRAME_SIZE)?;
-            let (w, h) = bounded((size >> 32) as u32, size as u32, LARGEST);
+            let real = ((size >> 32) as u32, size as u32);
+            let (w, h) = bounded(real.0, real.1, LARGEST);
             let wanted = MFCreateMediaType()?;
             wanted.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
             wanted.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
-            wanted.SetUINT64(&MF_MT_FRAME_SIZE, ((w as u64) << 32) | h as u64)?;
+            if !light {
+                wanted.SetUINT64(&MF_MT_FRAME_SIZE, ((w as u64) << 32) | h as u64)?;
+            }
             reader.SetCurrentMediaType(VIDEO, None, &wanted)?;
             let duration = reader
                 .GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION)
                 .ok()
                 .and_then(|v| u64::try_from(&v).ok())
                 .unwrap_or(0);
-            let mut this = Self { reader, width: w, height: h, stride: 0, turns: 0, seconds: duration as f64 / TICKS };
+            let mut this = Self { reader, width: w, height: h, stride: 0, turns: 0, seconds: duration as f64 / TICKS, real };
             this.learn()?;
             Ok(this)
         }
@@ -189,7 +197,7 @@ pub fn render_image(width: u32, height: u32, bgra: Vec<u8>) -> Option<Arc<Render
 
 /// The first picture of a video as a JPEG, with its size and length in seconds.
 pub fn poster(path: &Path) -> Option<(Vec<u8>, u32, u32, u32)> {
-    let mut reader = Reader::open(path).ok()?;
+    let mut reader = Reader::open(path, false).ok()?;
     let mut p = reader.next().ok()??;
     for px in p.bgra.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
@@ -198,6 +206,56 @@ pub fn poster(path: &Path) -> Option<(Vec<u8>, u32, u32, u32)> {
     let mut out = std::io::Cursor::new(vec![]);
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 82).encode_image(&rgb).ok()?;
     Some((out.into_inner(), p.width, p.height, reader.seconds.round() as u32))
+}
+
+/// A small film held as a whole, for the many that move side by side. An open decoder takes 65 MB and seven
+/// threads, the pictures of a film as wide as a thumb take five.
+pub struct Reel {
+    /// When each picture is due, and the picture.
+    frames: Vec<(f64, Arc<RenderImage>)>,
+    seconds: f64,
+}
+
+/// How many pictures of a film are held, and how close to each other they may be.
+const HELD: f64 = 120.;
+const CLOSE: f64 = 0.03;
+
+impl Reel {
+    /// Reads all of a film, its pictures no wider than this. Blocking; one is read at a time.
+    pub fn read(path: &Path, wide: u32) -> Result<Self> {
+        static TURN: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+        let _turn = TURN.lock();
+        let mut reader = Reader::open(path, true)?;
+        let gap = (reader.seconds / HELD).max(CLOSE);
+        let mut frames: Vec<(f64, Arc<RenderImage>)> = vec![];
+        while let Some(p) = reader.next()? {
+            if frames.last().is_some_and(|(at, _)| p.at - at < gap) {
+                continue;
+            }
+            // The channel order does not matter for this either.
+            let whole = image::RgbaImage::from_raw(p.width, p.height, p.bgra).context("half a picture")?;
+            let (w, h) = (p.width.min(reader.real.0), p.height.min(reader.real.1));
+            let part = image::imageops::crop_imm(&whole, 0, 0, w, h);
+            let picture = if w > wide { image::imageops::thumbnail(&*part, wide, (h * wide / w).max(1)) } else { part.to_image() };
+            let (w, h) = picture.dimensions();
+            frames.extend(render_image(w, h, picture.into_raw()).map(|image| (p.at, image)));
+        }
+        let last = frames.last().context("the film has no pictures")?.0;
+        Ok(Self { frames, seconds: reader.seconds.max(last + CLOSE) })
+    }
+
+    /// Which picture is due after so many seconds, when the film plays over and over.
+    pub fn due(&self, seconds: f64) -> usize {
+        let at = seconds % self.seconds;
+        self.frames.partition_point(|(due, _)| *due <= at).saturating_sub(1)
+    }
+    pub fn picture(&self, i: usize) -> Option<Arc<RenderImage>> {
+        self.frames.get(i).map(|(_, image)| image.clone())
+    }
+    /// All of them, to be freed.
+    pub fn into_pictures(self) -> impl Iterator<Item = Arc<RenderImage>> {
+        self.frames.into_iter().map(|(_, image)| image)
+    }
 }
 
 enum Step {
@@ -220,7 +278,7 @@ pub fn open(path: PathBuf) -> Result<Source> {
     let (seeks, wishes) = async_channel::unbounded();
     let (say, hear) = std::sync::mpsc::channel();
     std::thread::Builder::new().name("video".into()).spawn(move || {
-        let mut reader = match Reader::open(&path) {
+        let mut reader = match Reader::open(&path, false) {
             Ok(r) => r,
             Err(error) => return drop(say.send(Err(error))),
         };
@@ -429,6 +487,36 @@ mod tests {
     }
 
     #[test]
+    fn a_reel_holds_a_whole_film_and_starts_over() {
+        let path = std::env::temp_dir().join(format!("tern-reel-{}.mp4", std::process::id()));
+        std::fs::write(&path, include_bytes!("../assets/demo/clip/goat.mp4")).unwrap();
+        let reel = Reel::read(&path, 160).unwrap();
+        assert!((2.3..2.6).contains(&reel.seconds) && (20..=HELD as usize).contains(&reel.frames.len()), "{} in {} s", reel.frames.len(), reel.seconds);
+        let size = reel.picture(0).unwrap().size(0);
+        assert_eq!((size.width.0, size.height.0), (160, 120));
+        let last = reel.frames.len() - 1;
+        assert_eq!((reel.due(0.), reel.due(reel.seconds - 0.001), reel.due(reel.seconds * 3.)), (0, last, 0));
+        assert!(reel.due(1.) > 0 && reel.due(1.) == reel.due(1. + reel.seconds) && reel.picture(last + 1).is_none());
+        std::fs::remove_file(path).ok();
+    }
+
+    /// The two converters have to agree about which way is up, about colours, and about where a picture ends.
+    #[test]
+    fn a_reel_looks_like_the_film() {
+        let path = std::env::temp_dir().join(format!("tern-light-{}.mp4", std::process::id()));
+        // 360 pixels each way, which 16 does not divide.
+        std::fs::write(&path, include_bytes!("../assets/demo/clip/note.mp4")).unwrap();
+        let film = Reader::open(&path, false).unwrap().next().unwrap().unwrap();
+        let reel = Reel::read(&path, 4000).unwrap().picture(0).unwrap();
+        assert_eq!((film.width, film.height, reel.size(0).width.0, reel.size(0).height.0), (360, 360, 360, 360));
+        let (a, b) = (&film.bgra, reel.as_bytes(0).unwrap());
+        let far = |part: std::ops::Range<usize>| a[part.clone()].iter().zip(&b[part.clone()]).map(|(a, b)| a.abs_diff(*b) as usize).sum::<usize>() / part.len();
+        let row = 360 * 4;
+        assert!(far(0..a.len()) < 12 && far(a.len() - row..a.len()) < 20, "{} and {} steps apart", far(0..a.len()), far(a.len() - row..a.len()));
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
     fn large_videos_shrink_to_even_sizes() {
         assert_eq!(bounded(3840, 2160, 1600), (1600, 900));
         assert_eq!(bounded(641, 361, 1600), (640, 360));
@@ -440,7 +528,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("tern-not-a-video-{}.mp4", std::process::id()));
         std::fs::write(&path, b"nothing").ok();
         assert!(poster(&path).is_none());
-        assert!(open(path.clone()).is_err());
+        assert!(open(path.clone()).is_err() && Reel::read(&path, 100).is_err());
         std::fs::remove_file(path).ok();
     }
 }

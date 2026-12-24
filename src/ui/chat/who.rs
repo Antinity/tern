@@ -67,7 +67,7 @@ impl Conversation {
     pub(super) fn who_card(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let who = self.who.as_ref()?;
         let m = self.msgs.iter().find(|m| m.id == who.id)?.clone();
-        let look = self.ctx.look.clone();
+        let look = self.ctx.look.on_glass();
         // A channel says how many, and nobody who.
         let (n, rows): (usize, Vec<_>) = if m.is_post() {
             let marks = bubble::marks(&m);

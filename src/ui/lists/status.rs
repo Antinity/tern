@@ -197,7 +197,7 @@ impl StatusPane {
             .cursor_pointer()
             .tab_index(0)
             .rounded(px(12.))
-            .focus_visible(move |s| s.bg(t.press))
+            .focus_visible(ring(t.accent_ink))
             .role(Role::Button)
             .aria_label(format!("{name}, {}, {} new", fmt::plural(total, "update"), total - seen))
             .on_click(cx.listener(move |this, _, window, cx| this.open(&jid, window, cx)))
@@ -247,7 +247,7 @@ impl StatusPane {
             .cursor_pointer()
             .tab_index(0)
             .rounded(px(12.))
-            .focus_visible(move |s| s.bg(t.press))
+            .focus_visible(ring(t.accent_ink))
             .role(Role::Button)
             .aria_label("Add a status")
             .on_click(|_, window, cx| dialogs::new_status(window, cx))
@@ -265,7 +265,7 @@ impl Render for StatusPane {
             self.people.iter().filter(|p| !p.mine).partition(|p| p.seen(&self.seen) == p.updates.len());
         let (old, new): (Vec<_>, Vec<_>) =
             (old.into_iter().map(|p| self.person(p, cx)).collect(), new.into_iter().map(|p| self.person(p, cx)).collect());
-        let add = icon_button("new-status", "pencil-simple-line", "New status")
+        let add = icon_button("new-status", "plus", "New status")
             .on_bar()
             .on_click(|_, window, cx| dialogs::new_status(window, cx));
         let label = |text: &'static str| heading(text, cx).px(px(GUTTER)).pt(px(16.)).pb(px(4.));

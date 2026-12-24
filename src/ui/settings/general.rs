@@ -10,6 +10,7 @@ use gpui_component::input::{Input, InputState};
 
 use super::studio::pick_picture;
 use super::{SettingsPane, entry, flush, policy_toggle, room, slider_with_value, steady, stepper, tell_backend, toggle};
+use crate::gifs;
 use crate::hub::ActiveHub;
 use crate::model::*;
 use crate::settings::{ActiveSettings, DoubleClick, Once, change};
@@ -251,13 +252,13 @@ impl SettingsPane {
             .row(setting(
                 "Double-click a message",
                 "",
-                segmented("double", DoubleClick::ALL.iter().map(|d| d.label()), double, |i, _, cx| change(cx, |s| s.double_click = DoubleClick::ALL[i])),
+                segmented("double", DoubleClick::ALL.iter().map(|d| d.label()), double, |i, _, cx| change(cx, |s| s.double_click = DoubleClick::ALL[i])).label("Double-click a message"),
                 cx,
             ))
             .row(setting(
                 "Undo send",
                 "Messages wait this long before they leave",
-                segmented("undo", ["Off", "3 s", "5 s", "10 s"], undo, |i, _, cx| change(cx, |s| s.undo_send = UNDO[i])),
+                segmented("undo", ["Off", "3 s", "5 s", "10 s"], undo, |i, _, cx| change(cx, |s| s.undo_send = UNDO[i])).label("Undo send"),
                 cx,
             ))
             .row(toggle("clock", "24-hour clock", "", s.clock_24h, |s, on| s.clock_24h = on, cx))
@@ -267,6 +268,14 @@ impl SettingsPane {
                 "Tern visits a link you send to show its title. The site sees this computer's address.",
                 s.link_previews,
                 |s, on| s.link_previews = on,
+                cx,
+            ))
+            .row(toggle(
+                "hd",
+                "Photos in HD",
+                "Large photos keep up to 4096 pixels instead of 1600, and take longer to send",
+                s.hd_photos,
+                |s, on| s.hd_photos = on,
                 cx,
             ));
 
@@ -295,7 +304,7 @@ impl SettingsPane {
                 .line_height(px(28.))
                 .cursor_pointer()
                 .tab_index(0)
-                .focus_visible(move |s| s.border_color(t.accent))
+                .focus_visible(ring(t.accent_ink))
                 .hover(move |s| s.bg(t.press))
                 .role(gpui::Role::Button)
                 .aria_label(format!("Quick reaction {}: {}", i + 1, if blank { "empty" } else { &emoji }))
@@ -405,7 +414,38 @@ impl SettingsPane {
                     el.child(row().items_start().gap(px(8.)).text_size(px(13.)).line_height(px(19.)).child(div().flex_none().text_color(t.text3).child("For example:")).child(grow().text_color(t.text2).child(text)))
                 }),
         );
-        vec![writing.into_any_element(), quick.into_any_element(), download.into_any_element(), snippets.into_any_element()]
+        let gifs = section("GIFs", cx)
+            .note("What you search for in the GIFs tab goes to GIPHY, which also sees this computer's address. Without a key nothing does.")
+            .row(setting("GIPHY key", "Free for everybody at developers.giphy.com", self.giphy_key(cx), cx));
+        vec![writing.into_any_element(), quick.into_any_element(), download.into_any_element(), snippets.into_any_element(), gifs.into_any_element()]
+    }
+
+    /// The field for the key, and the one thing to do with what is in it.
+    fn giphy_key(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let typed = Self::text(&self.fields.giphy, cx);
+        let kept = cx.settings().giphy_key.clone().unwrap_or_default();
+        let act = match () {
+            _ if typed.is_empty() && kept.is_empty() => button("get-giphy", "Get a key").on_click(|_, _, _| open_url(gifs::KEYS)),
+            _ if typed == kept => button("drop-giphy", "Remove").on_click(cx.listener(|this, _, window, cx| {
+                this.fields.giphy.update(cx, |s, cx| s.set_value("", window, cx));
+                this.save_giphy(window, cx)
+            })),
+            _ => {
+                let ready = typed.is_empty() || gifs::key(&typed).is_some();
+                button("save-giphy", "Save").primary().disabled(!ready).on_click(cx.listener(|this, _, window, cx| this.save_giphy(window, cx)))
+            }
+        };
+        row().flex_wrap().gap(px(8.)).child(div().w(px(220.)).child(entry(&self.fields.giphy, None, cx))).child(act)
+    }
+    pub(super) fn save_giphy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = Self::text(&self.fields.giphy, cx);
+        let key = gifs::key(&typed);
+        if key.is_none() && !typed.is_empty() {
+            return nav::toast(Toast::error("That is no key. GIPHY makes them of 32 letters and digits."), window, cx);
+        }
+        let said = if key.is_some() { "Saved. The GIFs tab is beside the stickers." } else { "The key is gone. Nothing is sent to GIPHY any more." };
+        crate::ui::picker::set_key(key, cx);
+        nav::toast(Toast::new(said).icon("gif").slot("giphy"), window, cx);
     }
 
     pub(super) fn load_snippets(&mut self, cx: &mut Context<Self>) {
@@ -440,7 +480,7 @@ impl SettingsPane {
                     .row(setting(
                         "Only once for a busy chat",
                         "After a notification the chat stays quiet for ten minutes or until you read it. Mentions, answers to you and keywords still come through",
-                        segmented("once", Once::ALL.iter().map(|o| o.label()), Once::ALL.iter().position(|o| *o == s.notify_once).unwrap_or(0), |i, _, cx| change(cx, |s| s.notify_once = Once::ALL[i])),
+                        segmented("once", Once::ALL.iter().map(|o| o.label()), Once::ALL.iter().position(|o| *o == s.notify_once).unwrap_or(0), |i, _, cx| change(cx, |s| s.notify_once = Once::ALL[i])).label("Only once for a busy chat"),
                         cx,
                     ))
                     .row(toggle("notify-reactions", "Reactions", "When someone reacts to a message of yours", s.notify_reactions, |s, on| s.notify_reactions = on, cx))
@@ -558,7 +598,7 @@ impl SettingsPane {
                                 el.cursor_pointer()
                                     .tab_index(0)
                                     .rounded(px(11.))
-                                    .focus_visible(move |s| s.border_color(t.accent))
+                                    .focus_visible(ring(t.accent_ink))
                                     .hover(move |s| s.bg(t.hover))
                                     .role(gpui::Role::Button)
                                     .aria_label(format!("Licence of {name}"))
@@ -615,7 +655,7 @@ fn way(id: &'static str, glyph: &'static str, label: &'static str, about: &'stat
         .border_color(gpui::transparent_black())
         .cursor_pointer()
         .tab_index(0)
-        .focus_visible(move |s| s.border_color(t.accent))
+        .focus_visible(ring(t.accent_ink))
         .hover(move |s| s.bg(t.hover))
         .role(gpui::Role::Link)
         .aria_label(label)

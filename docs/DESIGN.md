@@ -15,10 +15,15 @@ everything else is quiet. Customisation changes the character of the app, never 
 * **Shape.** Controls 8, rows 10, cards and popovers 12, dialogs 16, pills and avatars round.
   Bubbles use `look.a.radius`; avatars `look.avatar_radius(size)`.
 * **Spacing** is on a 4 px grid, and everything stands on the lines of the next section.
-* **What floats over the conversation** stands on `glass::surface`, which is solid, frosted or liquid as chosen.
-  What is drawn below it says where it is (`Ctx::below`), because GPUI cannot blur what it has drawn.
+* **What floats** is solid, frosted glass or liquid glass, as chosen, and gets that from `ui/glass.rs`: a card is
+  `glass::card(div, part, radius, look)` (`kit::surface`, dialogs, tooltips and notices are), a ground of its own
+  `glass::sheet`, controls over a picture `glass::over`. The renderer shows what was drawn before the pane, so it is
+  painted after that. No border and no shadow on glass: its rim is light, and its shadow belongs to it.
+  Quiet text on glass is stronger (`Look::on_glass`); wrap what lies on it in `glass::lying`. Never glass on glass,
+  and never bubbles, rows or pages: inside a pane there are only translucent fills.
 * **Icons** are Phosphor by name (`kit::icon("star", 18., colour)`, `-fill` when active, `-bold` at
-  12 px and below). No emoji in chrome. Check the name exists in `assets/icons`.
+  12 px and below). No emoji in chrome. Check the name exists in `assets/icons`. `view-once` is made of two of
+  them; without the 1 in it, the dashed circle stands for status and nothing else.
 * **Emoji** follow the chosen set, so nothing draws them by font: anything people wrote goes through
   `kit::words`, `shown`, `marked` or `styled`, a single one through `kit::emoji(text, side)`.
 * **Motion** goes through `motion::enter`, `Look::place`, `Look::transition(ms)`, `Look::spring(ms)` and
@@ -75,6 +80,10 @@ Check with `zoom 1.6` in the off-screen driver.
   A column that scrolls follows the keyboard: `kit::follows` on the column, `kit::in_sight` around what
   has to be seen as a whole (the rows of a `kit::section` already are).
 * Work off the interface thread for anything over a few milliseconds (`cx.background_spawn`).
+* Films that move side by side are a `video::Reel` each, read once and held. An open decoder takes 65 MB.
+* What is done to a photo before it is sent is a list in the pixels of that photo (`ui/editor/marks.rs`). The screen
+  and the result are both drawn from the same steps, so they look alike, and undo is another list. What is hidden
+  takes nothing from what is below it: not even its average, which would be enough to find out a number.
 
 ## Windows of a call
 

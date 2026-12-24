@@ -4,9 +4,11 @@ mod choose;
 mod compose;
 mod later;
 mod manage;
+mod status;
 
 use gpui::{
-    AnyElement, App, Context, DismissEvent, Entity, EventEmitter, IntoElement, ParentElement, Styled, Window, div, px,
+    AnyElement, App, Context, DismissEvent, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, px,
 };
 use gpui_component::input::{Position, Textarea, TextareaState};
 
@@ -66,7 +68,7 @@ pub fn location(chat: String, window: &mut Window, cx: &mut App) {
     nav::dialog(compose::location(chat, window, cx), window, cx)
 }
 pub fn new_status(window: &mut Window, cx: &mut App) {
-    nav::dialog(compose::status(window, cx), window, cx)
+    nav::dialog(status::status(window, cx), window, cx)
 }
 /// Sends what was written later; asks for the time. `then` runs once it has been scheduled.
 pub fn schedule(written: crate::model::Written, then: impl FnOnce(&mut Window, &mut App) + 'static, window: &mut Window, cx: &mut App) {
@@ -117,9 +119,10 @@ pub(super) fn area(state: &Entity<TextareaState>, height: f32, label: &'static s
 }
 
 /// Why something cannot go ahead, right where it was typed.
-pub(super) fn problem(text: impl Into<gpui::SharedString>, cx: &App) -> AnyElement {
-    let t = &cx.look().t;
-    row()
+pub(super) fn problem(text: impl Into<SharedString>, cx: &App) -> AnyElement {
+    let (t, text): (_, SharedString) = (&cx.look().t, text.into());
+    // There can be more than one at a time.
+    aloud(row().id(text.clone()).role(Role::Alert).aria_label(text.clone()), true)
         .items_start()
         .gap(px(6.))
         .text_size(px(12.))

@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use gpui::{AnyElement, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, Task, Window, canvas, div, fill, prelude::FluentBuilder, px};
+use gpui::{AnyElement, AppContext, Context, IntoElement, ParentElement, Styled, Task, Window, canvas, div, fill, prelude::FluentBuilder, px};
 
 use super::{Composer, ComposerEvent};
 use crate::audio::{self, Recorder};
@@ -103,13 +103,14 @@ impl Composer {
     }
 
     fn end_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.voice = None;
+        (self.voice, self.once) = (None, false);
         self.tell(Activity::Idle, cx);
         self.focus(window, cx);
         cx.notify();
     }
 
     pub(super) fn send_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let once = self.is_once();
         let Some(Voice::On { recorder, .. }) = self.voice.take() else {
             self.end_voice(window, cx);
             return;
@@ -120,12 +121,16 @@ impl Composer {
         let chat = self.chat.clone();
         let encode = cx.background_spawn(async move {
             let voice = audio::encode(&samples, rate)?;
+            // What can be played once is not kept.
+            if once {
+                return anyhow::Ok(voice);
+            }
             // A copy on disk, so that a recording outlives a failed upload.
             let file = dir.join(format!("voice-{}.ogg", chrono::Local::now().format("%Y%m%d-%H%M%S%3f")));
             if let Err(error) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(file, &voice.ogg)) {
                 log::warn!("keeping a recording: {error}");
             }
-            anyhow::Ok(voice)
+            Ok(voice)
         });
         let hub = cx.hub();
         cx.spawn_in(window, async move |this, cx| {
@@ -134,6 +139,7 @@ impl Composer {
             cx.update(|window, cx| match done {
                 Ok(v) => {
                     let upload = Upload::Voice { ogg: v.ogg, seconds: v.seconds, waveform: v.waveform };
+                    let upload = if once { Upload::Once(Box::new(upload)) } else { upload };
                     hub.read(cx).send_media(&chat, upload, quote);
                     this.update(cx, |_, cx| cx.emit(ComposerEvent::Sent)).ok();
                 }
@@ -202,6 +208,7 @@ impl Composer {
                 )
             })
             .when(!live, |el| el.child(grow()))
+            .children(self.once_button(32., cx).filter(|_| live))
             // Beside the button that sends: a recording that was started by accident is gone with a small move.
             .child(icon_button("discard-voice", "trash", "Discard").keys("Esc").round().size(32., 18.).on_click(
                 cx.listener(|this, _, window, cx| this.discard_voice(window, cx)),

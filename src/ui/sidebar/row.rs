@@ -16,6 +16,7 @@ use crate::theme::{ActiveLook, Density, ListStyle, Look, Ticks, readable};
 use crate::ui::info::Page;
 use crate::ui::kit::*;
 use crate::ui::nav::{self, Menu, Toast};
+use crate::ui::glass::{self, Part};
 use crate::ui::{dialogs, fmt, popout};
 use crate::wa::Command;
 
@@ -103,18 +104,14 @@ pub struct Ghost {
 }
 impl Render for Ghost {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = cx.look().t.clone();
+        let look = cx.look().on_glass();
+        let t = &look.t;
         div().pl(self.at.x + px(10.)).pt(self.at.y + px(6.)).child(
-            row()
+            glass::card(row(), Part::Menu, 16., &look)
                 .gap(px(7.))
                 .h(px(32.))
                 .max_w(px(220.))
                 .px(px(11.))
-                .rounded(px(16.))
-                .bg(t.popover)
-                .border_1()
-                .border_color(t.line)
-                .shadow_lg()
                 .font(crate::ui::font())
                 .text_size(px(13.))
                 .text_color(t.text)
@@ -277,10 +274,10 @@ pub fn chat_menu(chat: &Arc<Chat>, cx: &App) -> Menu {
 pub fn frame(look: &Look, selected: bool, focused: bool, group: &'static str, inner: impl IntoElement) -> gpui::Div {
     let t = look.t.clone();
     let h = look.row_height();
-    let ring = if focused { t.accent } else { gpui::transparent_black() };
     let on = |el: gpui::Div, rest: gpui::Hsla| {
         let hover = if selected { t.selected } else { t.hover };
-        el.bg(if selected { t.selected } else { rest }).group_hover(group, move |s| s.bg(hover))
+        let el = el.bg(if selected { t.selected } else { rest }).group_hover(group, move |s| s.bg(hover));
+        if focused { ringed(el, t.accent_ink) } else { el }
     };
     let clear = gpui::transparent_black();
     let base = row().group(group).w_full().h(h).flex_none();
@@ -288,9 +285,9 @@ pub fn frame(look: &Look, selected: bool, focused: bool, group: &'static str, in
         ListStyle::Inset => base
             .px(px(8.))
             .py(px(1.))
-            .child(on(row().size_full().min_w_0().px(px(7.)).rounded(px(10.)).border_1().border_color(ring), clear).child(inner)),
+            .child(on(row().size_full().min_w_0().px(px(7.)).rounded(px(10.)).border_1().border_color(clear), clear).child(inner)),
         ListStyle::Edge => base.child(
-            on(row().relative().size_full().min_w_0().px(px(GUTTER - 1.)).border_1().border_color(ring), clear)
+            on(row().relative().size_full().min_w_0().px(px(GUTTER - 1.)).border_1().border_color(clear), clear)
                 .child(inner)
                 .child(div().absolute().bottom_0().right_0().left(look.row_avatar() + px(GUTTER - 1. + 12.)).h(px(1.)).bg(t.line)),
         ),
@@ -302,7 +299,7 @@ pub fn frame(look: &Look, selected: bool, focused: bool, group: &'static str, in
                     .px(px(7.))
                     .rounded(px(12.))
                     .border_1()
-                    .border_color(if focused { t.accent } else { t.line }),
+                    .border_color(t.line),
                 t.text.opacity(if look.dark { 0.035 } else { 0.018 }),
             )
             .child(inner),

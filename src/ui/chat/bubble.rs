@@ -23,6 +23,7 @@ use crate::settings::{ActiveSettings, DoubleClick};
 use crate::theme::{AvatarIn, BubbleShape, Look, ReactionPlace, Side, Ticks, TimePlace, contrast, readable};
 use crate::ui::info::Page;
 use crate::ui::kit::*;
+use crate::ui::glass::{self, Part};
 use crate::ui::{fmt, nav};
 use crate::wa::Command;
 
@@ -49,13 +50,9 @@ pub struct Ctx {
     pub view: Option<WeakEntity<Conversation>>,
     pub group: bool,
     pub narrow: bool,
-    /// Set while glass floats over the messages.
-    pub below: Option<crate::ui::glass::Below>,
     /// What the search bar is looking for.
     pub query: String,
     pub thumbs: Shared<String, Option<Arc<Image>>>,
-    /// The colours of a picture's upper and lower half, for glass it lies behind.
-    tones: Shared<String, Option<(Hsla, Hsla)>>,
     pub faces: Shared<String, Option<String>>,
     /// Files already asked for, so a failing download is not repeated every frame.
     pub asked: Rc<RefCell<HashSet<String>>>,
@@ -77,10 +74,8 @@ impl Ctx {
             view,
             group,
             narrow: false,
-            below: None,
             query: String::new(),
             thumbs: Rc::default(),
-            tones: Rc::default(),
             faces: Rc::default(),
             asked: Rc::default(),
             drawn: Rc::default(),
@@ -102,21 +97,6 @@ impl Ctx {
     fn line(&self) -> Hsla {
         readable(self.look.t.accent, self.look.t.chat, 4.5)
     }
-    /// Tells the glass above, if there is any, that a picture is here.
-    pub fn shine(&self, m: &Message, radius: f32, cx: &App) -> Option<impl IntoElement + use<>> {
-        let below = self.below.clone()?;
-        let known = self.tones.borrow().get(&m.id).copied();
-        let tone = known.unwrap_or_else(|| {
-            let bytes = m.has_thumb.then(|| cx.hub().read(cx).store.thumb(&m.chat, &m.id).ok().flatten()).flatten();
-            let tone = bytes.and_then(|b| crate::ui::glass::tone(&b));
-            self.tones.borrow_mut().insert(m.id.clone(), tone);
-            tone
-        });
-        let (top, bottom) = tone?;
-        let tell = move |bounds, _: &mut Window, _: &mut App| below.borrow_mut().add(crate::ui::glass::Shape { bounds, radius, top, bottom });
-        Some(canvas(tell, |_, _, _, _| {}).absolute().inset_0().size_full())
-    }
-
     pub fn thumb(&self, chat: &str, id: &str, has: bool, cx: &App) -> Option<Arc<Image>> {
         if !has || self.view.is_none() {
             return None;
@@ -967,12 +947,6 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
                 canvas(|_, _, _| {}, move |b, _, window, _| outline::paint(shape, b, round, tail, right, paint, window)).absolute().inset_0().size_full(),
             )
         })
-        // Glass that floats over the messages has to know what is behind it.
-        .when_some(ctx.below.clone().filter(|_| !flat && !bare), |el, below| {
-            let (fill, radius) = (c.fill, a.radius);
-            let tell = move |bounds, _: &mut Window, _: &mut App| below.borrow_mut().add(crate::ui::glass::Shape { bounds, radius, top: fill, bottom: fill });
-            el.child(canvas(tell, |_, _, _, _| {}).absolute().inset_0().size_full())
-        })
         .when(gone && kept, |el| el.opacity(0.75))
         .child(note(ctx, (!flat).then_some(m.id.as_str()), true))
         .text_size(px(a.text_size.min(15.)))
@@ -1157,16 +1131,12 @@ fn beside(ctx: &Ctx, m: &Arc<Message>, s: &State, bottom: f32, cx: &App) -> Opti
     let (view, id) = (ctx.view.clone(), m.id.clone());
     let button = |key: &str, glyph: &'static str, label: &'static str| icon_button(SharedString::from(format!("{key}-{id}")), glyph, label).size(28., 16.);
     let (v1, m1, v2, m2, v3, m3) = (view.clone(), m.clone(), view.clone(), m.clone(), view, m.clone());
-    let buttons = row()
+    let buttons = glass::card(row(), Part::Field, 10., look)
         .flex_none()
         .gap(px(1.))
         .p(px(1.))
-        .rounded(px(10.))
         .when(flat, |el| el.absolute().top(px(-TOOLS / 2.)).right_0())
         .child(note(ctx, None, true))
-        .bg(t.popover)
-        .border_1()
-        .border_color(t.line)
         .when(!m.deleted && sent, |el| {
             el.child(button("react", "smiley", "React").on_open(move |at, window, cx| with_view(&v1, cx, |v, cx| v.quick_reactions(&m1, at, window, cx))))
         })
@@ -1174,6 +1144,7 @@ fn beside(ctx: &Ctx, m: &Arc<Message>, s: &State, bottom: f32, cx: &App) -> Opti
             el.child(button("reply", "arrow-bend-up-left", "Reply").on_click(move |_, window, cx| with_view(&v2, cx, |v, cx| v.reply(&m2, window, cx))))
         })
         .child(button("more", "dots-three", "More").on_open(move |at, window, cx| with_view(&v3, cx, |v, cx| v.menu(&m3, at.into(), window, cx))));
+    let buttons = glass::lying(buttons, glass::is_on(look));
     // Beside the bubble without taking part in the layout, so nothing moves when it appears.
     if flat {
         return Some(buttons.into_any_element());

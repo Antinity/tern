@@ -95,7 +95,7 @@ impl Info {
         let may_edit = group.is_some_and(may_edit);
         let discreet = cx.settings().discreet;
         let face = {
-            let (path, label, ring) = (picture.clone().filter(|_| !discreet), name.to_owned(), t.accent);
+            let (path, label, line) = (picture.clone().filter(|_| !discreet), name.to_owned(), t.accent_ink);
             let live = path.is_some();
             div()
                 .id("portrait")
@@ -106,7 +106,7 @@ impl Info {
                 .when(live, |el| {
                     el.cursor_pointer()
                         .tab_index(0)
-                        .focus_visible(move |s| s.border_color(ring))
+                        .focus_visible(move |s| s.border_color(line))
                         .role(Role::Button)
                         .aria_label("Show the picture large")
                         .on_click(move |_, window, cx| {
@@ -140,7 +140,6 @@ impl Info {
                     .items_center()
                     .gap(px(2.))
                     .when(number != name, |el| {
-                        let ring = t.accent;
                         el.child(
                             div()
                                 .id("phone")
@@ -153,7 +152,7 @@ impl Info {
                                 .text_color(t.text2)
                                 .cursor_pointer()
                                 .tab_index(0)
-                                .focus_visible(move |s| s.border_color(ring))
+                                .focus_visible(ring(t.accent_ink))
                                 .hover(|s| s.underline())
                                 .role(Role::Button)
                                 .aria_label(format!("Copy {number}"))
@@ -278,7 +277,7 @@ impl Info {
         let muted = self.chat.as_ref().is_some_and(|c| c.is_muted(now()));
         let pinned = self.chat.as_ref().is_some_and(|c| c.pinned != 0);
         let one = |id: &'static str, glyph: &'static str, label: &'static str, on: bool| {
-            let (hover, press, ring) = (t.press, t.selected, t.accent);
+            let (hover, press) = (t.press, t.selected);
             col()
                 .id(id)
                 .flex_1()
@@ -292,7 +291,7 @@ impl Info {
                 .border_color(gpui::transparent_black())
                 .cursor_pointer()
                 .tab_index(0)
-                .focus_visible(move |s| s.border_color(ring))
+                .focus_visible(ring(t.accent_ink))
                 .hover(move |s| s.bg(hover))
                 .active(move |s| s.bg(press))
                 .role(Role::Button)
@@ -541,7 +540,7 @@ impl Info {
         let picture = hub.read(cx).chat(&m.jid).and_then(|c| c.avatar.clone()).or_else(|| self.store(cx).contact(&m.jid).ok().flatten().and_then(|c| c.avatar));
         let name = if m.me { "You".to_owned() } else if m.name.is_empty() { phone_label(&m.jid) } else { m.name.clone() };
         let tag = if m.owner { "Owner" } else if m.admin { "Admin" } else { "" };
-        let (group, who, admin, hover, ring) = (g.jid.clone(), m.clone(), g.i_am_admin && !has_left(g), t.hover, t.accent);
+        let (group, who, admin, hover) = (g.jid.clone(), m.clone(), g.i_am_admin && !has_left(g), t.hover);
         let label: SharedString = name.clone().into();
         row()
             // By who it is: a new admin moves up, and the keyboard goes along.
@@ -575,7 +574,7 @@ impl Info {
                 let (g2, w2) = (group.clone(), who.clone());
                 el.cursor_pointer()
                     .tab_index(0)
-                    .focus_visible(move |s| s.border_color(ring))
+                    .focus_visible(ring(t.accent_ink))
                     .hover(move |s| s.bg(hover))
                     .on_click(move |e: &ClickEvent, window, cx| nav::menu(member_menu(&group, &who, admin), at(e), window, cx))
                     .on_mouse_down(gpui::MouseButton::Right, move |e, window, cx| nav::menu(member_menu(&g2, &w2, admin), e.position, window, cx))

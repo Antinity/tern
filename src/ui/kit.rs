@@ -21,6 +21,7 @@ use gpui_component::input::{Input, InputState};
 use crate::hub::ActiveHub;
 use crate::settings::ActiveSettings;
 use crate::theme::{ActiveLook, Look};
+use crate::ui::glass::{self, Card, Part};
 
 pub type Click = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub type OpenAt = Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)>;
@@ -360,26 +361,23 @@ struct Tip {
 impl Render for Tip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.above && is_covered(window) {
-            return div();
+            return div().into_any_element();
         }
-        let t = cx.look().t.clone();
-        row()
+        let look = cx.look().on_glass();
+        let t = &look.t;
+        glass::card(row(), Part::Menu, 7., &look)
             .gap(px(8.))
             .mt(px(6.))
             .max_w(px(280.))
             .px(px(8.))
             .py(px(4.))
-            .rounded(px(7.))
-            .bg(t.popover)
-            .border_1()
-            .border_color(t.line)
-            .shadow_md()
             // Tooltips are drawn outside of the window's root, and do not inherit from it.
             .font(crate::ui::font())
             .text_size(px(12.))
             .text_color(t.text)
             .child(words((self.text)(cx)))
             .when_some(self.keys.clone(), |el, k| el.child(div().text_color(t.text3).child(k)))
+            .into_any_element()
     }
 }
 /// For `.tooltip(tip("Search", Some("Ctrl+F")))`.
@@ -407,6 +405,12 @@ pub fn tip_of(text: impl Fn(&App) -> SharedString + 'static, keys: Option<&str>)
 pub fn ring(color: Hsla) -> impl FnOnce(StyleRefinement) -> StyleRefinement {
     let line = BoxShadow { color, offset: Default::default(), blur_radius: px(0.), spread_radius: px(2.), inset: true };
     move |s| s.border_color(color).shadow(vec![line])
+}
+/// The same on something that stands for what has the keyboard, like the row of a list that has it itself.
+pub fn ringed(mut el: Div, color: Hsla) -> Div {
+    let style = std::mem::take(el.style());
+    *el.style() = ring(color)(style);
+    el
 }
 /// Around its parent, whose corners are `radius` round, with a gap between: for what stands alone, is filled
 /// with the accent or is a picture.
@@ -1442,19 +1446,15 @@ impl Dialog {
 }
 impl RenderOnce for Dialog {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let t = &cx.look().t;
+        let look = cx.look();
+        let t = &look.t;
         let view = window.viewport_size();
         let limit = view.height - px(80.);
-        col()
+        glass::card(col(), Part::Dialog, 16., look)
             .id("dialog")
             // The smallest window is narrower than most dialogs; they keep the gutter at both sides.
             .w(px(self.width).min(view.width - px(2. * GUTTER)))
             .max_h(limit)
-            .rounded(px(16.))
-            .bg(t.popover)
-            .border_1()
-            .border_color(t.line)
-            .shadow_xl()
             .overflow_hidden()
             .when_some(self.focus, |el, handle| el.track_focus(&handle))
             .role(if self.asks { Role::AlertDialog } else { Role::Dialog })
@@ -1501,9 +1501,8 @@ impl RenderOnce for Dialog {
 }
 
 /// The surface of a menu or popover.
-pub fn surface(look: &Look) -> Div {
-    let t = &look.t;
-    col().rounded(px(12.)).bg(t.popover).border_1().border_color(t.line).shadow_lg().text_color(t.text)
+pub fn surface(look: &Look) -> Card {
+    glass::card(col(), Part::Menu, 12., look).text_color(look.t.text)
 }
 
 #[cfg(test)]

@@ -115,6 +115,8 @@ impl Shell {
                         cx.update(|window, cx| crate::platform::set_badge(window, cx.hub().read(cx).unread_total())).ok();
                     })
                     .detach();
+                } else {
+                    window.defer(cx, let_files_in);
                 }
             }),
             cx.observe_window_appearance(window, |_, _, cx| cx.defer(apply_look)),
@@ -125,6 +127,10 @@ impl Shell {
                 this.remember_place(window, cx)
             }),
         ];
+        if window.gpu_specs().is_some_and(|gpu| gpu.is_software_emulated) {
+            crate::theme::PLAIN.store(true, std::sync::atomic::Ordering::Relaxed);
+            super::apply_look(cx);
+        }
         update::follow(window, cx);
         let lock = cx.settings().lock_code.is_some().then(|| cx.new(|cx| Lock::new(window, cx)));
         hub.update(cx, |h, cx| h.set_locked_up(lock.is_some(), cx));
@@ -879,6 +885,14 @@ impl Render for Shell {
     }
 }
 
+/// Called when somebody goes to another window, perhaps to fetch a file. After a key was pressed the pointer is over
+/// nothing for GPUI until it moves here, and files that are dragged along do not count as that: they would fall
+/// through everything they are dropped on.
+pub fn let_files_in(window: &mut Window, cx: &mut App) {
+    let moved = MouseMoveEvent { position: window.mouse_position(), pressed_button: None, modifiers: Default::default() };
+    window.dispatch_event(gpui::PlatformInput::MouseMove(moved), cx);
+}
+
 /// A window too narrow for the list and the conversation side by side.
 pub fn is_narrow(window: &Window) -> bool {
     window.viewport_size().width < px(760.)
@@ -1041,9 +1055,9 @@ fn nav_button((to, glyph, label, badge): (Pane, &str, &'static str, u32), wide: 
         .cursor_pointer()
         .occlude()
         .tab_index(0)
-        .focus_visible(move |s| s.border_color(t.accent))
+        .focus_visible(ring(t.accent_ink))
         .role(Role::Tab)
-        .aria_label(label)
+        .aria_label(if badge > 0 { format!("{label}, {} unread", fmt::badge(badge)) } else { label.to_owned() })
         .aria_selected(on)
         .child(icon(name, 22., if on { t.accent_ink } else { t.text2 }))
         .when(wide, |el| {
@@ -1099,7 +1113,7 @@ fn rail(wide: bool, news: bool, cx: &App) -> impl IntoElement {
 
 /// My picture, which opens a card about me and this account.
 fn me_button(jid: &str, name: &str, face: Option<&str>, wide: bool, t: &crate::theme::Tokens, cx: &App) -> impl IntoElement {
-    let (hover, ring) = (t.hover, t.accent);
+    let hover = t.hover;
     let at = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
     let spot = at.clone();
     row()
@@ -1113,7 +1127,7 @@ fn me_button(jid: &str, name: &str, face: Option<&str>, wide: bool, t: &crate::t
         .occlude()
         .cursor_pointer()
         .tab_index(0)
-        .focus_visible(move |s| s.border_color(ring))
+        .focus_visible(ring(t.accent_ink))
         .hover(move |s| s.bg(hover))
         .role(Role::Button)
         .aria_label("Your profile")
@@ -1160,9 +1174,14 @@ pub fn chat_captions_width(cx: &App) -> Pixels {
     (captions_width(cx) - px(panel)).max(px(0.))
 }
 
+/// Whether the list is the only column.
+pub fn is_alone(cx: &App) -> bool {
+    cx.try_global::<Here>().is_some_and(|h| h.alone)
+}
+
 /// Space the header of the list leaves for the window buttons, when it is the only column.
 pub fn list_captions_width(cx: &App) -> Pixels {
-    if cx.try_global::<Here>().is_some_and(|h| h.alone) { captions_width(cx) } else { px(0.) }
+    if is_alone(cx) { captions_width(cx) } else { px(0.) }
 }
 
 /// Space the header of the leftmost column leaves for the lights of macOS. With a rail they are on the

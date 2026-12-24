@@ -140,7 +140,7 @@ impl Info {
                     let store = this.store(cx);
                     this.load_shelf(true, &store, cx)
                 })
-            })))
+            }).label("What to show")))
             .child(if self.shelf.is_empty() { div().flex_1().child(empty(nothing.0, nothing.1, nothing.2, cx)).into_any_element() } else { self.list_view(cx) })
             .into_any_element()
     }
@@ -188,7 +188,7 @@ impl Info {
     /// The frame of a row: a sign, two lines, and something at the end.
     fn shelf_line(m: &Message, sign: AnyElement, title: String, about: String, cx: &App) -> gpui::Stateful<gpui::Div> {
         let t = &cx.look().t;
-        let (hover, ring) = (t.hover, t.accent);
+        let hover = t.hover;
         let (chat, id) = (m.chat.clone(), m.id.clone());
         row()
             .id(SharedString::from(format!("shelf-{}", m.id)))
@@ -202,7 +202,7 @@ impl Info {
             .border_color(gpui::transparent_black())
             .cursor_pointer()
             .tab_index(0)
-            .focus_visible(move |s| s.border_color(ring))
+            .focus_visible(ring(t.accent_ink))
             .hover(move |s| s.bg(hover))
             .role(Role::Button)
             .aria_label(format!("{title}, {about}"))
@@ -296,7 +296,7 @@ impl Info {
     fn starred_row(&self, m: &Message, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.look().t.clone();
         let (chat, id) = (m.chat.clone(), m.id.clone());
-        let (hover, ring) = (t.hover, t.accent);
+        let hover = t.hover;
         let text = clean(&name_mentions(&m.text, &m.detail.mentions));
         let text = if text.trim().is_empty() { m.kind.label().to_owned() } else { private(text.trim(), cx) };
         let picture = m.kind.is_visual().then(|| div().flex_none().size(px(46.)).child(self.tile(m, cx)));
@@ -314,7 +314,7 @@ impl Info {
             .border_color(gpui::transparent_black())
             .cursor_pointer()
             .tab_index(0)
-            .focus_visible(move |s| s.border_color(ring))
+            .focus_visible(ring(t.accent_ink))
             .hover(move |s| s.bg(hover))
             .role(Role::Button)
             .aria_label(format!("{}: {text}", Self::who(m, cx)))

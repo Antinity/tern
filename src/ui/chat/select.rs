@@ -24,6 +24,7 @@ use crate::settings::ActiveSettings;
 use crate::theme::{Effect, Look};
 use crate::ui::kit::*;
 use crate::ui::settings::steady;
+use crate::ui::glass::{self, Part};
 use crate::ui::{dialogs, fmt, nav};
 use crate::wa::Command;
 
@@ -381,9 +382,11 @@ impl Conversation {
         let t = &look.t;
         let list: Rc<[Arc<Message>]> = self.picked().into();
         let none = list.is_empty();
-        let all_starred = !none && list.iter().all(|m| m.starred);
-        let live: Vec<String> = list.iter().filter(|m| !m.deleted).map(|m| m.id.clone()).collect();
-        let (to_star, to_copy, jid) = (list.clone(), list.clone(), self.jid.clone());
+        // What can be opened once is only there to be deleted.
+        let to_star: Vec<Arc<Message>> = list.iter().filter(|m| m.kind.can_be_kept()).cloned().collect();
+        let all_starred = !to_star.is_empty() && to_star.iter().all(|m| m.starred);
+        let live: Vec<String> = to_star.iter().filter(|m| !m.deleted).map(|m| m.id.clone()).collect();
+        let (to_copy, jid) = (list.clone(), self.jid.clone());
         let view = cx.entity().downgrade();
         let done = move |window: &mut Window, cx: &mut App| {
             view.update(cx, |v, cx| v.choose(None, window, cx)).ok();
@@ -422,8 +425,8 @@ impl Conversation {
                         el.child(div().flex_none().text_size(px(12.)).text_color(t.text3).child("Ctrl only selects, Shift only deselects"))
                     }),
             )
-            .child(icon_button("choose-star", if all_starred { "star-fill" } else { "star" }, if all_starred { "Remove stars" } else { "Star" }).disabled(none).on_click(move |_, window, cx| {
-                for m in &*to_star {
+            .child(icon_button("choose-star", if all_starred { "star-fill" } else { "star" }, if all_starred { "Remove stars" } else { "Star" }).disabled(to_star.is_empty()).on_click(move |_, window, cx| {
+                for m in &to_star {
                     cx.hub().read(cx).send(Command::Star { chat: m.chat.clone(), id: m.id.clone(), on: !all_starred });
                 }
                 d1(window, cx)
@@ -451,7 +454,7 @@ impl Conversation {
             .w_full()
             .when_some(foot, |el, high| el.min_h(high))
             .justify_end()
-            .bg(t.panel)
+            .map(|el| if look.on_glass { el.child(glass::sheet(Part::Strip, 0., look)) } else { el.bg(t.panel) })
             .child(hairline(cx).absolute().top_0().left_0())
             .child(motion::enter(bar, "selection-bar", Effect::Fade, 0., 140, look))
             .into_any_element()

@@ -244,6 +244,26 @@ impl Palette {
         cx.emit(DismissEvent);
     }
 
+    /// What a row is called for a screen reader.
+    fn spoken(&self, item: &Item, query: &str, cx: &App) -> String {
+        match &item.target {
+            Target::Chat(c) if c.unread > 0 => format!("{}, {} unread", private(&c.name, cx), fmt::badge(c.unread)),
+            Target::Chat(c) => private(&c.name, cx),
+            Target::Person(p) => private(&p.name, cx),
+            Target::Command(n) => self.commands.get(*n).map_or_else(String::new, |c| match c.on {
+                Some(on) => format!("{}, {}", c.title, if on { "on" } else { "off" }),
+                None => c.title.to_string(),
+            }),
+            Target::Message(m) => {
+                let place = private(&cx.hub().read(cx).name(&m.chat), cx);
+                let what = if m.is_post() { "Post in the channel" } else { "Message in" };
+                let who = if m.from_me { "you" } else { &m.sender_name };
+                let from = if m.is_post() { String::new() } else { format!(" from {}", private(who, cx)) };
+                format!("{what} {place}{from}: {}, {}", private(&found_in(m, query), cx), fmt::row(m.ts, now(), cx.settings().clock_24h))
+            }
+        }
+    }
+
     fn row(&self, i: usize, item: &Item, query: &str, cx: &mut Context<Self>) -> AnyElement {
         let look = cx.look().clone();
         let t = look.t.clone();
@@ -268,10 +288,8 @@ impl Palette {
             let style = HighlightStyle { color: Some(t.accent_ink), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
             styled(text.to_owned().into(), item.found.ranges.iter().map(|r| (r.clone(), style)).collect()).into_any_element()
         };
-        let mut said = String::new();
         let (face, name, hint, end): (AnyElement, AnyElement, Option<AnyElement>, Option<AnyElement>) = match &item.target {
             Target::Chat(c) => {
-                said.push_str(&private(&c.name, cx));
                 let about = match &c.preview {
                     _ if c.archived => "Archived".into(),
                     Some(p) if !p.deleted => private(&words(p.kind, &p.text), cx),
@@ -281,13 +299,11 @@ impl Palette {
                 (avatar(&c.jid, &c.name, c.avatar.as_deref(), FACE).into_any_element(), lit(&c.name), Some(kit::words(about).into_any_element()), unread)
             }
             Target::Person(p) => {
-                said.push_str(&private(&p.name, cx));
                 let about = private(&phone_label(&p.jid), cx);
                 (avatar(&p.jid, &p.name, p.avatar.as_deref(), FACE).into_any_element(), lit(&p.name), Some(about.into_any_element()), None)
             }
             Target::Command(n) => {
                 let Some(c) = self.commands.get(*n) else { return div().into_any_element() };
-                said.push_str(&c.title);
                 let style = HighlightStyle { color: Some(t.accent_ink), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
                 let name = styled(c.title.clone(), item.found.ranges.iter().map(|r| (r.clone(), style)).collect());
                 let end = match (&c.keys, c.on) {
@@ -302,10 +318,8 @@ impl Palette {
                 let hub = cx.hub();
                 let hub = hub.read(cx);
                 let chat = hub.name(&m.chat);
-                said = format!("{} {}", if m.is_post() { "Post in the channel" } else { "Message in" }, private(&chat, cx));
                 let face = hub.chat(&m.chat).and_then(|c| c.avatar.clone());
-                let text = name_mentions(&m.text, &m.detail.mentions);
-                let text = if text.trim().is_empty() { m.kind.label().to_owned() } else { excerpt(&clean(&text), query) };
+                let text = found_in(m, query);
                 let who = match m.from_me {
                     true => "You: ".to_owned(),
                     false if m.chat.ends_with("@g.us") => format!("{}: ", private(first_name(&m.sender_name), cx)),
@@ -335,7 +349,7 @@ impl Palette {
             .when(on, |el| el.bg(t.selected))
             .active(move |s| s.bg(t.press))
             .role(Role::ListItem)
-            .aria_label(said)
+            .aria_label(self.spoken(item, query, cx))
             .aria_selected(on)
             .child(face)
             .child(line(name).max_w(px(300.)).flex_none().text_size(px(14.)).font_weight(FontWeight::MEDIUM))
@@ -351,6 +365,12 @@ impl Palette {
             .on_click(cx.listener(move |this, _, window, cx| this.run(i, window, cx)))
             .into_any_element()
     }
+}
+
+/// The words of a message that was found: around the match, or what it is.
+fn found_in(m: &Message, query: &str) -> String {
+    let text = name_mentions(&m.text, &m.detail.mentions);
+    if text.trim().is_empty() { m.kind.label().to_owned() } else { excerpt(&clean(&text), query) }
 }
 
 fn group(target: &Target) -> &'static str {
@@ -390,6 +410,11 @@ impl Render for Palette {
             rows.push(self.row(i, item, &query, cx));
         }
         let none = rows.is_empty();
+        let marked = match self.items.get(self.at) {
+            Some(item) => self.spoken(item, &query, cx),
+            None if self.searching.is_some() => String::new(),
+            None => "Nothing found".into(),
+        };
         let foot = |key: &'static str, what: &'static str| {
             row().gap(px(6.)).child(keycap(key, cx)).child(div().text_size(px(12.)).text_color(t.text3).child(what))
         };
@@ -461,5 +486,6 @@ impl Render for Palette {
                     .child(foot(">", "Commands only"))
                     .child(foot("Esc", "Close")),
             )
+            .child(say("marked", marked))
     }
 }

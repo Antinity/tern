@@ -1,5 +1,8 @@
 //! Appearance: every visual decision the user can change, and the colours it resolves to.
 
+use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use gpui::{App, Background, Global, Hsla, Pixels, Rgba, linear_color_stop, linear_gradient, px, rgb, rgba};
 use serde::{Deserialize, Serialize};
 
@@ -130,6 +133,8 @@ pub struct Appearance {
     pub wallpaper_image: Option<String>,
     pub composer: ComposerStyle,
     pub material: Material,
+    /// How much can be seen through liquid glass, from 0 to 1.
+    pub clarity: f32,
     pub list: ListStyle,
     pub nav: NavStyle,
     pub controls: Controls,
@@ -173,6 +178,7 @@ impl Style {
             wallpaper_image: None,
             composer: ComposerStyle::Capsule,
             material: Material::Solid,
+            clarity: 0.5,
             list: ListStyle::Inset,
             nav: NavStyle::Rail,
             controls: Controls::Windows,
@@ -343,19 +349,42 @@ pub struct Look {
     pub t: Tokens,
     pub dark: bool,
     pub still: bool,
+    /// Its quiet colours are for what lies on glass.
+    pub on_glass: bool,
 }
 
-pub struct LookGlobal(pub Look);
+/// The look, and the same for what lies on glass.
+pub struct LookGlobal(Look, Look);
 impl Global for LookGlobal {}
+impl LookGlobal {
+    pub fn new(look: Look) -> Self {
+        let on_glass = look.on_glass();
+        Self(look, on_glass)
+    }
+}
+
+thread_local! {
+    /// Set while something is made that lies on glass.
+    pub static ON_GLASS: Cell<bool> = const { Cell::new(false) };
+}
 
 pub trait ActiveLook {
     fn look(&self) -> &Look;
 }
 impl ActiveLook for App {
     fn look(&self) -> &Look {
-        &self.global::<LookGlobal>().0
+        let LookGlobal(plain, on_glass) = self.global();
+        if ON_GLASS.get() { on_glass } else { plain }
     }
 }
+
+/// Set when this computer draws without a graphics card. Glass would take most of each frame there, so everything
+/// stays solid.
+pub static PLAIN: AtomicBool = AtomicBool::new(false);
+
+/// How light a pane of glass is at least when the look is light, and at most when it is dark.
+pub const GLASS_LIGHT: f32 = 0.72;
+pub const GLASS_DARK: f32 = 0.32;
 
 fn c(v: u32) -> Hsla {
     rgb(v).into()
@@ -550,7 +579,11 @@ impl Look {
             ReduceMotion::Always => true,
             ReduceMotion::Never => false,
         };
-        Look { t: Tokens::new(a.palette, dark, a.accent), a: a.clone(), dark, still }
+        let mut a = a.clone();
+        if PLAIN.load(Ordering::Relaxed) {
+            a.material = Material::Solid;
+        }
+        Look { t: Tokens::new(a.palette, dark, a.accent), a, dark, still, on_glass: false }
     }
 
     /// This look with one conversation's own changes.
@@ -573,7 +606,26 @@ impl Look {
             a.wallpaper_image = over.wallpaper_image.clone();
         }
         let chat = Tokens::new(a.palette, self.dark, a.accent);
-        Look { t: chat, a, dark: self.dark, still: self.still }
+        let look = Look { t: chat, a, dark: self.dark, still: self.still, on_glass: false };
+        if self.on_glass { look.on_glass() } else { look }
+    }
+
+    /// The same look for what lies on glass. Anything may shine through that, so quiet words are as strong as
+    /// they have to be on the least favourable ground the glass lets through.
+    pub fn on_glass(&self) -> Self {
+        let mut out = self.clone();
+        out.on_glass = self.a.material != Material::Solid;
+        if out.on_glass && !self.on_glass {
+            // A little beyond the limit: a colour is not quite as light as a grey that looks like it.
+            let grey = if self.dark { GLASS_DARK + 0.02 } else { GLASS_LIGHT - 0.03 };
+            let (t, on) = (&mut out.t, Hsla { h: 0., s: 0., l: grey, a: 1. });
+            t.text2 = faint(t.text, on, t.text2.a, 5.5);
+            t.text3 = faint(t.text, on, t.text3.a, 4.5);
+            for ink in [&mut t.accent_ink, &mut t.link, &mut t.danger, &mut t.warning] {
+                *ink = readable(*ink, on, 4.);
+            }
+        }
+        out
     }
 
     pub fn own_fill(&self) -> Background {
@@ -677,6 +729,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Whatever shines through, the glass is no darker or lighter than its limit, and text on it can be read there.
+    #[test]
+    fn text_on_glass_is_legible_at_its_worst() {
+        for &p in Palette::ALL {
+            for dark in [false, true] {
+                let a = Appearance { palette: p, material: Material::Liquid, mode: if dark { Mode::Dark } else { Mode::Light }, ..Appearance::default() };
+                let look = Look::resolve(&a, dark, false).on_glass();
+                let worst = Hsla { h: 0., s: 0., l: if dark { GLASS_DARK } else { GLASS_LIGHT }, a: 1. };
+                let t = &look.t;
+                for (what, ink, min) in [("text", t.text, 6.), ("text2", t.text2, 5.4), ("text3", t.text3, 4.5), ("accent", t.accent_ink, 3.9), ("danger", t.danger, 3.9)] {
+                    let r = contrast(flat(ink, worst), worst);
+                    assert!(r >= min, "{p:?} dark={dark} {what} on glass: {r:.2} < {min}");
+                }
+                assert_eq!(look.with_chat(&ChatLook::default()).t.text3, t.text3, "a chat's own look stays readable as well");
+            }
+        }
+        let solid = Look::resolve(&Appearance::default(), false, false);
+        assert_eq!(solid.on_glass().t.text3, solid.t.text3);
     }
 
     #[test]

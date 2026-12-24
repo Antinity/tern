@@ -57,7 +57,6 @@ impl Render for Mute {
             "Messages still arrive, without a notification. The other person is not told."
         };
         div()
-            .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
                 match e.keystroke.key.as_str() {
                     "down" => this.at = (this.at + 1) % SPANS.len(),
@@ -69,9 +68,10 @@ impl Render for Mute {
             }))
             .child(
                 dialog("Mute notifications", 360., cx)
+                    .focus(&self.focus)
                     .child(hint(about, cx))
                     .child(col().gap(px(2.)).mx(px(-8.)).children(SPANS.iter().enumerate().map(|(i, (label, _))| {
-                        let (on, hover, ring) = (self.at == i, t.hover, t.accent);
+                        let (on, hover) = (self.at == i, t.hover);
                         row()
                             .id(("span", i))
                             .h(px(40.))
@@ -82,11 +82,11 @@ impl Render for Mute {
                             .border_color(gpui::transparent_black())
                             .cursor_pointer()
                             .tab_index(0)
-                            .focus_visible(move |s| s.border_color(ring))
+                            .focus_visible(ring(t.accent_ink))
                             .hover(move |s| s.bg(hover))
                             .role(Role::RadioButton)
                             .aria_label(*label)
-                            .aria_selected(on)
+                            .aria_toggled(on.into())
                             .child(grow().text_size(px(13.)).child(*label))
                             .child(tick(on, cx))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -291,7 +291,7 @@ impl Folders {
             .mx(px(-8.))
             .children(folders.into_iter().enumerate().map(|(i, (f, n))| {
                 let (id, on, name) = (f.id, member.contains(&f.id), f.name.clone());
-                let (hover, ring, single) = (t.hover, t.accent, self.chat.clone());
+                let (hover, single) = (t.hover, self.chat.clone());
                 let picks = single.is_some();
                 row()
                     .id(("folder", id as u64))
@@ -303,11 +303,11 @@ impl Folders {
                     .border_color(gpui::transparent_black())
                     .cursor_pointer()
                     .tab_index(0)
-                    .focus_visible(move |s| s.border_color(ring))
+                    .focus_visible(ring(t.accent_ink))
                     .hover(move |s| s.bg(hover))
                     .role(if picks { Role::CheckBox } else { Role::Button })
                     .aria_label(f.name.clone())
-                    .aria_selected(on)
+                    .when(picks, |el| el.aria_toggled(on.into()))
                     .child(icon("folder", 19., t.text2))
                     .child(
                         grow()
@@ -386,7 +386,7 @@ impl Folders {
                             .when(!marked, |el| el.hover(move |s| s.bg(hover)))
                             .role(Role::CheckBox)
                             .aria_label(c.name.clone())
-                            .aria_selected(on)
+                            .aria_toggled(on.into())
                             .child(avatar(&c.jid, &c.name, c.avatar.as_deref(), 32.))
                             .child(line(shown(&c.name, cx)).flex_1().text_size(px(14.)))
                             .child(tick(on, cx))

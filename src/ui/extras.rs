@@ -145,8 +145,9 @@ impl Render for ChatLookDialog {
         });
         let part = |label: &'static str, items: Div| col().gap(px(6.)).child(heading(label, cx)).child(items);
         let plain = self.over == ChatLook::default();
-        div().track_focus(&self.focus).child(
+        div().child(
             dialog("Look of this chat", width, cx)
+                .focus(&self.focus)
                 .child(div().relative().flex_none().h(px(210.)).w_full().rounded(px(12.)).overflow_hidden().border_1().border_color(t.line).bg(look.t.chat).child(settled(preview)))
                 .child(hint("Only you see this. Click a choice again to go back to the app's own.", cx))
                 .child(part("Colours", colours.grid(palettes)))
@@ -442,7 +443,6 @@ impl Render for ExportDialog {
         let (a, b, c) = (set.clone(), set.clone(), set);
         let name = private(&cx.hub().read(cx).name(&self.chat), cx);
         div()
-            .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
                 if e.keystroke.key == "enter" && this.focus.is_focused(window) {
                     this.go(window, cx)
@@ -450,9 +450,10 @@ impl Render for ExportDialog {
             }))
             .child(
                 dialog("Export chat", fitting(440., window), cx)
+                    .focus(&self.focus)
                     .child(div().text_color(t.text2).line_height(px(19.)).child(words(format!("Saves your messages with {name} as a file. It is not protected, so keep it somewhere safe."))))
-                    .child(col().gap(px(6.)).child(heading("Format", cx)).child(segmented("format", ["Web page", "Text", "JSON"], at, move |i, _, cx| a(Box::new(move |d| d.format = Format::ALL[i]), cx))).child(hint(self.format.about(), cx)))
-                    .child(col().gap(px(6.)).child(heading("Messages", cx)).child(segmented("range", ["All", "Last 30 days", "This year"], range, move |i, _, cx| b(Box::new(move |d| d.range = Range::ALL[i]), cx))))
+                    .child(col().gap(px(6.)).child(heading("Format", cx)).child(segmented("format", ["Web page", "Text", "JSON"], at, move |i, _, cx| a(Box::new(move |d| d.format = Format::ALL[i]), cx)).label("Format")).child(hint(self.format.about(), cx)))
+                    .child(col().gap(px(6.)).child(heading("Messages", cx)).child(segmented("range", ["All", "Last 30 days", "This year"], range, move |i, _, cx| b(Box::new(move |d| d.range = Range::ALL[i]), cx)).label("Messages")))
                     .child(row().gap(px(12.)).child(grow().child("Names of files").child(hint("Only the names, not the photos and videos themselves", cx))).child(switch("media", "Names of files", self.media, move |on, _, cx| c(Box::new(move |d| d.media = on), cx))))
                     .when_some(self.problem.clone(), |d, p| d.child(hint(p, cx).text_color(t.danger)))
                     .action(button("cancel", "Cancel").on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))))
@@ -543,7 +544,7 @@ impl Render for StatsDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.look().t.clone();
         let width = fitting(560., window);
-        let frame = dialog("Chat statistics", width, cx).action(button("done", "Done").primary().on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))));
+        let frame = dialog("Chat statistics", width, cx).focus(&self.focus).action(button("done", "Done").primary().on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))));
         let frame = match &self.stats {
             None => frame.child(row().h(px(260.)).justify_center().child(spinner(24., t.text3, cx))),
             Some(Err(error)) => frame.child(
@@ -636,7 +637,7 @@ impl Render for StatsDialog {
                     .when(!s.top_emoji.is_empty(), |d| d.child(part("Favourite emoji", emoji.into_any_element())))
             }
         };
-        div().track_focus(&self.focus).child(frame)
+        frame
     }
 }
 

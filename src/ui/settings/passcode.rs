@@ -1,8 +1,8 @@
 //! Setting, changing and removing the passcode.
 
 use gpui::{
-    App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement, Render, SharedString,
-    Styled, Subscription, Window, div, prelude::FluentBuilder, px,
+    App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render, Role,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 
@@ -142,7 +142,7 @@ impl Render for PasscodeDialog {
             .when(!about.is_empty(), |d| d.child(div().text_color(t.text2).line_height(px(19.)).child(about)))
             .when(self.task != Task::Set, |d| d.child(field(&self.current, Some("lock-key"), cx)))
             .when(self.task != Task::Remove, |d| d.child(field(&self.new, Some("lock-key"), cx)).child(field(&self.again, Some("lock-key"), cx)))
-            .when_some(self.problem.clone(), |d, p| d.child(hint(p, cx).text_color(t.danger)))
+            .when_some(self.problem.clone(), |d, p| d.child(aloud(hint(p.clone(), cx).id("problem").role(Role::Alert).aria_label(p), true).text_color(t.danger)))
             .action(button("cancel", "Cancel").on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))))
             .action(if self.task == Task::Remove { submit.danger() } else { submit.primary() })
     }

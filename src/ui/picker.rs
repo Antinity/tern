@@ -1,4 +1,6 @@
-//! Emoji and stickers.
+//! Emoji, stickers and GIFs.
+
+mod gifs;
 
 use std::ops::Range;
 use std::path::PathBuf;
@@ -12,6 +14,8 @@ use gpui::{
 };
 use gpui_component::input::{Enter, InputEvent, InputState, MoveDown, MoveLeft, MoveRight, MoveUp};
 
+use self::gifs::Gifs;
+pub use self::gifs::set_key;
 use super::nav;
 use crate::hub::ActiveHub;
 use crate::settings::{ActiveSettings, change};
@@ -23,6 +27,8 @@ pub enum Picked {
     Emoji(String),
     /// Path of a sticker on this computer.
     Sticker(String),
+    /// A film that was fetched to be sent.
+    Gif(PathBuf),
 }
 
 const COLUMNS: usize = 9;
@@ -166,7 +172,9 @@ fn groups(section: usize) -> &'static [Group] {
 enum Tab {
     Emoji,
     Stickers,
+    Gifs,
 }
+const TABS: [(Tab, &str); 3] = [(Tab::Emoji, "Emoji"), (Tab::Stickers, "Stickers"), (Tab::Gifs, "GIFs")];
 
 pub struct Picker {
     search: Entity<InputState>,
@@ -181,6 +189,8 @@ pub struct Picker {
     in_grid: bool,
     tones: bool,
     paths: Vec<String>,
+    /// There once that tab has been looked at.
+    gifs: Option<Entity<Gifs>>,
     scroll: UniformListScrollHandle,
     _sub: Subscription,
 }
@@ -193,7 +203,7 @@ impl Focusable for Picker {
 }
 
 impl Picker {
-    /// `stickers` adds the sticker tab; without it this only picks an emoji and closes.
+    /// `stickers` adds the tabs of stickers and GIFs; without them this only picks an emoji and closes.
     pub fn new(stickers: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search emoji"));
         let sub = cx.subscribe_in(&search, window, |this, _, e: &InputEvent, _, cx| {
@@ -214,6 +224,7 @@ impl Picker {
             in_grid: false,
             tones: false,
             paths: vec![],
+            gifs: None,
             scroll: UniformListScrollHandle::new(),
             _sub: sub,
         };
@@ -222,6 +233,27 @@ impl Picker {
             this.load_stickers(cx);
         }
         this
+    }
+
+    fn turn_to(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab = tab;
+        if let Some(gifs) = &self.gifs {
+            gifs.update(cx, |g, cx| g.show(tab == Tab::Gifs, cx));
+        }
+        match tab {
+            Tab::Emoji => self.search.read(cx).focus_handle(cx).focus(window, cx),
+            Tab::Stickers => {}
+            Tab::Gifs => {
+                let gifs = self.gifs.get_or_insert_with(|| {
+                    let gifs = cx.new(|cx| Gifs::new(window, cx));
+                    cx.subscribe(&gifs, |_, _, picked: &Picked, cx| cx.emit(picked.clone())).detach();
+                    cx.subscribe(&gifs, |_, _, _: &DismissEvent, cx| cx.emit(DismissEvent)).detach();
+                    gifs
+                });
+                gifs.read(cx).focus_handle(cx).focus(window, cx);
+            }
+        }
+        cx.notify();
     }
 
     fn load_stickers(&mut self, cx: &mut Context<Self>) {
@@ -319,7 +351,7 @@ impl Picker {
 
     fn cell(&self, cell: usize, tone: u8, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = &cx.look().t;
-        let (hover, ring) = (t.hover, t.accent);
+        let (hover, line) = (t.hover, t.accent_ink);
         let name = self.cells.get(cell).map_or("", |e| e.name());
         div()
             .id(("emoji", cell))
@@ -333,7 +365,7 @@ impl Picker {
             .role(Role::Button)
             .aria_label(name)
             .when(self.at == Some(cell), |el| el.bg(t.selected))
-            .when(self.at == Some(cell) && self.in_grid, |el| el.border_1().border_color(ring))
+            .when(self.at == Some(cell) && self.in_grid, |el| el.border_2().border_color(line))
             .hover(move |s| s.bg(hover))
             .active(|s| s.opacity(0.6))
             .children(self.glyph(cell, tone).map(|g| emoji(g, 26.)))
@@ -397,7 +429,7 @@ impl Picker {
         if self.tones {
             const TONES: [&str; 6] = ["Default", "Light", "Medium light", "Medium", "Medium dark", "Dark"];
             return bar.child(grow().child(hint("Skin tone", cx))).children(TONES.iter().enumerate().map(|(i, name)| {
-                let (hover, ring) = (t.hover, t.accent);
+                let hover = t.hover;
                 div()
                     .id(("tone", i))
                     .size(px(32.))
@@ -411,10 +443,10 @@ impl Picker {
                     .tab_index(0)
                     .role(Role::RadioButton)
                     .aria_label(*name)
-                    .aria_selected(i as u8 == tone)
+                    .aria_toggled((i as u8 == tone).into())
                     .when(i as u8 == tone, |el| el.bg(t.selected))
                     .hover(move |s| s.bg(hover))
-                    .focus_visible(move |s| s.border_color(ring))
+                    .focus_visible(ring(t.accent_ink))
                     .children(hand.map(|h| emoji(toned(h, i as u8), 22.)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.tones = false;
@@ -449,7 +481,7 @@ impl Picker {
                     let hover = t.hover;
                     move |s| s.bg(hover)
                 })
-                .focus_visible(move |s| s.border_color(t.accent))
+                .focus_visible(ring(t.accent_ink))
                 .tooltip(tip("Skin tone", None))
                 .children(hand.map(|h| emoji(toned(h, tone), 22.)))
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -470,7 +502,7 @@ impl Picker {
                 .size_full()
                 .overflow_y_scroll()
                 .child(div().flex().flex_wrap().gap(px(4.)).p(px(12.)).children(self.paths.iter().enumerate().map(|(i, path)| {
-                    let (hover, ring, chosen) = (t.hover, t.accent, path.clone());
+                    let (hover, chosen) = (t.hover, path.clone());
                     div()
                         .id(("sticker", i))
                         .flex()
@@ -485,7 +517,7 @@ impl Picker {
                         .role(Role::Button)
                         .aria_label(format!("Sticker {}", i + 1))
                         .hover(move |s| s.bg(hover))
-                        .focus_visible(move |s| s.border_color(ring))
+                        .focus_visible(ring(t.accent_ink))
                         .child(img(PathBuf::from(path)).size(px(68.)).object_fit(ObjectFit::Contain))
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.emit(Picked::Sticker(chosen.clone()));
@@ -547,21 +579,17 @@ impl Render for Picker {
             .when(self.stickers, |el| {
                 el.child(div().flex_none().px(px(10.)).pt(px(10.)).child(segmented(
                     "picker-tab",
-                    ["Emoji", "Stickers"],
-                    if emoji { 0 } else { 1 },
+                    TABS.map(|(_, name)| name),
+                    TABS.iter().position(|(tab, _)| *tab == self.tab).unwrap_or(0),
                     move |i, window, cx| {
-                        this.update(cx, |this, cx| {
-                            this.tab = if i == 0 { Tab::Emoji } else { Tab::Stickers };
-                            if i == 0 {
-                                this.search.read(cx).focus_handle(cx).focus(window, cx);
-                            }
-                            cx.notify();
-                        })
-                        .ok();
+                        this.update(cx, |this, cx| this.turn_to(TABS[i].0, window, cx)).ok();
                     },
-                )))
+                ).label("What to pick")))
             })
             .map(|el| {
+                if let Some(gifs) = self.gifs.clone().filter(|_| self.tab == Tab::Gifs) {
+                    return el.child(gifs);
+                }
                 if !emoji {
                     return el.child(self.sticker_grid(cx));
                 }

@@ -1,16 +1,15 @@
-//! Things made in a dialog and sent: polls, places and status updates.
+//! Things made in a dialog and sent: polls and places.
 
 use gpui::{
-    App, AppContext, Context, DismissEvent, Entity, FontWeight, IntoElement, ParentElement, Render, Styled, Subscription, Window, div,
+    App, AppContext, Context, DismissEvent, Entity, FontWeight, IntoElement, ParentElement, Render, Styled, Subscription, Window,
     prelude::FluentBuilder, px,
 };
-use gpui_component::input::{InputEvent, InputState, TextareaState};
+use gpui_component::input::{InputEvent, InputState};
 
-use super::{area, cancel, dialog_view, labelled, problem};
+use super::{cancel, dialog_view, labelled, problem};
 use crate::hub::ActiveHub;
 use crate::theme::ActiveLook;
 use crate::ui::kit::*;
-use crate::ui::nav;
 use crate::wa::Command;
 
 // ---- polls --------------------------------------------------------------------------------------
@@ -228,65 +227,6 @@ impl Render for Place {
             })
             .action(cancel(cx))
             .action(button("send", "Send location").primary().disabled(found.is_none()).on_click(cx.listener(|this, _, _, cx| this.send(cx))))
-    }
-}
-
-// ---- status -------------------------------------------------------------------------------------
-
-const LONGEST_STATUS: usize = 700;
-
-pub struct Status {
-    text: Entity<TextareaState>,
-    _sub: Subscription,
-}
-dialog_view!(Status, text);
-
-pub fn status(window: &mut Window, cx: &mut App) -> Entity<Status> {
-    cx.new(|cx| {
-        let text = cx.new(|cx| TextareaState::new(window, cx).placeholder("What is new?"));
-        let sub = cx.subscribe_in(&text, window, |this: &mut Status, _, e: &InputEvent, window, cx| match e {
-            InputEvent::Change => cx.notify(),
-            InputEvent::PressEnter { secondary: true, .. } => this.post(window, cx),
-            _ => {}
-        });
-        Status { text, _sub: sub }
-    })
-}
-
-impl Status {
-    fn post(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.text.read(cx).value().trim().to_owned();
-        if text.is_empty() || text.chars().count() > LONGEST_STATUS {
-            return;
-        }
-        cx.hub().read(cx).send(Command::PostStatus(text));
-        nav::toast(nav::Toast::new("Status posted").icon("circle-dashed"), window, cx);
-        cx.emit(DismissEvent)
-    }
-}
-
-impl Render for Status {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = cx.look().t.clone();
-        let text = self.text.read(cx).value();
-        let n = text.chars().count();
-        let over = n > LONGEST_STATUS;
-        dialog("New status", 440., cx)
-            .child(area(&self.text, 170., "Status text", cx))
-            .child(
-                row()
-                    .gap(px(12.))
-                    .child(grow().child(hint("Your contacts can see it for 24 hours.", cx)))
-                    .child(div().text_size(px(12.)).text_color(if over { t.danger } else { t.text3 }).child(format!("{n} / {LONGEST_STATUS}"))),
-            )
-            .action(row().flex_1().gap(px(6.)).child(keycap("Ctrl+Enter", cx)).child(hint("to post", cx)))
-            .action(cancel(cx))
-            .action(
-                button("post", "Post status")
-                    .primary()
-                    .disabled(over || text.trim().is_empty())
-                    .on_click(cx.listener(|this, _, window, cx| this.post(window, cx))),
-            )
     }
 }
 

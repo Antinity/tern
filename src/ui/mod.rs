@@ -3,6 +3,7 @@
 pub mod call;
 pub mod chat;
 pub mod dialogs;
+pub mod editor;
 pub mod extras;
 pub mod fmt;
 pub mod glass;
@@ -15,6 +16,7 @@ pub mod lock;
 pub mod nav;
 pub mod onboarding;
 pub mod palette;
+pub mod paste;
 pub mod picker;
 pub mod popout;
 pub mod profile;
@@ -44,7 +46,7 @@ pub fn init(cx: &mut App) {
     gpui_component::init(cx);
     let dark = is_dark(cx.window_appearance());
     let still = !crate::platform::animations_on();
-    cx.set_global(LookGlobal(Look::resolve(&cx.settings().appearance, dark, still)));
+    cx.set_global(LookGlobal::new(Look::resolve(&cx.settings().appearance, dark, still)));
     apply_look(cx);
     keys::install(cx);
 }
@@ -70,7 +72,7 @@ pub fn apply_look(cx: &mut App) {
     let look = Look::resolve(&cx.settings().appearance, dark, still);
     let t = look.t.clone();
     let is_dark = look.dark;
-    cx.set_global(LookGlobal(look));
+    cx.set_global(LookGlobal::new(look));
     crate::emoji::follow(cx);
     Theme::update(cx, |theme| {
         theme.mode = if is_dark { ThemeMode::Dark } else { ThemeMode::Light };

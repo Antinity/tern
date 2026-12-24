@@ -19,7 +19,7 @@ use crate::platform;
 use crate::settings::ActiveSettings;
 use crate::theme::{ActiveLook, Look};
 use crate::ui::kit::*;
-use crate::ui::nav;
+use crate::ui::{glass, nav};
 use crate::ui::sidebar::row::line;
 use crate::wa::Command;
 
@@ -792,7 +792,6 @@ impl CallView {
     fn pill(&self, cx: &mut Context<Self>) -> Div {
         let t = cx.look().t.clone();
         let (fill, ink) = if self.call.muted { (t.text, t.popover) } else { (t.field, t.text) };
-        let ring = t.accent;
         row()
             .size_full()
             .px(px(8.))
@@ -801,13 +800,13 @@ impl CallView {
                 div()
                     .id("unfold")
                     .occlude()
-                    .rounded(cx.look().avatar_radius(px(32.)) + px(2.))
-                    .border_1()
+                    .rounded(cx.look().avatar_radius(px(32.)) + px(3.))
+                    .border_2()
                     .border_color(gpui::transparent_black())
-                    .m(px(-1.))
+                    .m(px(-2.))
                     .cursor_pointer()
                     .tab_index(0)
-                    .focus_visible(move |s| s.border_color(ring))
+                    .focus_visible(move |s| s.border_color(t.accent_ink))
                     .role(Role::Button)
                     .aria_label("Make larger")
                     .on_hover(cx.listener(|this, over: &bool, _, cx| {
@@ -932,7 +931,14 @@ impl CallView {
                         .bg(shade(0.))
                         .opacity(shown)
                         .when_some(self.menu, |el, which| el.child(self.menu(which, (w - 2. * GUTTER).min(300.), cx)))
-                        .child(self.keys(glass, white, white, gpui::black(), cx).max_w(px(328.))),
+                        .map(|el| {
+                            if !glass::is_on(&look) {
+                                return el.child(self.keys(glass, white, white, gpui::black(), cx).max_w(px(328.)));
+                            }
+                            // One piece of glass for all of them, as they belong together.
+                            let keys = self.keys(gpui::transparent_black(), white, white, gpui::black(), cx);
+                            el.child(glass::over(div(), KEY / 2. + 6., glass, &look).w_full().max_w(px(340.)).p(px(6.)).child(keys.relative()))
+                        }),
                 )
             })
     }

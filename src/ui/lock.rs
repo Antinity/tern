@@ -49,11 +49,16 @@ pub fn tried(right: bool, cx: &App) -> (u32, i64) {
     (wrong, until)
 }
 
+/// What to say while the next try has to wait `seconds`.
+pub fn waiting(seconds: i64) -> String {
+    format!("Too many wrong codes. Try again in {}.", crate::model::clock(seconds as u32))
+}
+
 /// Says why the passcode was not taken, if it was not, and for how many seconds more it will not be.
 pub fn refusal(el: Div, wait: i64, wrong: bool) -> Stateful<Div> {
     let (text, said) = match () {
         // The time runs, and only the beginning of it is worth hearing.
-        _ if wait > 0 => (format!("Too many wrong codes. Try again in {}.", crate::model::clock(wait as u32)), "Too many wrong codes. Wait before you try again."),
+        _ if wait > 0 => (waiting(wait), "Too many wrong codes. Wait before you try again."),
         _ if wrong => ("That is not the passcode.".to_owned(), "That is not the passcode."),
         _ => Default::default(),
     };

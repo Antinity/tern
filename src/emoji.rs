@@ -336,6 +336,12 @@ fn chosen(emoji: &str) -> Option<(EmojiSet, Arc<Pack>)> {
     [now, EmojiSet::Twemoji].into_iter().find_map(|set| ready(set).filter(|p| p.has(emoji)).map(|p| (set, p)))
 }
 
+/// An emoji as part of an SVG, for a picture that leaves the app: a square of [`pack::SQUARE`] around the origin.
+pub fn drawing(emoji: &str, svg: &gpui::SvgRenderer) -> Option<String> {
+    let emoji = emoji.trim_end_matches('\u{200d}');
+    chosen(emoji)?.1.drawing(emoji, svg).or_else(|| built_in()?.drawing(emoji, svg))
+}
+
 /// Draws an emoji `side` high and wide around `centre`.
 pub fn paint(emoji: &str, side: Pixels, centre: Point<Pixels>, window: &mut Window, cx: &mut App) {
     let emoji = emoji.trim_end_matches('\u{200d}');

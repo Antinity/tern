@@ -444,7 +444,7 @@ impl Choose {
             .cursor_pointer()
             .role(if many { Role::CheckBox } else { Role::ListItem })
             .aria_label(name.clone())
-            .aria_selected(on)
+            .when(many, |el| el.aria_toggled(on.into()))
             .when(self.at == i, |el| el.bg(t.press))
             .when(self.at != i, |el| el.hover(move |s| s.bg(hover)))
             .child(face)

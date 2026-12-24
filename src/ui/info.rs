@@ -286,7 +286,7 @@ impl Info {
             Some(p) => Some(std::path::PathBuf::from(p).into()),
             None => self.thumb(m, cx).map(Into::into),
         };
-        let (chat, id, ring) = (m.chat.clone(), m.id.clone(), t.accent);
+        let (chat, id, line) = (m.chat.clone(), m.id.clone(), t.accent_ink);
         let (at, track) = anchor();
         let moving = matches!(m.kind, Kind::Video | Kind::Gif);
         let glyph = m.kind.icon().unwrap_or("image");
@@ -299,7 +299,7 @@ impl Info {
             .bg(t.field)
             .cursor_pointer()
             .tab_index(0)
-            .focus_visible(move |s| s.border_2().border_color(ring))
+            .focus_visible(move |s| s.border_2().border_color(line))
             .hover(|s| s.opacity(0.88))
             .role(Role::Button)
             .aria_label(format!("{} from {}", m.kind.label(), if m.from_me { "you" } else { &m.sender_name }))
@@ -373,7 +373,7 @@ impl Info {
 fn line(id: impl Into<gpui::ElementId>, glyph: &str, label: impl Into<SharedString>, value: impl Into<SharedString>, danger: bool, cx: &App) -> Stateful<Div> {
     let t = &cx.look().t;
     let (label, value): (SharedString, SharedString) = (label.into(), value.into());
-    let (hover, press, ring) = (t.hover, t.press, t.accent);
+    let (hover, press) = (t.hover, t.press);
     row()
         .id(id)
         .min_h(px(40.))
@@ -387,7 +387,7 @@ fn line(id: impl Into<gpui::ElementId>, glyph: &str, label: impl Into<SharedStri
         .text_color(if danger { t.danger } else { t.text })
         .cursor_pointer()
         .tab_index(0)
-        .focus_visible(move |s| s.border_color(ring))
+        .focus_visible(ring(t.accent_ink))
         .hover(move |s| s.bg(hover))
         .active(move |s| s.bg(press))
         .role(Role::Button)

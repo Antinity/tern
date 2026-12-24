@@ -579,7 +579,7 @@ impl Story {
                 .border_color(gpui::transparent_black())
                 .cursor_pointer()
                 .tab_index(0)
-                .focus_visible(move |s| s.border_color(white))
+                .focus_visible(ring(white))
                 .hover(move |s| s.bg(white.opacity(0.26)))
                 .role(Role::Button)
                 .aria_label(text)

@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui::{
     App, AppContext, Bounds, Context, DismissEvent, Div, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Pixels, Render, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Toggled,
+    IntoElement, KeyDownEvent, ParentElement, Pixels, Render, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
     Window, div, point, prelude::FluentBuilder, px,
 };
 
@@ -176,7 +176,7 @@ impl Card {
             .border_1()
             .border_color(gpui::transparent_black())
             .cursor_pointer()
-            .focus_visible(move |s| s.border_color(t.accent))
+            .focus_visible(ring(t.accent_ink))
             .hover(move |s| s.bg(if danger { t.danger.opacity(0.12) } else { t.press }))
             .aria_label(label.clone())
             .when(danger, |el| el.text_color(t.danger))
@@ -224,7 +224,7 @@ impl Render for Card {
                         let press = flip.clone();
                         self.row(&handles.next()?, glyph, label.into(), false, Some(on), cx)
                             .role(Role::Switch)
-                            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                            .aria_toggled(on.into())
                             .child(switch((label, 0usize), label, on, move |_, window, cx| flip(window, cx)))
                             .on_click(move |_, window, cx| press(window, cx))
                             .into_any_element()

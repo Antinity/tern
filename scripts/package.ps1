@@ -4,8 +4,8 @@
 #   update.json, update.json.sig      tell every Tern out there about this one
 #   SHA256SUMS.txt                    the checksums of all of them
 #
-# The two in the middle need the private half of setup\update.pub: the file that $env:TERN_SIGNING_KEY names, or
-# .tern\release.key in your own folder. `release keygen` makes both halves (setup\src\bin\release.rs).
+# update.json and its signature need the private half of setup\update.pub: the file that $env:TERN_SIGNING_KEY
+# names, or .tern\release.key in your own folder. `release keygen` makes both halves (setup\src\bin\release.rs).
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot)
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
@@ -21,6 +21,7 @@ function Move-RunningTern {
         catch { Rename-Item "$folder\tern.exe" "tern.exe.old-$(Get-Random)" }
     }
 }
+
 # The first five things that the changelog says about a version, with the first sentence of each and without the
 # signs of Markdown.
 function Get-Notes([string] $Version) {
@@ -31,6 +32,12 @@ function Get-Notes([string] $Version) {
         [regex]::Match($text, '^.*?[.!?](?=\s|$)|^.+$').Value
     }
 }
+
+$key = if ($env:TERN_SIGNING_KEY) { $env:TERN_SIGNING_KEY } else { "$HOME\.tern\release.key" }
+$announced = Test-Path $key -PathType Leaf
+$notes = @(Get-Notes $version)
+# Now, and not after the build.
+if ($announced -and -not $notes) { throw "CHANGELOG.md says nothing about $version, and people are told what is new" }
 
 Move-RunningTern
 cargo build --release
@@ -62,11 +69,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 [IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path $folder), (Join-Path $PWD $portable), 'Optimal', $false)
 Remove-Item -Recurse -Force $folder
 
-$key = if ($env:TERN_SIGNING_KEY) { $env:TERN_SIGNING_KEY } else { "$HOME\.tern\release.key" }
-$announced = Test-Path $key -PathType Leaf
 if ($announced) {
-    $notes = @(Get-Notes $version)
-    if (-not $notes) { throw "CHANGELOG.md says nothing about $version" }
     [IO.File]::WriteAllLines((Join-Path $PWD 'dist\notes.txt'), [string[]] $notes)
     & "$target\release\release.exe" announce $key $setup $version dist\notes.txt dist
     if ($LASTEXITCODE) { throw 'announcing the release failed' }

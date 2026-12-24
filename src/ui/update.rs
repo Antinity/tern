@@ -118,8 +118,7 @@ fn content(state: &State, width: f32, cx: &App) -> Option<Stateful<Div>> {
         }
     };
     Some(
-        row()
-            .id("update")
+        aloud(row().id("update").role(Role::Status).aria_label(first.clone()), false)
             .flex_none()
             .w_full()
             .min_h(px(FOOT))
@@ -128,17 +127,21 @@ fn content(state: &State, width: f32, cx: &App) -> Option<Stateful<Div>> {
             .gap(px(12.))
             .bg(t.sun)
             .occlude()
-            .role(Role::Status)
-            .aria_label(first.clone())
             .child(grow().child(line(div()).text_size(px(13.)).line_height(px(18.)).font_weight(FontWeight::SEMIBOLD).text_color(t.sun_text).child(first)).child(second))
             .child(end),
     )
 }
 
+/// A ring for something that lets nothing through, with the ground it stands on between the two.
+fn standing_off(ring: gpui::Hsla, ground: gpui::Hsla) -> Vec<gpui::BoxShadow> {
+    let one = |color, spread| gpui::BoxShadow { color, offset: Default::default(), blur_radius: px(0.), spread_radius: px(spread), inset: false };
+    vec![one(ring, 3.5), one(ground, 1.5)]
+}
+
 /// The button at the end of the strip, in the colours of the strip the other way round. A `narrow` one is only its sign.
 fn act(id: &'static str, label: &'static str, name: impl Into<SharedString>, glyph: &str, narrow: bool, t: &Tokens) -> Stateful<Div> {
     let (ground, ink) = (t.sun_text, t.sun);
-    let ring = gpui::BoxShadow { color: ground.opacity(0.4), offset: Default::default(), blur_radius: px(0.), spread_radius: px(3.), inset: false };
+    let around = standing_off(ground, t.sun);
     row()
         .id(id)
         .flex_none()
@@ -154,7 +157,7 @@ fn act(id: &'static str, label: &'static str, name: impl Into<SharedString>, gly
         .whitespace_nowrap()
         .cursor_pointer()
         .tab_index(0)
-        .focus_visible(move |s| s.shadow(vec![ring]))
+        .focus_visible(move |s| s.shadow(around))
         .hover(move |s| s.bg(ground.opacity(0.86)))
         .active(move |s| s.bg(ground.opacity(0.74)))
         .role(Role::Button)
@@ -179,7 +182,7 @@ fn whats_new(news: News, t: &Tokens) -> impl IntoElement + use<> {
         .rounded(px(4.))
         .cursor_pointer()
         .tab_index(0)
-        .focus_visible(move |s| s.bg(ink.opacity(0.16)))
+        .focus_visible(ring(ink))
         .hover(move |s| s.text_color(ink))
         .role(Role::Button)
         .aria_label(format!("What is new in Tern {}", news.version))
@@ -223,9 +226,8 @@ pub fn on_rail(wide: bool, cx: &App) -> Option<AnyElement> {
     };
     let label = verb(&state, cx).map_or("Updating", |(label, _)| label);
     let (at, track) = anchor();
-    // Its ring stands off from it, because the accent may be yellow too.
-    let halo = |color, spread| gpui::BoxShadow { color, offset: Default::default(), blur_radius: px(0.), spread_radius: px(spread), inset: false };
-    let around = vec![halo(t.text, 3.5), halo(t.rail, 2.)];
+    // Not in the accent, which may be yellow too.
+    let around = standing_off(t.text, t.rail);
     let button = div()
         .id("update-rail")
         .relative()
@@ -391,7 +393,7 @@ impl Render for Question {
         let loud = |text: &str| quiet(text).text_color(t.warning);
         let in_call = self.in_call(cx);
         let unsent = self.what == Ask::Install && cx.global::<ShellGlobal>().0.upgrade().is_some_and(|s| s.read(cx).has_unsent(cx));
-        let body = kit_dialog(title, cx)
+        let body = kit_dialog(title, &self.focus, cx)
             .children(notes)
             .children(match self.what {
                 Ask::Fetch => Some(quiet(&format!("The download has {} MB. You can go on using Tern meanwhile.", megabytes(self.news.size)))),
@@ -399,7 +401,7 @@ impl Render for Question {
                 Ask::Nothing => None,
             })
             .children(self.others.then(|| quiet("Your other accounts close and open again too.")))
-            .children(unsent.then(|| loud("Files, a recording or a change that you have not sent yet will be lost.")))
+            .children(unsent.then(|| loud("Files, a recording or a change you have not sent will be lost.")))
             .children(in_call.then(|| loud("You are in a call. Tern can restart when it is over.")));
         let later = |label| button("later", label).on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)));
         let main = |label, glyph| button("main", label).primary().icon(glyph).disabled(in_call).on_click(cx.listener(|this, _, window, cx| this.go(window, cx)));
@@ -415,7 +417,6 @@ impl Render for Question {
             }
         };
         div()
-            .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 // On a button, Enter belongs to that button.
                 let deaf = this.unasked.is_some_and(|since| since.elapsed() < DEAF);
@@ -428,8 +429,8 @@ impl Render for Question {
 }
 
 /// The frame of the question, whose parts are not always there.
-fn kit_dialog(title: String, cx: &App) -> DialogOf {
-    DialogOf(dialog(title, 460., cx))
+fn kit_dialog(title: String, focus: &FocusHandle, cx: &App) -> DialogOf {
+    DialogOf(dialog(title, 460., cx).focus(focus))
 }
 struct DialogOf(Dialog);
 impl DialogOf {

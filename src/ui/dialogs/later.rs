@@ -338,7 +338,7 @@ impl Later {
             .gap(px(4.))
             .children((0..7u64).map(|d| {
                 let date = fmt::local(stamp(d, 12, 0, now));
-                let (on, hover, ring) = (self.when.day == d, t.press, t.accent);
+                let (on, hover) = (self.when.day == d, t.press);
                 let name = if d == 0 { "Today".to_owned() } else { date.format("%a").to_string() };
                 col()
                     .id(("day", d))
@@ -353,10 +353,10 @@ impl Later {
                     .text_color(if on { t.accent_ink } else { t.text })
                     .cursor_pointer()
                     .tab_index(0)
-                    .focus_visible(move |s| s.border_color(ring))
+                    .focus_visible(ring(t.accent_ink))
                     .when(!on, |el| el.hover(move |s| s.bg(hover)))
                     .role(Role::RadioButton)
-                    .aria_selected(on)
+                    .aria_toggled(on.into())
                     .aria_label(date.format("%A, %-d %B").to_string())
                     .child(div().text_size(px(11.)).line_height(px(15.)).text_color(if on { t.accent_ink } else { t.text2 }).child(name))
                     .child(div().text_size(px(15.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).child(date.format("%-d").to_string()))
@@ -399,7 +399,7 @@ impl Render for Later {
                 .child(area(text, 92., "Message", cx))
                 .when_some(online, |el, on| {
                     let view = view.clone();
-                    el.child(segmented("way", ["At a time", "When they are online"], on as usize, move |i, _, cx| view.update(cx, |this, cx| this.await_them(i == 1, cx))))
+                    el.child(segmented("way", ["At a time", "When they are online"], on as usize, move |i, _, cx| view.update(cx, |this, cx| this.await_them(i == 1, cx))).label("When to send it"))
                         .when(on, |el| el.child(hint(Self::about_them(&written.chat, cx), cx).mt(px(-4.))))
                 })
                 .into_any_element(),
@@ -510,7 +510,6 @@ impl Render for Later {
                 }))
         });
         div()
-            .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
                 // A focused button keeps its own Enter.
                 if e.keystroke.key == "enter" && this.focus.is_focused(window) {
@@ -519,6 +518,7 @@ impl Render for Later {
             }))
             .child(
                 dialog(title, 460., cx)
+                    .focus(&self.focus)
                     .child(top)
                     .child(row().flex_wrap().gap(px(6.)).children(quick))
                     .child(labelled(if online == Some(true) { "At the latest" } else { "Day and time" }, days, cx).mt(px(4.)))
