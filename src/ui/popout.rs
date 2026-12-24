@@ -10,7 +10,7 @@ use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Action, AnyWindowHandle, App, AppContext, Bounds, Context, Entity, ExternalPaths, FocusHandle, Focusable, Global, InteractiveElement,
+    Action, AnyWindowHandle, App, AppContext, Bounds, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle, Focusable, Global, InteractiveElement,
     IntoElement, ParentElement, Pixels, Render, Styled, Subscription, Task, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions,
     deferred, div, point, px, size,
 };
@@ -251,6 +251,11 @@ fn shut(window: &mut Window, cx: &mut App) {
     if hub.read(cx).open_chat() == Some(&jid) {
         hub.update(cx, |h, cx| h.set_open(None, cx));
     }
+    // A window that is gone does not say any more that nobody is at it, and whoever seems to be here gets no
+    // notifications on the phone.
+    if window.is_window_active() {
+        hub.read(cx).send(Command::Front(false));
+    }
     window.remove_window();
     gone(&jid, cx);
 }
@@ -263,6 +268,16 @@ fn gone(jid: &str, cx: &mut App) {
     cx.defer(move |cx| {
         main.update(cx, |_, window, cx| nav::shell(window, cx, move |s, window, cx| s.returned(&jid, window, cx))).ok();
     });
+}
+
+/// Shows the conversation again where the panel has its place.
+pub fn uncover(window: &Window, cx: &mut App) {
+    if let Some(view) = of(window, cx) {
+        view.update(cx, |v, cx| {
+            v.info = None;
+            cx.notify()
+        })
+    }
 }
 
 /// Closes the window of a chat that must not be on screen any more.
@@ -338,6 +353,8 @@ pub struct Popout {
     layers: Entity<Layers>,
     lock: Option<Entity<Lock>>,
     on_top: bool,
+    /// Whether files are being dragged over the window.
+    files: drops::Files,
     /// What the window is called on the taskbar.
     title: String,
     settle: Option<Task<()>>,
@@ -400,6 +417,7 @@ impl Popout {
             layers: cx.new(Layers::new),
             lock: None,
             on_top,
+            files: Default::default(),
             title: String::new(),
             settle: None,
             _subs: subs,
@@ -545,6 +563,16 @@ impl Popout {
         cx.notify();
     }
 
+    fn take_files(&mut self, files: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(why) = self.chat.read(cx).no_files(cx) {
+            return drops::refuse(why, window, cx);
+        }
+        self.layers.update(cx, |l, cx| l.close_all(window, cx));
+        self.info = None;
+        self.chat.update(cx, |c, cx| c.attach(files.paths().to_vec(), window, cx));
+        cx.notify()
+    }
+
     fn with_chat(&self, cx: &App, f: impl FnOnce(&Chat) -> Command) {
         let hub = cx.hub();
         let hub = hub.read(cx);
@@ -587,6 +615,8 @@ impl Render for Popout {
             }
             None => self.chat.clone().into_any_element(),
         };
+        let target = (self.files.are_here(cx) && !self.layers.read(cx).takes_files())
+            .then(|| drops::target((0., 0.), self.chat.read(cx).no_files(cx), cx.listener(Self::take_files), &look, cx));
         let used = || USED.set(Some(Instant::now()));
         let base = base
             .track_focus(&self.focus)
@@ -594,6 +624,11 @@ impl Render for Popout {
             .on_action(cx.listener(|this, _: &SearchChat, window, cx| {
                 this.info = None;
                 this.chat.update(cx, |c, cx| c.search(window, cx));
+                cx.notify()
+            }))
+            .on_action(cx.listener(|this, _: &GoToDay, window, cx| {
+                this.info = None;
+                this.chat.update(cx, |c, cx| c.dates(None, None, window, cx));
                 cx.notify()
             }))
             .on_action(cx.listener(|this, _: &ToggleInfo, window, cx| this.open_info(Page::Chat(this.jid.clone()), window, cx)))
@@ -624,14 +659,14 @@ impl Render for Popout {
         base.capture_any_mouse_down(move |_, _, _| used())
             .capture_key_down(move |_, _, _| used())
             .on_mouse_move(move |_, _, _| used())
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                let paths = paths.paths().to_vec();
-                this.info = None;
-                this.chat.update(cx, |c, cx| c.attach(paths, window, cx));
+            .on_drag_move(cx.listener(|this, _: &DragMoveEvent<ExternalPaths>, _, cx| {
+                this.files.moved();
                 cx.notify()
             }))
+            .on_drop(cx.listener(Self::take_files))
             .child(inside)
             .child(self.layers.clone())
+            .children(target)
             // Above everything that floats, as in the main window.
             .child(deferred(shell::window_buttons(self.layers.read(cx).is_full(), window, cx)).with_priority(60))
             .into_any_element()

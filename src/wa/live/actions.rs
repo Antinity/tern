@@ -110,6 +110,9 @@ impl Live {
                 if message.from_me && message.status <= Delivery::Pending {
                     // It never left this computer.
                     self.discard(self.store.delete_message(&chat, &id));
+                } else if chat == STATUS_CHAT {
+                    self.recall(&message).await?;
+                    self.discard(self.store.revoke(&chat, &id, false));
                 } else {
                     let client = self.client()?;
                     let (place, _) = self.locate(&client, &chat, &id).await?;
@@ -466,7 +469,10 @@ impl Live {
             serial
         };
         // The argument is named for milliseconds, but the phone reads it as seconds.
-        if let Err(error) = client.fetch_message_history(&jid, &id, from_me, ts, OLDER).await {
+        let asked = client.fetch_message_history(&jid, &id, from_me, ts, OLDER).await;
+        // Whoever holds on to it keeps the session open, which then cannot be deleted by logging out.
+        drop(client);
+        if let Err(error) = asked {
             log::debug!("older messages were not requested: {error}");
         } else {
             tokio::time::sleep(Duration::from_secs(20)).await;

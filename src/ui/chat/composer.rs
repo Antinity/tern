@@ -31,7 +31,7 @@ use crate::settings::ActiveSettings;
 use crate::store::name_mentions;
 use crate::theme::{ActiveLook, ComposerStyle, Effect, Look};
 use crate::ui::kit::*;
-use crate::ui::picker::{Picked, Picker};
+use crate::ui::picker::{self, Picked, Picker};
 use crate::ui::glass::{self, Part};
 use crate::ui::{Bold, Code, Italic, Strike, dialogs, fmt, keys, nav};
 use crate::wa::{Command, Upload};
@@ -147,6 +147,7 @@ impl Composer {
                 if !this.handed_over {
                     this.save_draft(cx);
                 }
+                tray::discard(std::mem::take(&mut this.tray), cx);
                 if this.typing.is_some() {
                     this.tell(Activity::Idle, cx);
                 }
@@ -669,13 +670,17 @@ impl Composer {
             Picked::Sticker(path) => this.send_sticker(path.clone(), cx),
             Picked::Gif(path) => this.send_gif(path.clone(), cx),
         }));
-        nav::popover(picker, at, window, cx);
+        picker::open(picker, at, window, cx);
     }
 
     // ---- drawing --------------------------------------------------------------------------------
 
     pub fn is_closed(&self, cx: &App) -> bool {
         self.closed(cx).is_some()
+    }
+    /// Why nothing can be sent here, in the words that stand in the place of the field.
+    pub fn why_closed(&self, cx: &App) -> Option<String> {
+        self.closed(cx).map(|c| c.text)
     }
 
     fn closed(&self, cx: &App) -> Option<Closed> {
@@ -770,7 +775,7 @@ impl Composer {
                             .line_height(px(17.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(ink)
-                            .child(if editing { name } else { private(&name, cx) }),
+                            .child(words(if editing { name } else { private(&name, cx) })),
                     )
                     .child(
                         row()
@@ -824,7 +829,7 @@ impl Composer {
                 .line_height(px((size * 1.42).round()))
                 .aria_label("Message")
                 .token(move |token, _, _| {
-                    let piece = div().h(token.line_height()).whitespace_nowrap().child(token.token().label().clone());
+                    let piece = div().h(token.line_height()).whitespace_nowrap().child(words(token.token().label().clone()));
                     if token.token().id().as_ref() == EMOJI_TOKEN {
                         return div().h(token.line_height()).flex().items_center().px(px(size * 0.04)).child(crate::ui::kit::emoji(token.token().label().clone(), size * crate::emoji::SIDE)).when(token.is_selected(), |el| el.bg(tint.opacity(0.3)));
                     }

@@ -193,7 +193,7 @@ impl Sidebar {
         self.search_again(window, cx);
     }
 
-    pub(super) fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |s, cx| s.set_value("", window, cx));
         self.search = Search::default();
         self.at = None;

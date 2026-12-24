@@ -5,14 +5,14 @@
 use whatsapp_rust::UploadOptions;
 use whatsapp_rust::wacore::download::MediaType;
 use whatsapp_rust::wacore::types::message::AddressingMode;
-use whatsapp_rust::{StatusPrivacySetting, StatusSendOptions};
+use whatsapp_rust::StatusSendOptions;
 
 use super::*;
 use crate::store::NewMessage;
-use crate::wa::{Upload, card, convert};
+use crate::wa::{Unfiled, Upload, card, convert};
 
 /// Messages that could not be sent for this long are left for the person to send again.
-const FRESH: i64 = 86_400;
+pub const FRESH: i64 = 86_400;
 
 /// Where a stored message lives, in the form the server knows it by.
 pub struct Place {
@@ -60,7 +60,7 @@ impl Live {
         } else {
             None
         };
-        let id = MessageId::new(id).say("This message has no usable id.")?;
+        let id = MessageId::new(id).say("This message cannot be changed from this computer. Try it on your phone.")?;
         Ok((Place { chat: jid, sender, id, mine: message.from_me }, message))
     }
 
@@ -117,6 +117,14 @@ impl Live {
         if text.trim().is_empty() {
             return Ok(());
         }
+        let link = preview.then(|| convert::first_url(&text)).flatten();
+        let (chat, id) = self.file_text(chat, text, quote, mentions);
+        self.deliver(chat, id, link).await;
+        Ok(())
+    }
+
+    /// Puts a text into the archive as it will go out, and says where it is there.
+    fn file_text(&self, chat: String, text: String, quote: Option<String>, mentions: Vec<String>) -> (String, String) {
         // The number behind a hidden id may have been learned since the chat was opened.
         let chat = self.store.canonical(&chat);
         let ephemeral = self.ephemeral(&chat);
@@ -132,10 +140,18 @@ impl Live {
             None => wa::Message::text(text.clone()),
         };
         let id = self.new_id();
-        let link = preview.then(|| convert::first_url(&text)).flatten();
         self.file(&chat, &id, Kind::Text, text, detail, None, Some(&message));
-        self.deliver(chat, id, link).await;
-        Ok(())
+        (chat, id)
+    }
+
+    /// A message that was planned for a time long ago, because Tern was not running then. It is not sent out of the
+    /// blue either, and stands in the chat beside its button to send it again.
+    pub fn came_too_late(&self, due: Scheduled) {
+        let why = "This was planned for a time when Tern was not running. Send it again if it still matters.".to_owned();
+        let (chat, id) = self.file_text(due.chat, due.text, due.quote, due.mentions);
+        self.keep(self.store.set_status(&chat, &id, Delivery::Failed));
+        self.keep(self.store.update_detail(&chat, &id, |d| d.error = Some(why)));
+        self.changed(&chat);
     }
 
     /// Presses a button of a business message: what is sent for it is made from the original.
@@ -156,6 +172,8 @@ impl Live {
     }
 
     pub async fn send_media(self: &Arc<Self>, chat: String, upload: Upload, quote: Option<String>) -> Result<()> {
+        // From here on it is nowhere but in this task, until it has its row.
+        let unfiled = Unfiled::new();
         let chat = self.store.canonical(&chat);
         let id = self.new_id();
         let source = upload.source().map(|p| p.to_string_lossy().into_owned());
@@ -180,6 +198,7 @@ impl Live {
         let (kind, text) = if prepared.once { (Kind::ViewOnce, String::new()) } else { (prepared.kind, prepared.caption) };
         let detail = Detail { media: Some(prepared.media), quote, ephemeral, ..Default::default() };
         self.file(&chat, &id, kind, text, detail, prepared.thumb, Some(&message));
+        drop(unfiled);
         // A picture from the clipboard or a GIF was written to a file to get here, and that one is done with.
         self.discard(Ok(source.into_iter().collect()));
         self.deliver(chat, id, None).await;
@@ -315,7 +334,7 @@ impl Live {
     }
 
     async fn transmit(&self, client: &Client, row: &Message) -> Result<()> {
-        const UNSENT: &str = "WhatsApp did not accept this message. Try again in a moment.";
+        const UNSENT: &str = "WhatsApp did not accept this message.";
         let to = parse_jid(&row.chat)?;
         let raw = self.keep(self.store.raw(&row.chat, &row.id)).flatten().and_then(|r| convert::decode(&r));
         let mut message = raw.ok_or_else(|| anyhow!("This message is damaged and cannot be sent. Write it again."))?;
@@ -323,24 +342,29 @@ impl Live {
             self.keep(self.store.set_raw(&row.chat, &row.id, &convert::encode(&message)));
         }
         let id = MessageId::new(&row.id).say(UNSENT)?;
+        // Deleted while its file was on the way up: then it must not go out any more. The number of a hidden id may
+        // have been learned meanwhile, which moves the row to another chat.
+        let is_gone = || matches!(self.store.message(&self.store.canonical(&row.chat), &row.id), Ok(None));
         if row.chat == STATUS_CHAT {
-            let me = self.me();
-            let viewers: Vec<Jid> = self
-                .keep(self.store.chats(&me))
-                .unwrap_or_default()
-                .iter()
-                .filter(|c| c.kind == ChatKind::Direct && c.jid != me)
-                .filter_map(|c| parse_jid(&c.jid).ok())
-                .collect();
-            if viewers.is_empty() {
-                return Err(anyhow!("There is nobody to show this status to yet. Start a chat first."));
+            let (viewers, setting) = self.viewers(client).await?;
+            if is_gone() {
+                return Ok(());
             }
-            let options = StatusSendOptions::default().with_privacy(StatusPrivacySetting::Contacts).with_message_id(id);
-            client.status().send_raw(message, &viewers, options).await.say(UNSENT)?;
+            self.keep(self.store.update_detail(&row.chat, &row.id, |d| d.shown_to = viewers.iter().map(Jid::to_string).collect()));
+            let options = StatusSendOptions::default().with_privacy(setting).with_message_id(id);
+            let status = client.status();
+            // One viewer with a phone that is gone ends the whole post, and by the second time the library knows.
+            if let Err(error) = status.send_raw(message.clone(), &viewers, options.clone()).await {
+                log::debug!("a status is posted once more: {error}");
+                status.send_raw(message, &viewers, options).await.say(UNSENT)?;
+            }
             return Ok(());
         }
         if to.is_group() {
             self.hide_numbers(client, &to, &mut message).await;
+        }
+        if is_gone() {
+            return Ok(());
         }
         let mut options = SendOptions::default().with_message_id(id);
         if row.detail.ephemeral > 0 {
@@ -381,11 +405,14 @@ impl Live {
         let Some(kind) = media_type(message).filter(|_| needs_upload(message)) else { return Ok(false) };
         const MISSING: &str = "The file is no longer on this computer. Attach it again.";
         let path = row.detail.media.as_ref().and_then(|m| m.path.clone()).ok_or_else(|| anyhow!("{MISSING}"))?;
-        let bytes = tokio::fs::read(path).await.say(MISSING)?;
-        let up = client
-            .upload(bytes, kind, UploadOptions::new())
-            .await
-            .say("The file could not be uploaded. Check your connection and try again.")?;
+        const SLOW: &str = "The file could not be uploaded. Check your connection.";
+        let mut bytes = tokio::fs::read(path).await.say(MISSING)?;
+        if kind == MediaType::Video {
+            media::without_place(&mut bytes);
+        }
+        // The library waits for a server that went silent for as long as it takes, and so would the whole chat.
+        let most = Duration::from_secs(60 + bytes.len() as u64 / 10_000);
+        let up = tokio::time::timeout(most, client.upload(bytes, kind, UploadOptions::new())).await.say(SLOW)?.say(SLOW)?;
         fill_upload(message, &up);
         Ok(true)
     }

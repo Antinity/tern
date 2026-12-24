@@ -7,8 +7,8 @@ use std::path::PathBuf;
 
 use emojis::{Emoji, Group, SkinTone};
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ObjectFit, ParentElement, PathPromptOptions, Render, Role, ScrollStrategy, Stateful,
+    AnyElement, App, AppContext, Bounds, ClickEvent, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, ObjectFit, ParentElement, PathPromptOptions, Pixels, Render, Role, ScrollStrategy, Stateful,
     StatefulInteractiveElement, Styled, StyledImage, Subscription, UniformListScrollHandle, Window, div, img,
     prelude::FluentBuilder, px, uniform_list,
 };
@@ -21,6 +21,19 @@ use crate::hub::ActiveHub;
 use crate::settings::{ActiveSettings, change};
 use crate::theme::ActiveLook;
 use crate::ui::kit::*;
+
+/// How high one is: less in a low window, so that it fits between the window buttons and the message field.
+fn height(window: &Window) -> Pixels {
+    (window.viewport_size().height - px(BAR + FOOT + 16.)).min(px(412.))
+}
+
+/// Opens one beside `at`. Standing above it, it still ends below the window buttons, which are above everything.
+pub fn open(picker: Entity<Picker>, mut at: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    if !nav::hangs(at, window) {
+        at.origin.y = at.origin.y.max(px(BAR + 6.) + height(window));
+    }
+    nav::popover(picker, at, window, cx)
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Picked {
@@ -546,14 +559,14 @@ fn sentence(name: &str) -> String {
 }
 
 impl Render for Picker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = cx.look().clone();
         let searching = !self.search.read(cx).value().trim().is_empty();
         let emoji = self.tab == Tab::Emoji;
         let this = cx.weak_entity();
         surface(&look)
             .w(px(COLUMNS as f32 * CELL + 22.))
-            .h(px(412.))
+            .h(height(window))
             .overflow_hidden()
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.step(|p, at| down(&p.lines, at, 1), cx)))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.step(|p, at| down(&p.lines, at, -1), cx)))

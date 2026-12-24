@@ -198,9 +198,10 @@ pub fn can_edit(path: &std::path::Path) -> bool {
 /// Opens a photo over the whole window, growing out of where it was seen small. When it is done `then` gets the
 /// new file, which belongs to whoever takes it, or nothing when the photo was left as it is.
 pub fn open(path: PathBuf, small: Option<Bounds<Pixels>>, then: impl Fn(Option<PathBuf>, &mut Window, &mut App) + 'static, window: &mut Window, cx: &mut App) {
-    nav::shell(window, cx, move |s, window, cx| {
+    // In the window where it was asked for, which may be that of a single chat.
+    nav::layers(window, cx, move |l, window, cx| {
         let view = cx.new(|cx| Editor::new(path, small, Rc::new(then), cx));
-        s.layers.update(cx, |l, cx| l.push(Place::Flight, view, window, cx));
+        l.push(Place::Flight, view, window, cx);
     });
 }
 
@@ -219,6 +220,7 @@ pub fn attach(new: Option<PathBuf>, photo: PathBuf, window: &mut Window, cx: &mu
     if let Some((chat, layers)) = popout::chat(window, cx).zip(popout::layers(window, cx)) {
         return window.defer(cx, move |window, cx| {
             layers.update(cx, |l, cx| l.close_all(window, cx));
+            popout::uncover(window, cx);
             put(chat, window, cx)
         });
     }
@@ -233,7 +235,7 @@ pub fn attach(new: Option<PathBuf>, photo: PathBuf, window: &mut Window, cx: &mu
 /// Whether there is an open chat to put a picture into.
 pub fn can_attach(window: &Window, cx: &App) -> bool {
     let shell = || cx.global::<nav::ShellGlobal>().0.upgrade()?.read(cx).chat.clone();
-    popout::chat(window, cx).or_else(shell).is_some_and(|c| c.read(cx).takes_files(cx))
+    popout::chat(window, cx).or_else(shell).is_some_and(|c| c.read(cx).no_files(cx).is_none())
 }
 
 /// The part of the way between two views, by how large they show the photo.

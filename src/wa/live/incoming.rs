@@ -60,7 +60,7 @@ impl Live {
                 let was_online = self.online.swap(false, Ordering::Relaxed);
                 self.state.lock().online.clear();
                 if was_online && !self.state.lock().fatal {
-                    offline("Reconnecting…");
+                    offline("");
                 }
             }
             Event::LoggedOut(out) => {
@@ -73,7 +73,7 @@ impl Live {
             }
             Event::ClientOutdated(_) => {
                 self.state.lock().fatal = true;
-                offline("WhatsApp no longer accepts this version of Tern. Install the newest version.");
+                offline(crate::wa::OUTDATED);
             }
             Event::StreamReplaced(_) => {
                 self.state.lock().fatal = true;
@@ -93,7 +93,7 @@ impl Live {
                     return After::Stop;
                 }
                 if self.has_session() && !self.state.lock().fatal {
-                    offline("WhatsApp refused the connection. Trying again…");
+                    offline("WhatsApp refused the connection. Tern keeps trying.");
                 }
             }
 
@@ -492,7 +492,7 @@ impl Live {
                 log::warn!("the server refused a message: {code}");
                 let failed = self.keep(self.store.set_status(&chat, &ack.id, Delivery::Failed)) == Some(true);
                 if failed {
-                    let why = "WhatsApp did not accept this message. Try again in a moment.".to_owned();
+                    let why = "WhatsApp did not accept this message.".to_owned();
                     self.keep(self.store.update_detail(&chat, &ack.id, |d| d.error = Some(why)));
                 }
                 failed

@@ -253,7 +253,7 @@ impl SettingsPane {
             .when(s.ringtone, |c| {
                 c.row(list)
                     .row(col().child(setting("Your own ringtone", about, buttons, cx)).children(why))
-                    .row(setting("Volume", "", slider_with_value(volume, format!("{:.0} %", s.ringtone_volume * 100.), cx), cx))
+                    .row(setting("Volume", "", slider_with_value(volume, format!("{:.0}%", s.ringtone_volume * 100.), cx), cx))
             });
         let found = self.calls.devices.clone();
         let mut devices = section("Devices", cx).note("Windows default follows what you choose in Windows, also when you plug in a headset.");

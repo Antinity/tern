@@ -30,7 +30,7 @@ use crate::theme::{ActiveLook, NavStyle};
 use crate::ui::Close;
 use crate::ui::kit::*;
 use crate::ui::nav::{self, Menu};
-use crate::ui::shell::{RAIL, WIDE_RAIL, bottom_bar, captions_width, is_narrow, lights_width};
+use crate::ui::shell::{RAIL, WIDE_RAIL, bottom_bar, captions_width, is_narrow, lights_width, nav_style};
 use crate::wa::Command;
 
 pub use studio::{HIGH, accents, documents, file_name, mini_bubble, pick_picture, settled, swatch, wallpaper_tile};
@@ -92,7 +92,7 @@ impl Section {
 const NARROW: f32 = 900.;
 /// How wide it is then, and the least the search field above the page needs.
 const ICONS: f32 = 64.;
-const FIND: f32 = 140.;
+const FIND: f32 = 152.;
 /// The widest a page gets. Its title, headings and cards share both edges.
 const PAGE: f32 = 760.;
 /// The size of my picture at the top of the list.
@@ -646,7 +646,7 @@ fn list_width(narrow: bool, cx: &App) -> f32 {
 fn room(window: &Window, cx: &App) -> f32 {
     let view = f32::from(window.viewport_size().width);
     let narrow = icons_only(window, cx);
-    let rail = match cx.look().a.nav {
+    let rail = match nav_style(window, cx) {
         NavStyle::Rail => RAIL,
         NavStyle::Labels => WIDE_RAIL,
         NavStyle::Bottom => 0.,

@@ -3,6 +3,7 @@
 pub mod call;
 pub mod chat;
 pub mod dialogs;
+pub mod drops;
 pub mod editor;
 pub mod extras;
 pub mod fmt;
@@ -14,6 +15,7 @@ pub mod kit;
 pub mod lists;
 pub mod lock;
 pub mod nav;
+pub mod offline;
 pub mod onboarding;
 pub mod palette;
 pub mod paste;

@@ -70,6 +70,10 @@ pub fn location(chat: String, window: &mut Window, cx: &mut App) {
 pub fn new_status(window: &mut Window, cx: &mut App) {
     nav::dialog(status::status(window, cx), window, cx)
 }
+/// Whether a dialog takes files that are dropped on it.
+pub fn takes_files(dialog: &gpui::AnyView) -> bool {
+    dialog.entity_type() == std::any::TypeId::of::<status::Status>()
+}
 /// Sends what was written later; asks for the time. `then` runs once it has been scheduled.
 pub fn schedule(written: crate::model::Written, then: impl FnOnce(&mut Window, &mut App) + 'static, window: &mut Window, cx: &mut App) {
     nav::dialog(later::schedule(written, then, window, cx), window, cx)

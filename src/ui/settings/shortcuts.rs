@@ -28,7 +28,7 @@ const GROUPS: [&str; 12] =
 /// Keys that mean something only in one place, which reads them itself. A comma stands between keys that
 /// belong together, such as one for each direction.
 const HERE: &[(&str, &str, &str)] = &[
-    ("Find", ">", "Commands only, typed first where you go to a chat"),
+    ("Find", ">", "Show only commands, typed first in “Go to a chat or command”"),
     ("Writing", "Tab", "Take the name, emoji or snippet that is offered"),
     ("Writing", "Up", "Edit your last message, when the box is empty"),
     ("Writing", "Tab, Shift+Tab", "Next or previous file, before you send several"),
@@ -393,7 +393,7 @@ mod tests {
 
     #[test]
     fn the_keys_of_the_editor_are_listed() {
-        // Git may have written it with the line ends of Windows.
+        // Git may have given the file the line ends of Windows.
         let source = include_str!("../editor.rs").replace("\r\n", "\n");
         let part = |from: &str, to: &str| source.split(from).nth(1).and_then(|s| s.split(to).next()).unwrap();
         let listed: Vec<String> =

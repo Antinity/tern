@@ -45,6 +45,15 @@ What changed for people who use Tern. The format follows
   Others stayed without one because WhatsApp now wants to be asked in another way. Both are found now, and appear
   everywhere as soon as they are there.
 - Somebody's "last seen" could be missing for the same reason.
+- A status went to everybody you had a chat with. Now it goes to the contacts you chose on your phone, and to nobody
+  else. Deleting one works too.
+- Videos were sent with the place they were filmed at, which phones write into them.
+- A photo that was deleted while it was being uploaded was sent all the same.
+- Photos that had just been sent were lost when Tern was closed in the same moment.
+- A damaged video could close Tern.
+- A message planned for a time when Tern was not running was sent days later without a word. Now it waits in the chat,
+  and you choose.
+- After logging out, whoever linked their phone next saw the conversation that was still open.
 - The picture of a link no longer covers its title.
 - The buttons above a photo no longer run into the window buttons in a narrow window.
 

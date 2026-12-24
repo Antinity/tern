@@ -162,9 +162,9 @@ pub fn ask_leave(jid: String, window: &mut Window, cx: &mut App) {
     let text = "You no longer receive messages from this group, and keep the ones you have. Only its admins can see that you left.";
     nav::confirm(title, text, "Leave group", move |_, cx| cx.hub().read(cx).send(Command::LeaveGroup(jid.clone())), window, cx)
 }
-/// Whether I am no longer in a group whose members are known.
+/// Whether I am no longer in a group. A list without me says so; an empty one only that it is not known.
 pub fn has_left(group: &GroupInfo) -> bool {
-    !group.members.is_empty() && !group.members.iter().any(|m| m.me)
+    group.left || (!group.members.is_empty() && !group.members.iter().any(|m| m.me))
 }
 
 /// Everything that can be done to a chat from the list.
@@ -348,7 +348,7 @@ fn preview(chat: &Chat, hub: &Hub, look: &Look, cx: &App) -> AnyElement {
     let draft = plain(&chat.draft);
     if !draft.is_empty() {
         return base
-            .child(div().flex_none().text_color(t.danger).child("Draft:"))
+            .child(div().flex_none().text_color(t.accent_ink).child("Draft:"))
             .child(line(shown(&draft, cx)))
             .into_any_element();
     }
@@ -631,6 +631,15 @@ mod tests {
         assert_eq!(said(&chat(3, 1, false, 5), true), "House, 3 unread, you are mentioned, Tom: Bins out, 20:15, pinned, muted");
         assert_eq!(said(&chat(0, 0, true, 0), false), "House, marked as unread, Tom: Bins out, 20:15");
         assert_eq!(spoken(&chat(2, 0, false, 0), "House", "", "", false), "House, 2 unread");
+    }
+
+    #[test]
+    fn a_group_is_left_once_i_am_not_in_it() {
+        let member = |me| Member { jid: "1@s.whatsapp.net".into(), name: "x".into(), admin: false, owner: false, me };
+        let of = |left, members: &[bool]| GroupInfo { left, members: members.iter().map(|me| member(*me)).collect(), ..Default::default() };
+        assert!(!has_left(&of(false, &[])) && !has_left(&of(false, &[false, true])));
+        // The server only says that I am gone, and then nothing about who is still there.
+        assert!(has_left(&of(true, &[])) && has_left(&of(false, &[false, false])));
     }
 
     #[test]

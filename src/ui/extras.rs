@@ -561,7 +561,9 @@ impl Render for StatsDialog {
                 let h24 = cx.settings().clock_24h;
                 let hour = move |i: usize| if h24 { format!("{i:02}") } else { format!("{}{}", (i + 11) % 12 + 1, if i < 12 { "a" } else { "p" }) };
                 const DAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-                let name = private(&cx.hub().read(cx).name(&self.chat), cx);
+                // A group does not write, and a name that ends in a number would run into the one behind it.
+                let direct = ChatKind::of(&self.chat) == ChatKind::Direct;
+                let name = if direct { private(&cx.hub().read(cx).name(&self.chat), cx) } else { "Everyone else".to_owned() };
                 let theirs = s.total - s.mine.min(s.total);
                 let mine = s.mine as f32 / s.total as f32;
                 let days = ((now() - s.first_ts) / 86_400 + 1).max(1);
@@ -590,14 +592,14 @@ impl Render for StatsDialog {
                         row()
                             .justify_between()
                             .gap(px(12.))
-                            .child(row().flex_none().gap(px(6.)).child(div().size(px(9.)).rounded(px(3.)).bg(t.accent)).child(format!("You {}, {:.0} %", thousands(s.mine as usize), mine * 100.)))
+                            .child(row().flex_none().gap(px(6.)).child(div().size(px(9.)).rounded(px(3.)).bg(t.accent)).child(format!("You {}, {:.0}%", thousands(s.mine as usize), mine * 100.)))
                             .child(
                                 row()
                                     .min_w_0()
                                     .gap(px(6.))
                                     .child(div().flex_none().size(px(9.)).rounded(px(3.)).bg(quiet))
                                     .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(words(name)))
-                                    .child(div().flex_none().child(format!("{}, {:.0} %", thousands(theirs as usize), (1. - mine) * 100.))),
+                                    .child(div().flex_none().child(format!("{}, {:.0}%", thousands(theirs as usize), (1. - mine) * 100.))),
                             ),
                     );
                 let most = s.top_senders.first().map_or(1, |x| x.1).max(1) as f32;

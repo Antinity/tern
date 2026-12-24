@@ -16,6 +16,7 @@ mod preview;
 mod send;
 #[cfg(test)]
 mod tests;
+mod viewers;
 
 pub use channels::channel_code;
 
@@ -202,8 +203,11 @@ pub async fn run(
     if !me.jid.is_empty() {
         app.emit(Out::Me(me));
     }
-    let older = app.clone();
-    tokio::task::spawn_blocking(move || older.read_again());
+    let (older, begun) = (app.clone(), std::time::SystemTime::now());
+    tokio::task::spawn_blocking(move || {
+        tidy::leftovers(&older.store, &older.paths.media(), begun);
+        older.read_again()
+    });
     tokio::spawn(history::importer(app.clone(), history_rx));
 
     let (lib_tx, mut lib_rx) = unbounded_channel::<FromLibrary>();
@@ -262,7 +266,7 @@ pub async fn run(
                 let waiting = bot.is_some() && app.has_session() && !app.is_online() && !app.state.lock().fatal;
                 unreachable = if waiting { unreachable + 1 } else { 0 };
                 if unreachable == 4 {
-                    app.emit(Out::Connection(Connection::Offline("WhatsApp cannot be reached. Trying again…".into())));
+                    app.emit(Out::Connection(Connection::Offline(String::new())));
                 }
                 // The clock runs on while the computer sleeps; no connection survives that, and
                 // without a word it takes a minute to notice.
@@ -275,6 +279,7 @@ pub async fn run(
             }
         }
     }
+    let _ = tokio::task::spawn_blocking(super::wait_for_files).await;
     app.stop(bot.take(), &mut lib_rx).await;
     app.keep(app.store.checkpoint());
     Ok(())
@@ -343,8 +348,14 @@ impl Live {
     }
 
     async fn start(self: &Arc<Self>, generation: u64, events: &UnboundedSender<FromLibrary>) -> Option<BotHandle> {
-        if self.store.get(DEAD_SESSION).is_some_and(|v| v == "1") {
+        let is_dead = || self.store.get(DEAD_SESSION).is_some_and(|v| v == "1");
+        if is_dead() {
             self.clear_session().await;
+            // Somebody has logged out of it, and it would bring their account back.
+            if is_dead() {
+                self.emit(Out::Connection(Connection::Offline("The last session is still being closed. Try again in a moment.".into())));
+                return None;
+            }
         }
         {
             let mut state = self.state.lock();
@@ -456,8 +467,12 @@ impl Live {
         self.epoch.fetch_add(1, Ordering::SeqCst);
         self.keep(self.store.wipe());
         *self.faces.lock() = Default::default();
-        self.state.lock().abouts.clear();
-        self.state.lock().channels.forget();
+        {
+            let mut state = self.state.lock();
+            state.abouts.clear();
+            state.channels.forget();
+            (state.open, state.reads, state.older) = Default::default();
+        }
         for dir in [self.paths.media(), self.paths.avatars(), self.paths.root.join(history::SPOOL)] {
             if let Err(error) = std::fs::remove_dir_all(&dir)
                 && error.kind() != std::io::ErrorKind::NotFound
@@ -701,6 +716,10 @@ impl Live {
             let there = self.who_is_there();
             for due in plans.into_iter().filter(|s| s.at <= now() || (s.online && there.contains(&s.chat))) {
                 if self.keep(self.store.take_scheduled(due.id)) == Some(true) {
+                    if due.at < now() - send::FRESH {
+                        self.came_too_late(due);
+                        continue;
+                    }
                     let preview = self.policy.read().link_previews;
                     // Not through the queue, where closing the app could come before it.
                     self.launch(Command::Send { chat: due.chat, text: due.text, quote: due.quote, mentions: due.mentions, preview }).await;

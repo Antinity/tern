@@ -25,9 +25,8 @@ use crate::settings::{ActiveSettings, check_code};
 use crate::theme::{ActiveLook, Effect};
 use crate::ui::kit::*;
 use crate::ui::nav::{self, ShellGlobal, Toast};
-use crate::ui::shell::{Shell, is_alone, lights_width, list_captions_width};
-use crate::ui::{Close, NewChat, NewGroup, dialogs, fmt, keys, lock};
-use crate::wa::Command;
+use crate::ui::shell::{Shell, has_talk, lights_width, list_captions_width};
+use crate::ui::{Close, NewChat, NewGroup, dialogs, fmt, keys, lock, offline};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Filter {
@@ -441,7 +440,7 @@ impl Sidebar {
         let hub = cx.hub();
         let hub = hub.read(cx);
         // A conversation says it itself, with more words.
-        let speaks = self.current.is_none() || is_alone(cx);
+        let speaks = !has_talk(cx);
         // How far it has come would be read out every time it changes.
         let busy = |text: String, said: &'static str| {
             row()
@@ -460,7 +459,8 @@ impl Sidebar {
         match &hub.connection {
             Connection::Starting | Connection::Connecting => Some(busy("Connecting…".into(), "Connecting")),
             Connection::Offline(why) => {
-                let why = if why.is_empty() { "No connection".to_owned() } else { why.clone() };
+                let (verb, help) = offline::cure(why);
+                let why = if why.is_empty() { "WhatsApp cannot be reached. Tern keeps trying." } else { why };
                 Some(
                     row()
                         .id("offline")
@@ -479,12 +479,12 @@ impl Sidebar {
                         .focus_visible(ring(t.accent_ink))
                         .hover(move |s| s.bg(t.warning.opacity(0.24)))
                         .role(Role::Button)
-                        .aria_label("Offline. Try again")
+                        .aria_label(format!("Offline. {why} {verb}"))
                         .when(speaks, |el| aloud(el, false))
-                        .tooltip(tip(format!("{why}. Click to try again."), None))
+                        .tooltip(tip(format!("{why} Click to {}.", verb.to_lowercase()), None))
                         .child(icon("cloud-slash", 14., t.warning))
                         .child("Offline")
-                        .on_click(|_, _, cx| cx.hub().read(cx).send(Command::Reconnect))
+                        .on_click(move |_, window, cx| help(window, cx))
                         .into_any_element(),
                 )
             }
@@ -515,7 +515,8 @@ impl Sidebar {
                 )
             })
             .child(row::line(title(name, cx)).flex_shrink(1.))
-            .child(grow().children(state))
+            // As wide as its words, and beside a long title it is the title that gives way.
+            .child(row().flex_1().children(state))
             .child(
                 row()
                     .flex_none()
@@ -797,6 +798,7 @@ impl Render for Sidebar {
             .size_full()
             .min_h_0()
             .child(self.header(cx))
+            .children(offline::above_list(cx))
             .when(!gated, |el| {
                 el.child(
                     div()
