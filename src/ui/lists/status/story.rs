@@ -689,7 +689,7 @@ impl Render for Story {
             .items_center()
             .justify_center()
             .gap(px(20.))
-            .bg(gpui::black().opacity(0.9))
+            .bg(gpui::black().opacity(0.96))
             .text_color(white);
         let Some((person, m)) = self.person().cloned().zip(self.update().cloned()) else {
             return root.child(button("close", "Close").on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))));

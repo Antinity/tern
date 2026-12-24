@@ -915,7 +915,7 @@ impl Render for Viewer {
             .track_focus(&self.focus)
             .relative()
             .size_full()
-            .bg(gpui::black().opacity(0.95 * dark))
+            .bg(gpui::black().opacity(dark))
             .text_color(t.text)
             .role(Role::Dialog)
             .aria_label("Picture")
