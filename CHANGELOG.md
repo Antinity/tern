@@ -36,6 +36,12 @@ What changed for people who use Tern. The format follows
 
 ### Changed
 
+- The keyboard reaches everything, and a clear line shows where it is. `Up` and `Down` go from message to message, and
+  reactions can be chosen in the menu of a message.
+- Screen readers hear what things are called, whether they are on, and what appears by itself.
+- A call to a group asks first and says how many phones will ring.
+- When WhatsApp refuses the connection, the reason stands above the conversation, with a button that helps.
+- Files dragged over Tern show where they will land, or why they cannot be sent there.
 - Reminders stay on the screen until you choose Done or In an hour.
 - Photos and stickers keep their place in the portable version when its folder is moved to another drive.
 
@@ -51,6 +57,7 @@ What changed for people who use Tern. The format follows
 - A photo that was deleted while it was being uploaded was sent all the same.
 - Photos that had just been sent were lost when Tern was closed in the same moment.
 - A damaged video could close Tern.
+- Files dropped on the message field were ignored.
 - A message planned for a time when Tern was not running was sent days later without a word. Now it waits in the chat,
   and you choose.
 - After logging out, whoever linked their phone next saw the conversation that was still open.
