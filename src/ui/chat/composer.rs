@@ -866,7 +866,7 @@ impl Composer {
                 el.with_transformation(gpui::Transformation::scale(gpui::size(0.6 + 0.4 * o, 0.6 + 0.4 * o))),
             )
         };
-        let ring = t.accent;
+        let (handle, seen) = stop(&ElementId::from(label), window, cx);
         let hover = t.hover;
         div()
             // To GPUI it is another button when it does something else. As the same one it would go on showing the
@@ -880,13 +880,13 @@ impl Composer {
             .border_color(gpui::transparent_black())
             .bg(t.accent.opacity(if disc { p } else { 0. }))
             .cursor_pointer()
-            .tab_index(0)
+            .track_focus(&handle)
+            .when(seen, |el| el.child(around(size / 2. - 1., 3., t.accent_ink)))
             .role(Role::Button)
             .aria_label(label)
             .when(something && disc, |el| el.hover(|s| s.opacity(0.9)))
             .when(!something || !disc, |el| el.hover(move |s| s.bg(hover)))
             .active(|s| s.opacity(0.75))
-            .focus_visible(move |s| s.border_color(ring))
             .tooltip(tip(label, something.then_some(if cx.settings().enter_sends || self.voice.is_some() { "Enter" } else { "Ctrl+Enter" })))
             .child(layer(icon("microphone", size * 0.56, t.text2), 1. - p))
             .child(layer(icon(glyph, size * if disc { 0.5 } else { 0.56 }, if disc { t.accent_text } else { t.accent }), p))
@@ -1159,6 +1159,7 @@ impl Render for Composer {
             .on_action(cx.listener(|this, _: &Strike, window, cx| this.mark("~", window, cx)))
             .on_action(cx.listener(|this, _: &Code, window, cx| this.mark("`", window, cx)))
             .when(recording, |el| {
+                let el = el.role(Role::Group).aria_label("Recording a voice message. Enter: Send. Escape: Discard.");
                 el.track_focus(&self.bar).on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
                     if e.keystroke.key == "enter" && this.bar.is_focused(window) {
                         cx.stop_propagation();

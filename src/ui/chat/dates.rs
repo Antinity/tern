@@ -157,6 +157,11 @@ impl Dates {
             _ => t.text3,
         };
         let said = format!("{}{}", day.format("%A, %-d %B %Y"), if today { ", today" } else { "" });
+        let said = match (filled, on) {
+            (true, _) => said,
+            (_, true) => format!("{said}. {}", self.says().0),
+            _ => format!("{said}, no messages"),
+        };
         let el = div()
             .id(("day", day.day() as usize))
             .relative()
@@ -172,8 +177,8 @@ impl Dates {
             .font_weight(if filled || today { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
             .text_color(ink)
             .role(Role::Button)
-            .aria_selected(on)
-            .aria_label(if filled { said } else { format!("{said}, no messages") })
+            .aria_label(said)
+            .when(on, |el| el.aria_active_descendant())
             .child(day.day().to_string())
             .when(filled, |el| el.child(div().absolute().bottom(px(4.)).size(px(4.)).rounded(px(2.)).bg(if on { t.accent_text } else { t.accent })));
         if ahead {
@@ -246,9 +251,7 @@ impl Render for Dates {
             .child(col().gap(px(APART)).children(weeks))
             .child(div().h(px(1.)).mt(px(2.)).bg(t.line))
             .child(
-                div()
-                    .id("says")
-                    .role(Role::Status)
+                read("says", said.clone())
                     .px(px(4.))
                     .pt(px(2.))
                     .text_center()

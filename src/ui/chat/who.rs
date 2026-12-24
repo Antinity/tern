@@ -143,7 +143,7 @@ impl Conversation {
                     .hover(|s| s.bg(t.hover))
                     .active(|s| s.bg(t.press))
                     .tab_index(0)
-                    .focus_visible(|s| s.border_color(t.accent))
+                    .focus_visible(ring(t.accent_ink))
                     .role(Role::Button)
                     .aria_label("Remove my reaction")
                     .on_click(move |_, _, cx| {

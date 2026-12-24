@@ -85,7 +85,7 @@ impl Delete {
             .hover(move |s| s.bg(hover))
             .active(move |s| s.bg(press))
             .tab_index(0)
-            .focus_visible(move |s| s.border_color(t.accent))
+            .focus_visible(ring(t.accent_ink))
             .role(Role::Button)
             .aria_label(format!("{}: {about}", fate.label()))
             .child(div().text_size(px(13.)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).text_color(ink).child(fate.label()))
@@ -101,8 +101,10 @@ impl Render for Delete {
             n => format!("Delete {n} messages?"),
         };
         let choices: Vec<_> = self.fates.iter().enumerate().map(|(i, fate)| self.choice(i, *fate, cx).into_any_element()).collect();
+        // The first of the ways is what Enter does before one of them has the keyboard.
+        let first = self.fates[0];
+        let about = first.about(self.list.len(), self.list.iter().filter(|m| m.0).count());
         div()
-            .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 // On a choice or on Cancel, Enter belongs to that one.
                 if e.keystroke.key == "enter" && this.focus.is_focused(window) {
@@ -111,6 +113,9 @@ impl Render for Delete {
             }))
             .child(
                 dialog(title, 380., cx)
+                    .focus(&self.focus)
+                    .asks()
+                    .about(format!("Enter: {}. {about} Escape: Cancel.", first.label()))
                     .child(col().gap(px(8.)).children(choices))
                     .action(button("cancel", "Cancel").on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))),
             )

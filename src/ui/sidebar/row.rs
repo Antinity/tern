@@ -378,6 +378,46 @@ fn preview(chat: &Chat, hub: &Hub, look: &Look, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// The second line as it is said. [`preview`] draws the same.
+fn preview_in_words(chat: &Chat, hub: &Hub, cx: &App) -> String {
+    if let Some((who, activity)) = hub.activity(&chat.jid) {
+        let doing = if activity == Activity::Recording { "recording" } else { "typing" };
+        return if chat.is_group() { format!("{} is {doing}", private(first_name(&hub.name(who)), cx)) } else { doing.to_owned() };
+    }
+    let draft = plain(&chat.draft);
+    match &chat.preview {
+        _ if !draft.is_empty() => format!("draft: {}", private(&draft, cx)),
+        None => "no messages yet".into(),
+        Some(p) if p.deleted => if p.from_me { "you deleted a message" } else { "a message was deleted" }.into(),
+        Some(p) => {
+            // The sign in front says what it is, and is not heard.
+            let kind = if p.kind == Kind::Text || p.text.is_empty() || p.kind.icon().is_none() { "" } else { p.kind.label() };
+            let text = private(&words(p.kind, &p.text), cx);
+            let text = if kind.is_empty() || matches!(p.kind, Kind::Call) { text } else { format!("{kind}, {text}") };
+            match (matches!(p.kind, Kind::Notice | Kind::Call), p.from_me) {
+                (true, _) => text,
+                (_, true) if p.status == Delivery::Failed => format!("you: {text}, not sent"),
+                (_, true) => format!("you: {text}"),
+                _ if chat.is_group() => format!("{}: {text}", private(first_name(&p.sender), cx)),
+                _ => text,
+            }
+        }
+    }
+}
+
+/// What a chat is called in the list: who it is, what is new, what was said last and when, and what its signs mean.
+pub fn spoken(chat: &Chat, name: &str, last: &str, when: &str, muted: bool) -> String {
+    let new = match (chat.unread, chat.mentions) {
+        (0, _) if chat.marked_unread => "marked as unread".to_owned(),
+        (0, _) => String::new(),
+        (n, 0) => format!("{} unread", fmt::badge(n)),
+        (n, _) => format!("{} unread, you are mentioned", fmt::badge(n)),
+    };
+    let signs = [(chat.pinned > 0, "pinned"), (muted, "muted")].into_iter().filter(|(on, _)| *on).map(|(_, sign)| sign);
+    let all: Vec<&str> = [name, &new, last, when].into_iter().filter(|s| !s.is_empty()).chain(signs).collect();
+    all.join(", ")
+}
+
 /// The small signs after the second line, in the order they matter.
 fn marks(chat: &Chat, muted: bool, look: &Look, cx: &App) -> gpui::Div {
     let t = &look.t;
@@ -426,10 +466,8 @@ impl Sidebar {
         let size = f32::from(look.row_avatar());
         let (first, second, between) = lines(&look);
         let behind = t.sidebar;
-        let said = SharedString::from(match chat.unread {
-            0 => name.clone(),
-            n => format!("{name}, {} unread", fmt::badge(n)),
-        });
+        let when_ = fmt::row(chat.last_ts, now, cx.settings().clock_24h);
+        let said = spoken(chat, &name, &preview_in_words(chat, hub, cx), &when_, muted);
 
         // Takes the place of the marks while the pointer is on the row, so that nothing in it moves. It
         // is drawn on the colour of the row, because a long preview may run below it.
@@ -491,7 +529,7 @@ impl Sidebar {
                                     .text_color(if selected { t.selected_text } else { t.text }),
                             )
                             .child(
-                                when(fmt::row(chat.last_ts, now, cx.settings().clock_24h), if loud { t.accent_ink } else { t.text3 })
+                                when(when_, if loud { t.accent_ink } else { t.text3 })
                                     .when(loud, |el| el.font_weight(FontWeight::MEDIUM)),
                             ),
                     )
@@ -517,6 +555,8 @@ impl Sidebar {
             .role(Role::ListItem)
             .aria_label(said)
             .aria_selected(selected)
+            .aria_position_in_set(i)
+            .when(focused, |el| el.aria_active_descendant())
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
                 this.at = None;
                 // The first of the two clicks leaves the main window as it is.
@@ -562,6 +602,38 @@ mod tests {
     fn a_message_without_words_says_what_it_is() {
         assert_eq!(words(Kind::Voice, ""), "Voice message");
         assert_eq!(words(Kind::Image, "Sunset"), "Sunset");
+    }
+
+    #[test]
+    fn a_chat_is_called_by_all_that_is_seen_of_it() {
+        let chat = |unread, mentions, marked_unread, pinned| Chat {
+            jid: "1@g.us".into(),
+            name: "House".into(),
+            kind: ChatKind::Group,
+            last_ts: 0,
+            preview: None,
+            unread,
+            marked_unread,
+            mentions,
+            pinned,
+            archived: false,
+            muted_until: 0,
+            locked: false,
+            favorite: false,
+            avatar: None,
+            draft: String::new(),
+            draft_quote: None,
+            note: String::new(),
+            folders: vec![],
+            ephemeral: 0,
+            appearance: None,
+            alert: AlertRule::Default,
+        };
+        let said = |c: &Chat, muted| spoken(c, "House", "Tom: Bins out", "20:15", muted);
+        assert_eq!(said(&chat(0, 0, false, 0), false), "House, Tom: Bins out, 20:15");
+        assert_eq!(said(&chat(3, 1, false, 5), true), "House, 3 unread, you are mentioned, Tom: Bins out, 20:15, pinned, muted");
+        assert_eq!(said(&chat(0, 0, true, 0), false), "House, marked as unread, Tom: Bins out, 20:15");
+        assert_eq!(spoken(&chat(2, 0, false, 0), "House", "", "", false), "House, 2 unread");
     }
 
     #[test]

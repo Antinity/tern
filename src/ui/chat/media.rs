@@ -4,12 +4,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Div, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    AnyElement, App, AppContext, Bounds, Div, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     ObjectFit, ParentElement, Pixels, Role, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, canvas, div,
     img, prelude::FluentBuilder, px, relative, size,
 };
 
-use super::bubble::{Colors, Ctx};
+use super::bubble::{Colors, Ctx, asks_for_menu};
 use super::text;
 use crate::hub::ActiveHub;
 use crate::model::*;
@@ -231,22 +231,29 @@ fn see(ctx: &Ctx, m: &Arc<Message>, at: std::rc::Rc<std::cell::Cell<gpui::Bounds
     }
 }
 
-pub fn visual(ctx: &Ctx, m: &Arc<Message>, radius: f32, hide: bool, cx: &mut App) -> AnyElement {
+/// The line around a picture that has the keyboard, in the space it has to the edge of its bubble or to the next one.
+fn framed(ctx: &Ctx, key: &str, radius: f32, c: &Colors) -> Option<Div> {
+    (ctx.on.as_deref() == Some(key)).then(|| around(radius, 1., c.link))
+}
+
+pub fn visual(ctx: &Ctx, m: &Arc<Message>, c: &Colors, radius: f32, hide: bool, cx: &mut App) -> AnyElement {
     let media = m.detail.media.clone().unwrap_or_default();
     let (w, h) = fit(media.width, media.height);
     fetch(ctx, m, cx);
     let (at, track) = anchor();
+    let key = format!("pic-{}", m.id);
     div()
-        .id(SharedString::from(format!("pic-{}", m.id)))
+        .id(SharedString::from(key.clone()))
         .relative()
         .w(px(w))
         .max_w_full()
         .cursor_pointer()
         .role(Role::Button)
         .aria_label(format!("{} from {}", m.kind.label(), m.sender_name))
-        .tab_index(0)
+        .track_focus(&ctx.stop(&key, cx))
         .child(picture(ctx, m, w, h, radius, hide, cx))
         .child(track)
+        .children(framed(ctx, &key, radius, c))
         .children(ctx.shine(m, radius, cx).filter(|_| !hide))
         .when(!hide, |el| {
             el.children(state_on_picture(m, cx)).when(m.kind == Kind::Video && media.seconds > 0, |el| {
@@ -258,7 +265,7 @@ pub fn visual(ctx: &Ctx, m: &Arc<Message>, radius: f32, hide: bool, cx: &mut App
 }
 
 /// Up to four pictures as one, the rest counted on the last.
-pub fn album(ctx: &Ctx, list: &[Arc<Message>], radius: f32, hide: bool, cx: &mut App) -> AnyElement {
+pub fn album(ctx: &Ctx, list: &[Arc<Message>], c: &Colors, radius: f32, hide: bool, cx: &mut App) -> AnyElement {
     const W: f32 = 320.;
     const GAP: f32 = 3.;
     let half = (W - GAP) / 2.;
@@ -269,15 +276,17 @@ pub fn album(ctx: &Ctx, list: &[Arc<Message>], radius: f32, hide: bool, cx: &mut
         // A picture has a menu of its own; the last one, which stands for more, and the frame have that of all.
         let (view, one) = (ctx.view.clone().filter(|_| i < 3 || more == 0), m.clone());
         let (at, track) = anchor();
+        let (key, place) = (format!("pic-{}", m.id), at.clone());
         div()
-            .id(SharedString::from(format!("pic-{}", m.id)))
+            .id(SharedString::from(key.clone()))
             .relative()
             .cursor_pointer()
             .role(Role::Button)
             .aria_label(format!("{} {} of {}", m.kind.label(), i + 1, list.len()))
-            .tab_index(0)
+            .track_focus(&ctx.stop(&key, cx))
             .child(picture(ctx, m, w, h, radius.min(8.), hide, cx))
             .child(track)
+            .children(framed(ctx, &key, radius.min(8.), c))
             .children(ctx.shine(m, radius.min(8.), cx).filter(|_| !hide))
             .when(i == 3 && more > 0, |el| {
                 el.child(
@@ -298,10 +307,17 @@ pub fn album(ctx: &Ctx, list: &[Arc<Message>], radius: f32, hide: bool, cx: &mut
             .when(!hide && !(i == 3 && more > 0) && (m.kind != Kind::Image || path_of(m).is_none()), |el| el.children(state_on_picture(m, cx)))
             .on_click(see(ctx, m, at))
             .when_some(view, |el, view| {
+                let (view2, two) = (view.clone(), one.clone());
                 el.on_mouse_down(MouseButton::Right, move |e: &MouseDownEvent, window, cx| {
                     if !crate::ui::chat::is_choosing(&one.chat, cx) {
                         cx.stop_propagation();
                         view.update(cx, |v, cx| v.menu_of_one(&one, e.position.into(), window, cx)).ok();
+                    }
+                })
+                .on_key_down(move |e: &KeyDownEvent, window, cx| {
+                    if asks_for_menu(e) && !crate::ui::chat::is_choosing(&two.chat, cx) {
+                        cx.stop_propagation();
+                        view2.update(cx, |v, cx| v.menu_of_one(&two, place.get().into(), window, cx)).ok();
                     }
                 })
             })
@@ -354,6 +370,7 @@ fn round_play(id: String, playing: bool, loading: bool, missing: bool, c: &Color
         .size(38., 18.)
         .fill(c.accent)
         .color(c.on_accent)
+        .ring(c.link)
         .on_click(move |_, window, cx| f(window, cx))
         .into_any_element()
 }
@@ -471,6 +488,7 @@ pub fn speed_chip(id: String, speed: f32, ink: Hsla, bg: Hsla) -> AnyElement {
         .text_color(ink)
         .cursor_pointer()
         .tab_index(0)
+        .focus_visible(ring(ink))
         .role(Role::Button)
         .aria_label(format!("Playing at {speed} times the speed"))
         .tooltip(tip("Change speed", None))
@@ -566,6 +584,7 @@ pub fn document(ctx: &Ctx, m: &Arc<Message>, c: &Colors, hide: bool, cx: &mut Ap
         .cursor_pointer()
         .hover(|s| s.bg(c.quiet.opacity(0.17)))
         .tab_index(0)
+        .focus_visible(ring(c.link))
         .role(Role::Button)
         .aria_label(format!("{} {name}", if media.path.is_some() { "Open" } else { "Download" }))
         .child(div().size(px(40.)).flex_none().rounded(px(8.)).bg(tint.opacity(0.16)).flex().items_center().justify_center().child(icon(glyph, 24., tint)))
@@ -628,7 +647,7 @@ fn act(id: String, label: &'static str, c: &Colors, f: impl Fn(&mut Window, &mut
         .cursor_pointer()
         .hover(move |s| s.bg(wash))
         .tab_index(0)
-        .focus_visible(move |s| s.border_color(ink))
+        .focus_visible(ring(ink))
         .role(Role::Button)
         .aria_label(label)
         .child(label)
@@ -794,6 +813,7 @@ pub fn poll(ctx: &Ctx, m: &Arc<Message>, c: &Colors, hide: bool, mut window: Opt
             };
             let (msg, choice) = (m.clone(), vote(&mine, option, p.selectable));
             let live = ctx.view.is_some();
+            let said = format!("{option}, {}{}", fmt::plural(count, "vote"), if closed && on { ", yours" } else { "" });
             col()
                 .id(SharedString::from(format!("option-{}-{i}", m.id)))
                 .gap(px(5.))
@@ -801,9 +821,16 @@ pub fn poll(ctx: &Ctx, m: &Arc<Message>, c: &Colors, hide: bool, mut window: Opt
                 .px(px(6.))
                 .mx(px(-6.))
                 .rounded(px(8.))
-                .aria_label(format!("{option}, {}", fmt::plural(count, "vote")))
-                .when(!closed, |el| {
-                    el.cursor_pointer().hover(|s| s.bg(c.quiet.opacity(0.1))).tab_index(0).role(if many { Role::CheckBox } else { Role::RadioButton })
+                .map(|el| match closed {
+                    true => el.role(Role::Label).aria_value(said),
+                    false => el
+                        .cursor_pointer()
+                        .hover(|s| s.bg(c.quiet.opacity(0.1)))
+                        .tab_index(0)
+                        .focus_visible(ring(c.link))
+                        .role(if many { Role::CheckBox } else { Role::RadioButton })
+                        .aria_toggled(on.into())
+                        .aria_label(said),
                 })
                 .when(named, |el| el.tooltip(tip_of(names, None)))
                 .child(

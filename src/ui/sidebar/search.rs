@@ -132,6 +132,16 @@ impl Search {
     }
 }
 
+/// The words of a message that was found: around the match, or the name of its file, or what it is.
+fn found_in(m: &Message, query: &str) -> String {
+    let text = name_mentions(&m.text, &m.detail.mentions);
+    match m.detail.media.as_ref().filter(|_| text.trim().is_empty()) {
+        Some(f) if !f.file_name.is_empty() => f.file_name.clone(),
+        _ if text.trim().is_empty() => m.kind.label().to_owned(),
+        _ => excerpt(&clean(&text), query),
+    }
+}
+
 /// The digits of something that can only be a phone number.
 pub fn number_in(query: &str) -> Option<String> {
     let query = query.trim();
@@ -377,7 +387,7 @@ impl Sidebar {
                 // The icon stands before the label, so both are added here.
                 chip(label, "", on, cx)
                     .when_some(stops.next(), |el, stop| el.track_focus(stop))
-                    .aria_label(label)
+                    .aria_label(format!("Only {}", label.to_lowercase()))
                     .child(icon(glyph, 14., ink))
                     .child(label)
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -419,15 +429,61 @@ impl Sidebar {
                     el.child(row().h(px(second)).gap(px(4.)).text_size(px(13.)).line_height(px(second)).text_color(t.text2).child(b))
                 }),
         );
-        frame(&look, selected, self.marked() == Some(i), "chat", inner)
+        let on = self.marked() == Some(i);
+        frame(&look, selected, on, "chat", inner)
             .id(("hit", i))
             .cursor_pointer()
             .role(Role::ListItem)
-            .aria_selected(self.at == Some(i))
+            .aria_label(self.hit_in_words(i, cx))
+            .aria_selected(on)
+            .aria_position_in_set(i)
+            .when(on, |el| el.aria_active_descendant())
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.at = Some(i);
                 this.open_hit(i, window, cx)
             }))
+    }
+
+    /// What a result is called for a screen reader.
+    fn hit_in_words(&self, i: usize, cx: &App) -> String {
+        let s = &self.search;
+        let h24 = cx.settings().clock_24h;
+        match s.hits.get(i) {
+            Some(Hit::Chat(n) | Hit::Channel(n)) => s.chats.get(*n).map_or_else(String::new, |c| {
+                let kind = if c.is_channel() { ", channel" } else { "" };
+                let new = if c.unread > 0 { format!(", {} unread", fmt::badge(c.unread)) } else { String::new() };
+                format!("{}{kind}{new}", private(&c.name, cx))
+            }),
+            Some(Hit::Contact(n)) => s.people.get(*n).map_or_else(String::new, |p| format!("{}, not in your chats yet", private(&p.name, cx))),
+            Some(Hit::Number(d)) => {
+                let what = match () {
+                    _ if s.unknown.as_ref() == Some(d) => "this number is not on WhatsApp",
+                    _ if s.asking.as_ref() == Some(d) => "looking it up",
+                    _ => "not in your chats yet",
+                };
+                format!("Message {}, {what}", phone_label(&format!("{d}@s.whatsapp.net")))
+            }
+            Some(Hit::Message(n)) => s.messages.get(*n).map_or_else(String::new, |m| {
+                let place = private(&cx.hub().read(cx).name(&m.chat), cx);
+                let who = if m.from_me { "you" } else { &m.sender_name };
+                let who = if m.is_post() { format!("Post in the channel {place}") } else { format!("Message in {place} from {}", private(who, cx)) };
+                format!("{who}: {}, {}", private(&found_in(m, &s.query), cx), fmt::row(m.ts, now(), h24))
+            }),
+            Some(Hit::More) => "Show more messages".into(),
+            None => String::new(),
+        }
+    }
+
+    /// What has been found, or the result the arrows are on.
+    pub(super) fn found_in_words(&self, cx: &App) -> String {
+        let s = &self.search;
+        match self.at {
+            Some(at) => self.hit_in_words(at, cx),
+            None if s.busy => String::new(),
+            None if s.failed => "The search did not work".into(),
+            None if s.hits.is_empty() => "No results".into(),
+            None => format!("{}{}", fmt::plural(s.hits.iter().filter(|h| **h != Hit::More).count(), "result"), if s.more { " and more" } else { "" }),
+        }
     }
 
     fn hit(&self, i: usize, hit: &Hit, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -454,7 +510,6 @@ impl Sidebar {
                 let name = mark(&c.name, cx);
                 Some(
                     self.result(i, face, name, Some(time), Some(line(kit::words(about)).into_any_element()), selected, cx)
-                        .aria_label(private(&c.name, cx))
                         .on_mouse_down(MouseButton::Right, move |e: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
                             let channel = cx.hub().read(cx).channel(&menu.jid).cloned();
@@ -470,10 +525,10 @@ impl Sidebar {
                 let about = if p.about.is_empty() { phone_label(&p.jid) } else { p.about.clone() };
                 let below = line(shown(&about, cx)).into_any_element();
                 let name = mark(&p.name, cx);
-                Some(self.result(i, face, name, None, Some(below), false, cx).aria_label(private(&p.name, cx)).into_any_element())
+                Some(self.result(i, face, name, None, Some(below), false, cx).into_any_element())
             }
             Hit::Number(d) => {
-                let label = phone_label(&format!("{d}@s.whatsapp.net"));
+                let title = format!("Message {}", phone_label(&format!("{d}@s.whatsapp.net")));
                 let asking = s.asking.as_ref() == Some(d);
                 let face = div()
                     .size(px(size))
@@ -492,12 +547,7 @@ impl Sidebar {
                 } else {
                     line("Not in your chats yet")
                 };
-                let title = format!("Message {label}");
-                Some(
-                    self.result(i, face, SharedString::from(title.clone()).into_any_element(), None, Some(below.into_any_element()), false, cx)
-                        .aria_label(title)
-                        .into_any_element(),
-                )
+                Some(self.result(i, face, SharedString::from(title).into_any_element(), None, Some(below.into_any_element()), false, cx).into_any_element())
             }
             Hit::Message(n) => {
                 let m = s.messages.get(*n)?;
@@ -512,12 +562,7 @@ impl Sidebar {
                     false if m.chat.ends_with("@g.us") => Some(format!("{}:", private(first_name(&m.sender_name), cx))),
                     false => None,
                 };
-                let text = name_mentions(&m.text, &m.detail.mentions);
-                let text = match m.detail.media.as_ref().filter(|_| text.trim().is_empty()) {
-                    Some(f) if !f.file_name.is_empty() => f.file_name.clone(),
-                    _ if text.trim().is_empty() => m.kind.label().to_owned(),
-                    _ => excerpt(&clean(&text), &s.query),
-                };
+                let text = found_in(m, &s.query);
                 let below = row()
                     .min_w_0()
                     .gap(px(4.))
@@ -527,16 +572,17 @@ impl Sidebar {
                     .into_any_element();
                 let time = fmt::row(m.ts, now(), cx.settings().clock_24h);
                 let title = private(&name, cx);
-                let (label, said) = match m.is_post() {
+                let label = match m.is_post() {
                     // Not from anybody I write with.
-                    true => (row().gap(px(5.)).child(icon("megaphone-fill", 14., t.text3)).child(line(kit::words(title.clone()))).into_any_element(), "Post in the channel"),
-                    false => (kit::words(title.clone()).into_any_element(), "Message in"),
+                    true => row().gap(px(5.)).child(icon("megaphone-fill", 14., t.text3)).child(line(kit::words(title))).into_any_element(),
+                    false => kit::words(title).into_any_element(),
                 };
-                Some(self.result(i, face, label, Some(time), Some(below), false, cx).aria_label(format!("{said} {title}")).into_any_element())
+                Some(self.result(i, face, label, Some(time), Some(below), false, cx).into_any_element())
             }
             Hit::More => {
                 let shown = fmt::thousands(s.messages.len());
-                let ring = if self.marked() == Some(i) { t.accent } else { gpui::transparent_black() };
+                let on = self.marked() == Some(i);
+                let ring = if on { t.accent } else { gpui::transparent_black() };
                 Some(
                     row()
                         .id(("hit", i))
@@ -552,7 +598,8 @@ impl Sidebar {
                         .hover(move |s| s.bg(t.hover))
                         .active(move |s| s.bg(t.press))
                         .role(Role::Button)
-                        .aria_label("Show more messages")
+                        .aria_label(self.hit_in_words(i, cx))
+                        .when(on, |el| el.aria_active_descendant())
                         .child(grow().child(hint(format!("These are the newest {shown}"), cx)))
                         .child(if s.busy {
                             spinner(15., t.accent_ink, cx)
@@ -598,8 +645,10 @@ impl Sidebar {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&s.scroll)
+            .track_focus(&self.focus)
             .role(Role::List)
             .aria_label("Search results")
+            .aria_size_of_set(s.hits.len())
             .pb(px(8.))
             .children(out)
             .into_any_element()

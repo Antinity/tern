@@ -310,7 +310,7 @@ impl Render for Quick {
         let t = look.t.clone();
         let mine = self.message.reactions.iter().find(|r| r.from_me).map(|r| r.emoji.clone());
         let list = cx.settings().quick_reactions.clone();
-        surface(&look).track_focus(&self.focus).child(
+        surface(&look).id("react").track_focus(&self.focus).role(Role::Dialog).aria_label("React").child(
             row()
                 .p(px(4.))
                 .gap(px(2.))
@@ -333,9 +333,10 @@ impl Render for Quick {
                         .hover(|s| s.bg(t.hover))
                         .active(|s| s.bg(t.press))
                         .tab_index(0)
-                        .focus_visible(|s| s.border_color(t.accent))
+                        .focus_visible(ring(t.accent_ink))
                         .role(Role::Button)
                         .aria_label(format!("React with {e}"))
+                        .aria_toggled(on.into())
                         .child(e)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             bubble::react(&this.message, &pick, cx);
@@ -343,25 +344,23 @@ impl Render for Quick {
                         }))
                 }))
                 .child(icon_button("more-emoji", "plus", "More emoji").round().size(36., 18.).on_click(cx.listener(|this, _, window, cx| {
-                    let (m, at) = (this.message.clone(), this.at);
-                    let picker = cx.new(|cx| Picker::new(false, window, cx));
-                    cx.subscribe(&picker, move |_, _, picked: &Picked, cx| {
-                        if let Picked::Emoji(e) = picked {
-                            bubble::react(&m, e, cx)
-                        }
-                    })
-                    .detach();
                     cx.emit(DismissEvent);
-                    // The subscription lives in this view, so the picker keeps the view alive.
-                    let this = cx.entity();
-                    cx.observe_release(&picker, move |_, _, _| {
-                        let _alive = &this;
-                    })
-                    .detach();
-                    nav::popover(picker, at, window, cx);
+                    all_reactions(this.message.clone(), this.at, window, cx)
                 }))),
         )
     }
+}
+
+/// Every emoji there is to react with, beside what they were asked from.
+fn all_reactions(m: Arc<Message>, at: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    let picker = cx.new(|cx| Picker::new(false, window, cx));
+    cx.subscribe(&picker, move |_, picked: &Picked, cx| {
+        if let Picked::Emoji(e) = picked {
+            bubble::react(&m, e, cx)
+        }
+    })
+    .detach();
+    nav::popover(picker, at, window, cx);
 }
 
 // ---- the conversation ---------------------------------------------------------------------------
@@ -866,11 +865,85 @@ impl Conversation {
         self.scrolled(top..top + seen.len(), cx);
     }
 
-    /// Keys that nothing with the keyboard has used: Page Up and Down, and Ctrl with Home or End, move the
-    /// conversation. Whoever types a letter on a message or a button means to write.
+    /// Between which heights the messages can be seen.
+    fn in_view(&self) -> (f32, f32) {
+        let view = self.list.viewport_bounds();
+        (view.top().into(), self.glide.borrow().end().unwrap_or(view.bottom().into()))
+    }
+
+    /// The message a row stands for.
+    fn message_of(&self, row: usize) -> Option<&Arc<Message>> {
+        match self.rows.get(row)? {
+            Row::Msg { at, count, .. } => self.msgs.get(at + count - 1),
+            _ => None,
+        }
+    }
+
+    /// The row on screen that has the keyboard, or has something in it that does.
+    fn row_in_use(&self, window: &Window, cx: &App) -> Option<usize> {
+        let stops = self.ctx.stops.borrow();
+        let on = |row: &usize| self.message_of(*row).and_then(|m| stops.get(&m.id)).is_some_and(|stop| stop.contains_focused(window, cx));
+        self.glide.borrow().seen(self.list.viewport_bounds()).find(on)
+    }
+
+    /// Takes the keyboard to the message above or below. From one that is higher than the window the rest is shown
+    /// first; and where it is on none, because that has been scrolled away, it begins with what is on screen. False
+    /// when the keyboard is nowhere near: the arrows belong to the message field and to every other field.
+    fn walk(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let now = self.row_in_use(window, cx);
+        if now.is_none() && !self.focus.is_focused(window) {
+            return false;
+        }
+        let (above, below) = self.in_view();
+        let place = |row: usize| self.glide.borrow().place(row);
+        let hidden = now.and_then(place).map_or(0., |(top, bottom)| if down { bottom - below } else { above - top });
+        if hidden > 1. {
+            let by = hidden.min((below - above) * STEP);
+            self.nudge(px(if down { by } else { -by }), self.list.viewport_bounds(), cx);
+            return true;
+        }
+        let next = match now {
+            Some(row) => next_message(&self.rows, Some(row), down),
+            None => {
+                let whole = |row: &usize| self.message_of(*row).is_some() && place(*row).is_some_and(|(top, bottom)| top >= above - 1. && bottom <= below + 1.);
+                let mut seen = self.glide.borrow().seen(self.list.viewport_bounds());
+                if down { seen.find(whole) } else { seen.rfind(whole) }
+            }
+        };
+        if let Some((row, id)) = next.and_then(|row| Some((row, self.message_of(row)?.id.clone()))) {
+            self.bring(row, down, cx);
+            self.ctx.stop(&id, cx).focus(window, cx);
+        }
+        true
+    }
+
+    /// Scrolls no further than it takes to have a message in sight, or its beginning when it is higher than that.
+    fn bring(&mut self, row: usize, from_above: bool, cx: &mut Context<Self>) {
+        let (above, below) = self.in_view();
+        let place = |row: usize| self.glide.borrow().place(row);
+        let first = if from_above { row } else { with_heading(&self.rows, row) };
+        let seen = place(row).zip(place(first)).is_some_and(|((_, bottom), (top, _))| top >= above - 1. && bottom <= below + 1.);
+        if seen {
+            return;
+        }
+        let high = place(row).map(|(top, bottom)| bottom - top).or_else(|| self.list.bounds_for_item(row).map(|b| b.size.height.into()));
+        if from_above && high.is_some_and(|high| high <= below - above) {
+            self.list.scroll_to_reveal_item(row);
+        } else {
+            // More than a day and a line above a message may be too much to have both in sight.
+            let whole = high.is_some_and(|high| high + 120. <= below - above);
+            self.list.scroll_to(ListOffset { item_ix: if whole { first } else { row }, offset_in_item: px(0.) });
+        }
+        let (top, rows) = (self.list.logical_scroll_top().item_ix, self.glide.borrow().seen(self.list.viewport_bounds()).len());
+        self.scrolled(top..top + rows, cx);
+    }
+
+    /// Keys that nothing with the keyboard has used: the arrows go from message to message, Page Up and Down, and
+    /// Ctrl with Home or End, move the conversation. Whoever types a letter on a message or a button means to write.
     fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
         match (k.key.as_str(), k.modifiers.control) {
+            (key @ ("up" | "down"), _) if !k.modifiers.modified() && self.walk(key == "down", window, cx) => {}
             ("pageup", false) => self.page(false, cx),
             ("pagedown", false) => self.page(true, cx),
             ("home", true) => self.go_to_start(cx),
@@ -1075,6 +1148,11 @@ impl Conversation {
             self.end_search(window, cx);
             return true;
         }
+        // From a message back to writing, before anything is given up there.
+        if self.ctx.on.is_some() && !self.composer.read(cx).is_closed(cx) {
+            self.focus_composer(window, cx);
+            return true;
+        }
         self.composer.update(cx, |c, cx| c.escape(window, cx))
     }
 
@@ -1136,12 +1214,11 @@ impl Conversation {
         let to_forward: Vec<String> = all.iter().map(|m| m.id.clone()).collect();
         let (chat, last, view) = (m.chat.clone(), m.clone(), cx.entity().downgrade());
         let starred = all.iter().all(|m| m.starred);
-        let pictures = all.iter().all(|m| m.kind == Kind::Image);
         let (to_star, to_choose, to_delete) = (to_forward.clone(), m.id.clone(), all.clone());
         let (view2, chat2) = (view.clone(), chat.clone());
         let can = can(m, self.ctx.group);
         let menu = Menu::new()
-            .label(if pictures { fmt::plural(all.len(), "photo") } else { format!("{} photos and videos", all.len()) })
+            .label(bubble::in_album(&all))
             .when(can.reply, |menu| {
                 menu.item("arrow-bend-up-left", "Reply", move |window, cx| {
                     view.update(cx, |v, cx| v.reply(&last, window, cx)).ok();
@@ -1200,11 +1277,12 @@ impl Conversation {
         let author = m.sender.clone();
         let menu = Menu::new()
             .when(live, |menu| {
-                let m = m.clone();
-                menu.emoji(quick, mine, move |e, _, cx| {
+                let (m, all) = (m.clone(), m.clone());
+                let pick = move |e: SharedString, _: &mut Window, cx: &mut App| {
                     let c = Command::React { chat: m.chat.clone(), id: m.id.clone(), emoji: e.to_string() };
                     cx.hub().read(cx).send(c)
-                })
+                };
+                menu.emoji(quick, mine, pick, move |window, cx| all_reactions(all.clone(), at.bounds(), window, cx))
             })
             .when(can.reply, |menu| menu.item("arrow-bend-up-left", "Reply", on_view(|v, m, window, cx| v.reply(m, window, cx))))
             .when(can.reply_privately, |menu| menu.item("chat-circle", "Message privately", move |window, cx| nav::open_chat(author.clone(), window, cx)))
@@ -1297,7 +1375,6 @@ impl Conversation {
         let quiet = muted && !self.is_channel();
         let (jid, jid2) = (self.jid.clone(), self.jid.clone());
         let hover = t.hover;
-        let accent = t.accent;
         let calls = chat.as_ref().is_none_or(|c| matches!(c.kind, ChatKind::Direct | ChatKind::Group)) && !cx.hub().read(cx).is_me(&self.jid);
         let call = |video: bool| {
             let jid = self.jid.clone();
@@ -1336,7 +1413,7 @@ impl Conversation {
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover))
                         .tab_index(0)
-                        .focus_visible(move |s| s.border_color(accent))
+                        .focus_visible(ring(t.accent_ink))
                         .role(Role::Button)
                         .aria_label(format!("{name}, chat info"))
                         .child(avatar(&self.jid, &name, chat.as_ref().and_then(|c| c.avatar.as_deref()), 38.).online(online, t.panel))
@@ -1394,9 +1471,9 @@ impl Conversation {
                 .cursor_pointer()
                 .hover(|s| s.bg(t.hover))
                 .tab_index(0)
-                .focus_visible(|s| s.border_color(t.accent))
+                .focus_visible(ring(t.accent_ink))
                 .role(Role::Button)
-                .aria_label("Go to the pinned message")
+                .aria_label(format!("Go to the pinned message: {}", private(&text, cx)))
                 .child(col().gap(px(2.)).children((0..n.min(4)).map(|i| {
                     let on = i == at.min(3);
                     div().w(px(2.5)).h(px((22. - 2. * (n.min(4) - 1) as f32) / n.min(4) as f32)).rounded(px(2.)).bg(if on { t.accent } else { t.text.opacity(0.2) })
@@ -1453,7 +1530,7 @@ impl Conversation {
                 .hover(|s| s.opacity(0.92))
                 .active(|s| s.opacity(0.84))
                 .tab_index(0)
-                .focus_visible(move |s| s.border_color(ink))
+                .focus_visible(ring(ink))
                 .role(Role::Button)
                 .aria_label(format!("{line}, return to the call"))
                 .child(icon("phone-fill", 14., ink))
@@ -1476,6 +1553,8 @@ impl Conversation {
             (Connection::Offline(_), _) => ("You are offline. Messages are sent when the connection is back.".to_owned(), false, t.warning),
             _ => ("This computer is not linked to a phone".to_owned(), false, t.warning),
         };
+        // How much has come is not worth hearing every time it changes.
+        let said = if busy { text.split(',').next().unwrap_or_default().to_owned() } else { text.clone() };
         Some(
             row()
                 .flex_none()
@@ -1488,7 +1567,7 @@ impl Conversation {
                 .text_size(px(12.))
                 .text_color(ink)
                 .child(if busy { spinner(12., ink, cx) } else { icon("warning-circle", 13., ink).into_any_element() })
-                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text))
+                .child(aloud(read("connection", said), false).min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text))
                 .into_any_element(),
         )
     }
@@ -1583,14 +1662,15 @@ impl Conversation {
                 }
             }
             Row::Day(ts) => {
-                let (day, ring) = (chip(fmt::day(ts, now())).px(px(11.)).py(px(3.)).id(("day", ts as u64)), t.accent);
-                let day = self.day_chip(day, ts, cx).tab_index(0).focus_visible(move |s| s.border_color(ring));
+                let day = chip(fmt::day(ts, now())).px(px(11.)).py(px(3.)).id(("day", ts as u64));
+                let day = self.day_chip(day, ts, cx).tab_index(0).focus_visible(ring(t.accent_ink));
                 row().w_full().justify_center().pt(px(14.)).pb(px(4.)).child(day).into_any_element()
             }
             Row::Unread(n) => {
                 // On a chip like the days, because nobody knows what the wallpaper behind it is like.
                 let ink = crate::theme::readable(t.accent, over(t.other.opacity(0.92), t.chat), 4.5);
                 let line = || div().flex_1().h(px(1.)).bg(t.accent.opacity(0.35));
+                let text = fmt::plural(n, if self.is_channel() { "new post" } else { "unread message" });
                 row()
                     .w_full()
                     .pt(px(14.))
@@ -1598,19 +1678,20 @@ impl Conversation {
                     .px(px(GUTTER))
                     .gap(px(12.))
                     .child(line())
-                    .child(chip(fmt::plural(n, if self.is_channel() { "new post" } else { "unread message" })).font_weight(FontWeight::SEMIBOLD).text_color(ink))
+                    .child(chip(text.clone()).font_weight(FontWeight::SEMIBOLD).text_color(ink).id("unread").role(Role::Label).aria_value(text))
                     .child(line())
                     .into_any_element()
             }
             Row::Notice(at) => {
                 let m = &self.msgs[at];
+                let text = private(&crate::store::name_mentions(&m.text, &m.detail.mentions), cx);
                 row()
                     .w_full()
                     .justify_center()
                     .px(px(GUTTER))
                     .pt(px(8.))
                     .pb(px(pad))
-                    .child(chip(private(&crate::store::name_mentions(&m.text, &m.detail.mentions), cx)).font_weight(FontWeight::NORMAL).text_center().max_w(px(460.)).min_w_0())
+                    .child(chip(text.clone()).font_weight(FontWeight::NORMAL).text_center().max_w(px(460.)).min_w_0().id(SharedString::from(m.id.clone())).role(Role::Label).aria_value(text))
                     .into_any_element()
             }
             Row::Msg { at, count, first, last } => {
@@ -1639,6 +1720,23 @@ impl Conversation {
             }
         }
     }
+}
+
+/// The next message above or below a row, or the first one from that end when there is no row to begin with.
+fn next_message(rows: &[Row], from: Option<usize>, down: bool) -> Option<usize> {
+    let is = |i: &usize| matches!(rows[*i], Row::Msg { .. });
+    match (from, down) {
+        (Some(i), true) => (i + 1..rows.len()).find(is),
+        (Some(i), false) => (0..i).rev().find(is),
+        (None, true) => (0..rows.len()).find(is),
+        (None, false) => (0..rows.len()).rev().find(is),
+    }
+}
+/// The row to show a message from: the day or the unread line right above it comes along, because the keyboard
+/// never stands on that.
+fn with_heading(rows: &[Row], row: usize) -> usize {
+    let above = rows[..row].iter().rev().take_while(|r| matches!(r, Row::Top | Row::Day(_) | Row::Unread(_))).count();
+    row - above
 }
 
 /// How long the clock of a call stays right, once it runs.
@@ -1772,6 +1870,9 @@ impl Render for Conversation {
             cx.defer_in(window, |this, window, cx| this.choose(None, window, cx));
         }
         self.ctx.marks = gpui_base::motion::Presence::new("marks", self.chosen.is_some()).transition(look.transition(180)).sample(window, cx).progress;
+        // The one the keyboard is on has a line around it, but not when a click has put it there.
+        let on = self.ctx.stops.borrow().iter().find(|(_, stop)| stop.is_focused(window)).map(|(key, _)| key.clone());
+        (self.ctx.on, self.ctx.heard) = (on.filter(|_| window.last_input_was_keyboard()), window.is_a11y_active());
         // The box goes by the frame that is on screen, whose places are then forgotten for those of this one.
         self.follow_band(window, cx);
         self.ctx.drawn.take();
@@ -1808,7 +1909,7 @@ impl Render for Conversation {
             .w_full()
             .overflow_hidden()
             .child(wallpaper::paper(&look))
-            .child(motion::enter(div().size_full().child(messages), SharedString::from(format!("open-{}-{}", self.jid, self.opened)), look.a.motion.chat_open, 1., 200, &look))
+            .child(motion::enter(div().id("messages").role(Role::List).aria_label("Messages").size_full().child(messages), SharedString::from(format!("open-{}-{}", self.jid, self.opened)), look.a.motion.chat_open, 1., 200, &look))
             .when(!self.msgs.is_empty(), |el| el.child(self.sheet(&look, cx)))
             .when_some(day.filter(|_| away), |el, ts| {
                 let chip = div().id("day-now").px(px(11.)).py(px(3.)).rounded(px(13.)).bg(over(t.other.opacity(0.95), t.chat)).shadow_md().text_size(px(12.)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).text_color(t.text2).child(fmt::day(ts, now()));
@@ -1858,7 +1959,12 @@ impl Render for Conversation {
         let washes: Vec<_> = self.call_strip(&look, cx).into_iter().chain(self.connection(&look, cx)).collect();
         let strips: Vec<_> = [self.search_bar(&look, cx), self.player(&look, cx), self.pinned(&look, cx)].into_iter().flatten().collect();
         let after = !washes.is_empty();
+        // It has the keyboard itself while messages are being selected, and once the one that had it is out of sight.
+        let called = format!("Conversation with {}", private(&cx.hub().read(cx).name(&self.jid), cx));
         col()
+            .id("conversation")
+            .role(Role::Group)
+            .aria_label(called)
             .size_full()
             .min_w_0()
             .bg(t.chat)
@@ -1960,6 +2066,18 @@ mod tests {
                 msg(4, true, true),
             ]
         );
+    }
+
+    #[test]
+    fn arrows_go_from_message_to_message() {
+        let msg = |at| Row::Msg { at, count: 1, first: true, last: true };
+        let rows = [Row::Top, Row::Day(1), msg(0), Row::Notice(1), Row::Notice(2), msg(3), Row::Day(9), Row::Unread(1), msg(4)];
+        let next = |from, down| next_message(&rows, from, down);
+        assert_eq!((next(Some(2), true), next(Some(5), true), next(Some(8), true)), (Some(5), Some(8), None));
+        assert_eq!((next(Some(8), false), next(Some(5), false), next(Some(2), false)), (Some(5), Some(2), None));
+        assert_eq!((next(None, true), next(None, false), next_message(&[Row::Top], None, true)), (Some(2), Some(8), None));
+        // A day and the unread line come along, a notice can be further away.
+        assert_eq!((with_heading(&rows, 2), with_heading(&rows, 8), with_heading(&rows, 5)), (0, 6, 5));
     }
 
     #[test]

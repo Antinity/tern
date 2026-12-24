@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Background, Bounds, ClickEvent, Div, FontWeight, Hsla, Image, ImageFormat, InteractiveElement, IntoElement,
+    AnyElement, App, Background, Bounds, ClickEvent, Div, FocusHandle, FontWeight, Hsla, Image, ImageFormat, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit, ParentElement, Pixels, Role, SharedString, Stateful,
     StatefulInteractiveElement, Styled, StyledImage, WeakEntity, Window, canvas, div, img, prelude::FluentBuilder, px, relative,
 };
@@ -20,7 +20,7 @@ use super::{Conversation, media, outline};
 use crate::hub::ActiveHub;
 use crate::model::*;
 use crate::settings::{ActiveSettings, DoubleClick};
-use crate::theme::{AvatarIn, BubbleShape, Look, ReactionPlace, Side, Ticks, TimePlace, contrast};
+use crate::theme::{AvatarIn, BubbleShape, Look, ReactionPlace, Side, Ticks, TimePlace, contrast, readable};
 use crate::ui::info::Page;
 use crate::ui::kit::*;
 use crate::ui::{fmt, nav};
@@ -62,6 +62,12 @@ pub struct Ctx {
     pub drawn: Rc<RefCell<Drawn>>,
     /// How far the marks for selecting have come in: 0 away, 1 in their place.
     pub marks: f32,
+    /// The stops of the keyboard on messages, by their ids, and on the pictures in them.
+    pub stops: Shared<String, FocusHandle>,
+    /// The one of them that has the keyboard, when that is to be seen.
+    pub on: Option<String>,
+    /// A screen reader is there. Nobody else needs the names of messages, which have to be put together.
+    pub heard: bool,
 }
 
 impl Ctx {
@@ -79,7 +85,22 @@ impl Ctx {
             asked: Rc::default(),
             drawn: Rc::default(),
             marks: 0.,
+            stops: Rc::default(),
+            on: None,
+            heard: false,
         }
+    }
+    pub fn stop(&self, key: &str, cx: &App) -> FocusHandle {
+        if let Some(known) = self.stops.borrow().get(key) {
+            return known.clone();
+        }
+        let new = cx.focus_handle().tab_index(0).tab_stop(true);
+        self.stops.borrow_mut().insert(key.to_owned(), new.clone());
+        new
+    }
+    /// The accent as it can be seen on the paper.
+    fn line(&self) -> Hsla {
+        readable(self.look.t.accent, self.look.t.chat, 4.5)
     }
     /// Tells the glass above, if there is any, that a picture is here.
     pub fn shine(&self, m: &Message, radius: f32, cx: &App) -> Option<impl IntoElement + use<>> {
@@ -255,6 +276,22 @@ pub fn corners(shape: BubbleShape, r: f32, right: bool, first: bool, last: bool)
 
 // ---- time and status ---------------------------------------------------------------------------
 
+/// "4 photos", "3 photos and videos".
+pub fn in_album(album: &[Arc<Message>]) -> String {
+    if album.iter().all(|m| m.kind == Kind::Image) { fmt::plural(album.len(), "photo") } else { format!("{} photos and videos", album.len()) }
+}
+
+/// How far a message of mine got, in a word.
+fn progress(status: Delivery) -> &'static str {
+    match status {
+        Delivery::Failed => "Not sent",
+        Delivery::Pending => "Sending",
+        Delivery::Sent => "Sent",
+        Delivery::Delivered => "Delivered",
+        Delivery::Read | Delivery::Played => "Read",
+    }
+}
+
 fn ticks(m: &Message, look: &Look, c: &Colors) -> Option<AnyElement> {
     if !m.from_me || matches!(m.kind, Kind::Call | Kind::Notice) {
         return None;
@@ -262,13 +299,6 @@ fn ticks(m: &Message, look: &Look, c: &Colors) -> Option<AnyElement> {
     let read = m.status >= Delivery::Read;
     let ink = if read { c.read } else { c.quiet };
     let glyph = |name: &str, ink| icon(name, 14., ink).into_any_element();
-    let word = match m.status {
-        Delivery::Failed => "Not sent",
-        Delivery::Pending => "Sending",
-        Delivery::Sent => "Sent",
-        Delivery::Delivered => "Delivered",
-        _ => "Read",
-    };
     // Trouble is always shown, whatever the style.
     if m.status == Delivery::Failed {
         return Some(glyph("warning-circle-fill", c.danger));
@@ -278,7 +308,7 @@ fn ticks(m: &Message, look: &Look, c: &Colors) -> Option<AnyElement> {
     }
     Some(match look.a.ticks {
         Ticks::Hidden => return None,
-        Ticks::Words => div().text_color(ink).child(word).into_any_element(),
+        Ticks::Words => div().text_color(ink).child(progress(m.status)).into_any_element(),
         Ticks::Checks => glyph(if m.status == Delivery::Sent { "check-bold" } else { "checks-bold" }, ink),
         Ticks::Circles => {
             let one = |filled: bool, shift: f32| {
@@ -365,9 +395,36 @@ fn meta(ctx: &Ctx, m: &Arc<Message>, c: &Colors, with_ticks: bool, cx: &App) -> 
 
 /// What a message says in one line, for quotes and the pinned bar.
 pub fn summary(kind: Kind, text: &str) -> String {
-    let flat = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
-    let flat = text::parse(&flat, &[]).into_iter().map(|b| b.text).collect::<Vec<_>>().join(" ");
+    let flat = flat(text);
     if flat.is_empty() { kind.label().to_owned() } else { text::shorten(&flat, 240).to_owned() }
+}
+/// The words of a message without their formatting, in one line.
+fn flat(text: &str) -> String {
+    let flat = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
+    text::parse(&flat, &[]).into_iter().map(|b| b.text).collect::<Vec<_>>().join(" ")
+}
+
+/// A message as it is said: from whom, the whole of it, when, and how far one of mine got. `album` are the
+/// pictures it stands for.
+pub fn spoken(m: &Message, album: &[Arc<Message>], now: i64, h24: bool) -> String {
+    let who = if m.from_me { "You" } else { &m.sender_name };
+    let text = flat(&crate::store::name_mentions(&m.text, &m.detail.mentions));
+    let media = m.detail.media.as_ref();
+    let about = match (m.kind, media) {
+        (Kind::Voice | Kind::Audio | Kind::Video, Some(x)) if x.seconds > 0 => clock(x.seconds),
+        (Kind::Document, Some(x)) => x.file_name.clone(),
+        _ => String::new(),
+    };
+    let what = match (m.deleted, m.kind) {
+        (true, _) => ["deleted message", text.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", "),
+        _ if !album.is_empty() => in_album(album),
+        // What stands for a call or for what cannot be read is a sentence already.
+        (_, Kind::Text | Kind::Call | Kind::Unsupported | Kind::Notice) if !text.is_empty() => text,
+        (_, kind) => [kind.label(), about.as_str(), text.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", "),
+    };
+    let when = if super::same_day(m.ts, now) { fmt::time(m.ts, h24) } else { fmt::moment(m.ts, now, h24) };
+    let far = if m.from_me && !m.is_post() && m.kind != Kind::Call { format!(", {}", progress(m.status)) } else { String::new() };
+    format!("{who}: {what}, {when}{far}")
 }
 
 fn quote(ctx: &Ctx, m: &Arc<Message>, q: &Quote, c: &Colors, hide: bool, cx: &App) -> AnyElement {
@@ -556,9 +613,10 @@ fn reactions(ctx: &Ctx, m: &Arc<Message>) -> Option<Stateful<Div>> {
             .cursor_pointer()
             .hover(|s| s.border_color(t.text3))
             .tab_index(0)
-            .focus_visible(|s| s.border_color(t.accent))
+            .focus_visible(ring(t.accent_ink))
             .role(Role::Button)
             .aria_label(format!("{emoji} from {said}"))
+            .aria_toggled(mine.into())
             .child(crate::ui::kit::emoji(emoji.clone(), 15.))
             .when(count > 1, |el| {
                 el.child(div().id("count").child(fmt::short(count)).on_click(move |_, _, cx| {
@@ -567,11 +625,10 @@ fn reactions(ctx: &Ctx, m: &Arc<Message>) -> Option<Stateful<Div>> {
                 }))
             })
             .on_key_down(move |e: &KeyDownEvent, _, cx| {
-                let k = &e.keystroke;
-                if k.key == "menu" || (k.key == "f10" && k.modifiers.shift) {
+                if asks_for_menu(e) {
                     cx.stop_propagation();
                     keys(true, cx)
-                } else if k.key == "enter" {
+                } else if e.keystroke.key == "enter" {
                     // The row would open the menu of the message.
                     cx.stop_propagation()
                 }
@@ -632,11 +689,19 @@ fn failure(ctx: &Ctx, m: &Arc<Message>, right: bool) -> AnyElement {
             div()
                 .id(SharedString::from(format!("retry-{}", m.id)))
                 .flex_none()
+                // Room for the line around it, which nothing makes way for.
+                .px(px(5.))
+                .py(px(2.))
+                .mx(px(-5.))
+                .my(px(-2.))
+                .rounded(px(6.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .cursor_pointer()
                 .hover(|s| s.underline())
                 .tab_index(0)
+                .focus_visible(ring(t.danger))
                 .role(Role::Button)
+                .aria_label("Try sending again")
                 .child("Retry")
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
@@ -679,25 +744,26 @@ fn body(ctx: &Ctx, m: &Arc<Message>, s: &State, c: &Colors, hide: bool, reserve:
     let mut out = vec![text::draw(&m.id, &blocks, &ctx.query, if long { 0. } else { reserve }, &ink, follow(ctx))];
     if long {
         let (view, id) = (ctx.view.clone(), m.id.clone());
-        out.push(
-            div()
-                .id(SharedString::from(format!("more-{}", m.id)))
-                .pt(px(2.))
-                .pb(px(if reserve > 0. { 12. } else { 0. }))
-                .text_size(px(look.a.text_size - 0.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(c.link)
-                .cursor_pointer()
-                .tab_index(0)
-                .role(Role::Button)
-                .child("Read more")
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    let id = id.clone();
-                    with_view(&view, cx, |v, cx| v.expand(id, cx))
-                })
-                .into_any_element(),
-        );
+        let more = div()
+            .id(SharedString::from(format!("more-{}", m.id)))
+            .px(px(5.))
+            .mx(px(-5.))
+            .rounded(px(6.))
+            .text_size(px(look.a.text_size - 0.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(c.link)
+            .cursor_pointer()
+            .tab_index(0)
+            .focus_visible(ring(c.link))
+            .role(Role::Button)
+            .aria_label("Read more")
+            .child("Read more")
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                let id = id.clone();
+                with_view(&view, cx, |v, cx| v.expand(id, cx))
+            });
+        out.push(row().pt(px(2.)).pb(px(if reserve > 0. { 12. } else { 0. })).child(more).into_any_element());
     }
     (out, hangs)
 }
@@ -794,8 +860,8 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
         }
         let inner = (a.radius - pad).max(3.);
         let special = match m.kind {
-            _ if !album.is_empty() => Some(media::album(ctx, album, inner, hide, cx)),
-            Kind::Image | Kind::Video | Kind::Gif => Some(media::visual(ctx, m, inner, hide, cx)),
+            _ if !album.is_empty() => Some(media::album(ctx, album, &c, inner, hide, cx)),
+            Kind::Image | Kind::Video | Kind::Gif => Some(media::visual(ctx, m, &c, inner, hide, cx)),
             Kind::Sticker => Some(media::sticker(ctx, m, hide, cx)),
             Kind::Voice => Some(media::voice(ctx, m, &c, cx)),
             Kind::Audio => Some(media::audio(ctx, m, &c, hide, cx)),
@@ -942,6 +1008,7 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
     let face = (faces && !flat && !right).then(|| face(ctx, m, s, cx));
     let indent = if face.is_some() { FACE + face_gap(a.bubble) } else { 0. };
     let (over, under) = if place == ReactionPlace::Corner { (marks, None) } else { (None, marks) };
+    let line = (!flat && ctx.on.as_ref() == Some(&m.id)).then(|| cased(if bare { 10. } else { a.radius }, ctx.line(), t.chat));
     let framed = div()
         .min_w_0()
         .when(over.is_some(), |el| el.mt(px(14.)))
@@ -950,6 +1017,7 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
                 .relative()
                 .min_w_0()
                 .child(bubble)
+                .children(line)
                 .children(over.map(|r| r.absolute().top(px(-15.)).flex_nowrap().map(|r| if right { r.left(px(-10.)) } else { r.right(px(-10.)) })))
                 .children(face.flatten())
                 .children(tools),
@@ -968,14 +1036,22 @@ pub fn message(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, w
         .when(m.status == Delivery::Failed && own, |el| el.child(failure(ctx, m, right)));
     if flat {
         let line_ = flat_row(ctx, m, s, faces, hide, column, cx);
-        return outer(ctx, m, s, line_, cx);
+        return outer(ctx, m, album, s, line_, cx);
     }
     // The other side of the row always has room for the actions, however narrow the window is.
     let room = || div().flex_none().w(px(if a.time == TimePlace::Hover { ROOM + 40. } else { ROOM }));
     let held = div().min_w_0().max_w(relative(share)).ml(px(indent)).child(column);
     let line_ = row().w_full().min_w_0();
     let line_ = if right { line_.justify_end().child(room()).child(held) } else { line_.child(held).child(room()) };
-    outer(ctx, m, s, line_, cx)
+    outer(ctx, m, album, s, line_, cx)
+}
+
+/// A line around the message that has the keyboard, between two in the colour of the paper: nobody knows what the
+/// wallpaper behind it is like.
+fn cased(radius: f32, line: Hsla, paper: Hsla) -> Div {
+    let ring = |out: f32| div().size_full().rounded(px(radius + out));
+    let inside = ring(3.).border_2().border_color(line).child(ring(1.).border_1().border_color(paper));
+    div().absolute().inset(px(-4.)).rounded(px(radius + 4.)).border_1().border_color(paper).child(inside)
 }
 
 fn huge_size(emoji: usize) -> f32 {
@@ -1110,8 +1186,13 @@ fn beside(ctx: &Ctx, m: &Arc<Message>, s: &State, bottom: f32, cx: &App) -> Opti
     })
 }
 
+/// The keys that open the menu of what has the keyboard, anywhere in Windows.
+pub fn asks_for_menu(e: &KeyDownEvent) -> bool {
+    e.keystroke.key == "menu" || (e.keystroke.key == "f10" && e.keystroke.modifiers.shift)
+}
+
 /// Space around the row, and everything that works on the whole of it.
-fn outer(ctx: &Ctx, m: &Arc<Message>, s: &State, inner: Div, cx: &mut App) -> AnyElement {
+fn outer(ctx: &Ctx, m: &Arc<Message>, album: &[Arc<Message>], s: &State, inner: Div, cx: &mut App) -> AnyElement {
     let look = &ctx.look;
     let t = &look.t;
     let (near, far) = look.gaps();
@@ -1125,16 +1206,14 @@ fn outer(ctx: &Ctx, m: &Arc<Message>, s: &State, inner: Div, cx: &mut App) -> An
         .px(px(if ctx.view.is_some() { GUTTER - 1. } else { GUTTER }))
         .when(flat, |el| el.pb(near));
     let Some(view) = ctx.view.clone() else { return base.child(inner).into_any_element() };
-    let place = Rc::new(Cell::new(Bounds::<Pixels>::default()));
-    let put = place.clone();
+    let drawn = ctx.drawn.clone();
     let (v1, id1) = (view.clone(), m.id.clone());
     let (v2, m2) = (view.clone(), m.clone());
     let (v3, m3) = (view.clone(), m.clone());
     let (v4, m4) = (view.clone(), m.clone());
     let (v5, id5) = (view, m.id.clone());
     let choosing = s.selected.is_some();
-    let double = cx.settings().double_click;
-    let ring = t.accent;
+    let (double, h24, discreet) = (cx.settings().double_click, cx.settings().clock_24h, cx.settings().discreet);
     // Bubbles make room for the marks without being laid out again, so that nothing changes its height: one at the
     // left moves into the space that is kept free at its right, and beside one at the right there is some already.
     let inner = match MARKED * ctx.marks {
@@ -1151,15 +1230,16 @@ fn outer(ctx: &Ctx, m: &Arc<Message>, s: &State, inner: Div, cx: &mut App) -> An
         None => inner,
     };
     base.role(Role::ListItem)
-        .aria_label(format!("{}: {}", if m.from_me { "You" } else { &m.sender_name }, summary(m.kind, &m.text)))
+        .when(ctx.heard, |el| el.aria_label(if discreet { "Hidden in discreet mode".into() } else { spoken(m, album, now(), h24) }))
+        .when_some(s.selected, |el, on| el.aria_selected(on))
         .border_1()
         .border_color(gpui::transparent_black())
-        .tab_index(0)
-        .focus_visible(move |s| s.border_color(ring))
+        .track_focus(&ctx.stop(&m.id, cx))
+        // Without a bubble the row is all there is to draw a line around.
+        .when(flat, |el| el.focus_visible(ring(ctx.line())))
         .when(flat && s.hover, |el| el.bg(t.hover))
         .when(s.selected == Some(true), |el| el.bg(t.accent.opacity(0.14)))
         .when(flash, |el| el.bg(t.accent.opacity(0.2)))
-        .child(canvas(move |b, _, _| put.set(b), |_, _, _, _| {}).absolute().inset_0().size_full())
         .when(flat, |el| el.child(note(ctx, Some(&m.id), false)))
         .child(inner)
         .on_hover(move |on, _, cx| {
@@ -1186,9 +1266,10 @@ fn outer(ctx: &Ctx, m: &Arc<Message>, s: &State, inner: Div, cx: &mut App) -> An
             }
         })
         .on_key_down(move |e: &KeyDownEvent, window, cx| {
-            if e.keystroke.key == "enter" && !choosing {
+            if (e.keystroke.key == "enter" || asks_for_menu(e)) && !choosing {
                 cx.stop_propagation();
-                v4.update(cx, |v, cx| v.menu(&m4, place.get().into(), window, cx)).ok();
+                let place = drawn.borrow().bubbles.get(&m4.id).copied().unwrap_or_default();
+                v4.update(cx, |v, cx| v.menu(&m4, place.into(), window, cx)).ok();
             }
         })
         // By key: the sheet above the rows takes the clicks.
@@ -1254,6 +1335,49 @@ mod tests {
         // In a chat people are counted.
         (m.detail.post, m.reactions) = (None, vec![mine("🎉"), Reaction { sender_name: "Lena".into(), from_me: false, ..mine("🎉") }]);
         assert_eq!((short(&m), marks(&m)[0].said.as_str()), (vec![("🎉".to_owned(), 2, true)], "You, Lena"));
+    }
+
+    #[test]
+    fn a_message_is_said_with_its_time_and_how_far_it_got() {
+        let noon = fmt::next_at(12, 0, 1_700_000_000);
+        let m = |me: bool, kind, text: &str| Message {
+            id: "1".into(),
+            chat: "2@s.whatsapp.net".into(),
+            sender: "2@s.whatsapp.net".into(),
+            sender_name: if me { "You".into() } else { "Lena".into() },
+            from_me: me,
+            ts: noon,
+            kind,
+            text: text.into(),
+            status: Delivery::Read,
+            starred: false,
+            pinned: false,
+            deleted: false,
+            edited: false,
+            detail: Detail::default(),
+            reactions: vec![],
+            votes: vec![],
+            has_thumb: false,
+        };
+        let said = |m: &Message| spoken(m, &[], noon + 60, true);
+        assert_eq!(said(&m(false, Kind::Text, "*See* you\nthere")), "Lena: See you there, 12:00");
+        assert_eq!(said(&m(true, Kind::Text, "On my way")), "You: On my way, 12:00, Read");
+        assert_eq!(said(&Message { status: Delivery::Failed, ..m(true, Kind::Text, "Hi") }), "You: Hi, 12:00, Not sent");
+        assert_eq!(said(&m(false, Kind::Image, "Sunset")), "Lena: Photo, Sunset, 12:00");
+        let voice = Detail { media: Some(Media { seconds: 65, ..Default::default() }), ..Default::default() };
+        assert_eq!(said(&Message { detail: voice, ..m(false, Kind::Voice, "") }), "Lena: Voice message, 1:05, 12:00");
+        let file = Detail { media: Some(Media { file_name: "plan.pdf".into(), ..Default::default() }), ..Default::default() };
+        assert_eq!(said(&Message { detail: file, ..m(true, Kind::Document, "") }), "You: Document, plan.pdf, 12:00, Read");
+        assert_eq!(said(&m(false, Kind::Call, "Missed voice call")), "Lena: Missed voice call, 12:00");
+        assert_eq!(said(&Message { deleted: true, ..m(false, Kind::Text, "") }), "Lena: deleted message, 12:00");
+        // On another day that is said as well, and the whole of a long message is.
+        assert_eq!(spoken(&m(false, Kind::Text, "x"), &[], noon + 86_400, true), "Lena: x, Yesterday at 12:00");
+        let album = |last| [Kind::Image, Kind::Image, last].map(|kind| Arc::new(m(true, kind, "")));
+        assert_eq!(spoken(&m(true, Kind::Image, ""), &album(Kind::Image), noon, true), "You: 3 photos, 12:00, Read");
+        assert_eq!(in_album(&album(Kind::Video)), "3 photos and videos");
+        assert!(said(&m(false, Kind::Text, &"word ".repeat(900))).len() > 4400);
+        // A channel does not say who has read what.
+        assert_eq!(said(&Message { chat: "1@newsletter".into(), ..m(true, Kind::Text, "x") }), "You: x, 12:00");
     }
 
     #[test]

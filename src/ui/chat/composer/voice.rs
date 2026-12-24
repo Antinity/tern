@@ -166,14 +166,11 @@ impl Composer {
         let ink = t.accent;
         let rest = t.text3.opacity(0.5);
         row()
-            .id("recording")
             .w_full()
             .h(px(40.))
             .gap(px(10.))
             .pl(px(14.))
             .pr(px(4.))
-            .role(Role::Status)
-            .aria_label("Recording a voice message")
             .child(dot)
             .child(
                 div()

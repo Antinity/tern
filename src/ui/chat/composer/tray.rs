@@ -280,10 +280,7 @@ impl Composer {
                                     let hover = t.hover;
                                     move |s| s.bg(hover)
                                 })
-                                .focus_visible({
-                                    let ring = t.accent;
-                                    move |s| s.border_color(ring)
-                                })
+                                .focus_visible(ring(t.accent_ink))
                                 .child(icon("plus", 18., t.text2))
                                 .on_click(cx.listener(|this, _, window, cx| this.choose(false, window, cx))),
                         ),
@@ -297,7 +294,7 @@ impl Composer {
         let on = i == self.selected;
         let thumb = item.shape == Shape::Picture && !item.as_document;
         let group = format!("tray-{i}");
-        let (hover, ring) = (t.hover, t.accent);
+        let hover = t.hover;
         div()
             .relative()
             .flex_none()
@@ -313,10 +310,14 @@ impl Composer {
                     .border_color(if on { t.accent } else { gpui::transparent_black() })
                     .cursor_pointer()
                     .tab_index(0)
-                    .focus_visible(move |s| s.border_color(ring))
+                    // The accent says which one is chosen.
+                    .focus_visible({
+                        let ink = t.text;
+                        move |s| s.border_color(ink)
+                    })
                     .role(Role::Button)
                     .aria_label(item.name.clone())
-                    .aria_selected(on)
+                    .aria_toggled(on.into())
                     .map(|el| {
                         if thumb {
                             el.w(px(64.)).child(img(item.path.clone()).size_full().rounded(px(8.)).object_fit(ObjectFit::Cover))
@@ -364,7 +365,10 @@ impl Composer {
                     .aria_label(format!("Remove {}", item.name))
                     .tooltip(tip("Remove", on.then_some("Del")))
                     .when(!on, |el| el.opacity(0.).group_hover(group, |s| s.opacity(1.)))
-                    .focus_visible(move |s| s.opacity(1.).border_color(ring))
+                    .focus_visible({
+                        let line = ring(t.accent_ink);
+                        move |s| line(s.opacity(1.))
+                    })
                     .child(icon("x-bold", 10., t.text))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();

@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use gpui::{
-    AnimationExt, App, AppContext, Context, Entity, Focusable, FontWeight, IntoElement, ParentElement, Render, Styled, Subscription, Window, div,
-    prelude::FluentBuilder, px,
+    AnimationExt, App, AppContext, Context, Div, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Role,
+    Stateful, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 
@@ -49,9 +49,15 @@ pub fn tried(right: bool, cx: &App) -> (u32, i64) {
     (wrong, until)
 }
 
-/// What to say while the next try has to wait `seconds`.
-pub fn waiting(seconds: i64) -> String {
-    format!("Too many wrong codes. Try again in {}.", crate::model::clock(seconds as u32))
+/// Says why the passcode was not taken, if it was not, and for how many seconds more it will not be.
+pub fn refusal(el: Div, wait: i64, wrong: bool) -> Stateful<Div> {
+    let (text, said) = match () {
+        // The time runs, and only the beginning of it is worth hearing.
+        _ if wait > 0 => (format!("Too many wrong codes. Try again in {}.", crate::model::clock(wait as u32)), "Too many wrong codes. Wait before you try again."),
+        _ if wrong => ("That is not the passcode.".to_owned(), "That is not the passcode."),
+        _ => Default::default(),
+    };
+    aloud(el.id("refusal").role(Role::Alert).aria_label(said), true).child(text)
 }
 
 pub struct Lock {
@@ -157,11 +163,6 @@ impl Render for Lock {
         } else {
             frame.into_any_element()
         };
-        let line = match () {
-            _ if wait > 0 => waiting(wait),
-            _ if self.refused => "That is not the passcode.".to_owned(),
-            _ => String::new(),
-        };
         let empty = self.code.read(cx).value().is_empty();
         window_frame(window, cx).child(
             col()
@@ -184,7 +185,7 @@ impl Render for Lock {
                             .on_click(cx.listener(|this, _, window, cx| this.check(window, cx))),
                     ),
                 )
-                .child(hint(line, cx).h(px(18.)).when(bad, |el| el.text_color(t.danger))),
+                .child(refusal(hint("", cx).h(px(18.)).text_color(t.danger), wait, self.refused)),
         )
     }
 }
