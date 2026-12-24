@@ -264,7 +264,7 @@ impl Status {
 
 impl Render for Status {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        const SEEN: &str = "Your contacts can see it for 24 hours.";
+        const SEEN: &str = "The contacts chosen on your phone can see it for 24 hours.";
         let accent = cx.look().t.accent;
         let looking = self.looking.is_some();
         // In the smallest window there is less room than both would like.

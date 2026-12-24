@@ -375,6 +375,35 @@ fn read_moov(moov: &[u8]) -> (u32, u32, u32) {
     (width, height, seconds)
 }
 
+/// Takes out of a video where and with what it was filmed, which phones write into it. The boxes that hold such things
+/// are emptied and get the name of one that every player skips, so that nothing else moves.
+pub fn without_place(data: &mut [u8]) {
+    let mut at = 0;
+    while let Some(head) = data.get(at..at + 8) {
+        let short = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as u64;
+        let long = data.get(at + 8..at + 16).map(|b| u64::from_be_bytes(b.try_into().unwrap()));
+        let (size, start) = match short {
+            0 => ((data.len() - at) as u64, 8),
+            1 => (long.unwrap_or(0), 16),
+            n => (n, 8),
+        };
+        let end = at.saturating_add(usize::try_from(size).unwrap_or(usize::MAX)).min(data.len());
+        // Damaged, or not such a file at all. It is left as it is.
+        if size < start as u64 || at + start > end {
+            return;
+        }
+        match &data[at + 4..at + 8] {
+            b"moov" | b"trak" => without_place(&mut data[at + start..end]),
+            b"udta" | b"meta" | b"uuid" => {
+                data[at + 4..at + 8].copy_from_slice(b"free");
+                data[at + start..end].fill(0);
+            }
+            _ => {}
+        }
+        at = end;
+    }
+}
+
 fn boxes(mut data: &[u8]) -> impl Iterator<Item = (&[u8; 4], &[u8])> {
     std::iter::from_fn(move || {
         let size = u32::from_be_bytes(data.get(..4)?.try_into().ok()?) as usize;
@@ -666,6 +695,44 @@ mod tests {
         let path = dir.join("goat.mp4");
         std::fs::write(&path, include_bytes!("../../../assets/demo/clip/goat.mp4")).unwrap();
         path
+    }
+
+    #[test]
+    fn a_video_does_not_say_where_it_was_filmed() {
+        fn boxed(name: &[u8; 4], body: &[u8]) -> Vec<u8> {
+            [&(body.len() as u32 + 8).to_be_bytes()[..], name, body].concat()
+        }
+        let place = b"+52.3702+004.8952/";
+        let film = include_bytes!("../../../assets/demo/clip/goat.mp4");
+        let at = film.windows(4).position(|w| w == b"moov").unwrap() - 4;
+        let size = u32::from_be_bytes(film[at..at + 4].try_into().unwrap()) as usize;
+        // As phones write it: for the whole film, for a picture of it, and once more in a way of Apple's.
+        let trak = boxed(b"trak", &boxed(b"udta", place));
+        let more = [boxed(b"udta", &boxed(b"\xa9xyz", place)), trak, boxed(b"meta", place)].concat();
+        let moov = boxed(b"moov", &[&film[at + 8..at + size], &more].concat());
+        let mut data = [&film[..at], &moov, &film[at + size..], &boxed(b"uuid", place)].concat();
+        let has_place = |data: &[u8]| data.windows(place.len()).filter(|w| w == place).count();
+        let (before, size) = (read_moov(&moov[8..]), data.len());
+        assert_eq!(has_place(&data), 4);
+        // The film itself may contain any bytes, and is not looked into.
+        let mut long = [&1u32.to_be_bytes()[..], b"mdat", &(16 + place.len() as u64).to_be_bytes(), place].concat();
+        long.extend(boxed(b"meta", place));
+        without_place(&mut long);
+        assert_eq!(has_place(&long), 1);
+
+        // Nothing breaks where it ends too early.
+        for end in (0..data.len()).step_by(997) {
+            without_place(&mut data[..end].to_vec());
+        }
+        without_place(&mut data);
+        assert_eq!((has_place(&data), data.len(), read_moov(&data[at + 8..at + moov.len()])), (0, size, before));
+        let mut whole = [&film[..], &boxed(b"uuid", place)].concat();
+        without_place(&mut whole);
+        assert_eq!((has_place(&whole), whole.windows(4).any(|w| w == b"udta")), (0, false));
+        let dir = folder("place");
+        std::fs::write(dir.join("clean.mp4"), &whole).unwrap();
+        assert!(first_picture(&dir.join("clean.mp4")).is_some(), "it still plays");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

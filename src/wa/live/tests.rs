@@ -940,3 +940,42 @@ async fn declining_works_at_once_and_calling_needs_a_connection() {
     f.app.act(Command::MuteCall { id: "C1".into(), on: true }).await.unwrap();
     f.app.act(Command::CameraCall { id: "C1".into(), on: true }).await.unwrap();
 }
+
+#[tokio::test]
+async fn what_was_planned_for_days_ago_is_not_sent_out_of_the_blue() {
+    let f = fixture("late").await;
+    f.app.store.schedule(MAYA, "I am at your door", &[], None, now() - 2 * 86_400).unwrap();
+    f.app.store.schedule_online(MAYA, "happy birthday", &[], None, now() - 3600).unwrap();
+    f.app.housekeeping(false).await;
+    let mut there = f.app.store.page_before(MAYA, None, 5).unwrap();
+    there.sort_by(|a, b| a.text.cmp(&b.text));
+    let said: Vec<_> = there.iter().map(|m| (m.text.as_str(), m.status, m.detail.error.is_some())).collect();
+    assert_eq!(said, [("I am at your door", Delivery::Failed, true), ("happy birthday", Delivery::Pending, false)]);
+    assert!(f.app.store.scheduled().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn nothing_of_an_account_is_left_for_the_next_one() {
+    let f = fixture("next").await;
+    {
+        let mut state = f.app.state.lock();
+        state.open = Some(MAYA.into());
+        state.reads.push((MAYA.into(), "1".into(), MAYA.into()));
+        state.older.insert(MAYA.into(), 1);
+    }
+    f.app.wipe();
+    let state = f.app.state.lock();
+    assert!(state.open.is_none() && state.reads.is_empty() && state.older.is_empty());
+}
+
+#[test]
+fn whoever_quits_waits_for_what_is_being_sent() {
+    let begun = Instant::now();
+    let photo = crate::wa::Unfiled::new();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(120));
+        drop(photo);
+    });
+    crate::wa::wait_for_files();
+    assert!(begun.elapsed() >= Duration::from_millis(120));
+}

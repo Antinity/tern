@@ -8,6 +8,8 @@ pub mod tidy;
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
@@ -214,6 +216,34 @@ pub enum Event {
     EditFailed { chat: String, id: String, text: String, mentions: Vec<String> },
     Notice(String),
     Error(String),
+}
+
+/// How many files are to be sent and are not in the archive yet: photos are made smaller first, which takes a moment
+/// for each of them.
+static UNFILED: AtomicUsize = AtomicUsize::new(0);
+
+/// One of them. In the archive it is safe, and leaves after the next start if it has to.
+struct Unfiled(());
+
+impl Unfiled {
+    fn new() -> Self {
+        UNFILED.fetch_add(1, Ordering::SeqCst);
+        Self(())
+    }
+}
+
+impl Drop for Unfiled {
+    fn drop(&mut self) {
+        UNFILED.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Waits until all of them are safe, though not forever. Whoever ends Tern without this loses them. Blocking.
+pub fn wait_for_files() {
+    let end = Instant::now() + Duration::from_secs(30);
+    while UNFILED.load(Ordering::SeqCst) > 0 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[derive(Clone)]

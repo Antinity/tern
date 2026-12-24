@@ -200,9 +200,12 @@ fn run() -> anyhow::Result<()> {
             });
             // Here too, because Windows ends the process right after this when it shuts down.
             settings::save_now();
-            // A sound device or a slow network must not keep a closed app running.
+            // A sound device or a slow network must not keep a closed app running, but photos that somebody has just
+            // sent may.
             std::thread::spawn(|| {
-                std::thread::sleep(std::time::Duration::from_secs(4));
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                wa::wait_for_files();
+                std::thread::sleep(std::time::Duration::from_secs(3));
                 std::process::exit(0);
             });
             async {}

@@ -3,7 +3,7 @@
 
 use std::fs::Metadata;
 use std::path::{Component, Path};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -31,6 +31,20 @@ pub fn last(store: &Store) -> Option<Tidied> {
     serde_json::from_str(&store.get(NOTE)?).ok()
 }
 
+/// Removes the pictures that were pasted, edited or fetched for a message that was never sent, and that nobody took
+/// away before Tern ended. What is not older than `before` belongs to somebody who is writing now.
+pub fn leftovers(store: &Store, media: &Path, before: SystemTime) {
+    for file in std::fs::read_dir(media).into_iter().flatten().flatten() {
+        let name = file.file_name();
+        let made_here = name.to_str().is_some_and(|n| ["pasted-", "edited-", "gif-"].iter().any(|kind| n.starts_with(kind)));
+        let is_old = || file.metadata().and_then(|m| m.modified()).is_ok_and(|at| at < before);
+        // A very large one was sent from where it is.
+        if made_here && is_old() && store.needs_file(&file.path().to_string_lossy()).is_ok_and(|needed| !needed) {
+            let _ = std::fs::remove_file(file.path());
+        }
+    }
+}
+
 /// Whether it is time for a round: a day has gone by since the last one, or another age was chosen.
 pub fn is_due(last: Option<&Tidied>, days: i64, now: i64) -> bool {
     // A clock that was set back must not put it off for ever.
@@ -41,7 +55,8 @@ pub fn is_due(last: Option<&Tidied>, days: i64, now: i64) -> bool {
 /// into a document since, and that can be had nowhere else.
 fn may_go(file: &Metadata, size: u64, lately: Duration) -> bool {
     let (Ok(made), Ok(written)) = (file.created(), file.modified()) else { return false };
-    let changed = written.duration_since(made).is_ok_and(|later| later.as_secs() > DAY as u64);
+    // It is written within minutes of its creation when it comes. One that took longer stays, which does no harm.
+    let changed = written.duration_since(made).is_ok_and(|later| later.as_secs() > 600);
     file.len() == size && !changed && made.max(written).elapsed().is_ok_and(|age| age >= lately)
 }
 
@@ -113,11 +128,15 @@ mod tests {
         let lately = put(root.join("lately.jpg"), 2, 2);
         let grown = put(root.join("grown.docx"), 60, 60);
         let edited = put(root.join("edited.docx"), 60, 20);
+        // An hour after it came, and of the same size again.
+        let noted = put(root.join("noted.xls"), 60, 60);
+        let later = FileTimes::new().set_modified(ago(60) + Duration::from_secs(3600));
+        File::options().write(true).open(&noted).unwrap().set_times(later).unwrap();
         let theirs = put(base.join("theirs.jpg"), 60, 60);
         let open = put(root.join("open.mp4"), 60, 60);
         let lost = root.join("lost.jpg");
         for (name, path, days, size) in [
-            ("old", &old, 60, 5), ("fresh", &fresh, 10, 5), ("lately", &lately, 60, 5), ("grown", &grown, 60, 4), ("edited", &edited, 60, 5),
+            ("old", &old, 60, 5), ("fresh", &fresh, 10, 5), ("lately", &lately, 60, 5), ("grown", &grown, 60, 4), ("edited", &edited, 60, 5), ("noted", &noted, 60, 5),
             ("theirs", &theirs, 60, 5), ("open", &open, 60, 5), ("lost", &lost, 60, 5),
         ] {
             file(name, path, days, size);
@@ -126,7 +145,7 @@ mod tests {
         let (done, chats) = run(&store, &root, 30, LATELY, NOW).unwrap();
         assert_eq!((done.files, done.bytes, chats), (1, 5, vec![CHAT.to_owned()]));
         assert_eq!(last(&store), Some(done));
-        assert!(!old.exists() && [&fresh, &lately, &grown, &edited, &theirs, &open].iter().all(|p| p.exists()));
+        assert!(!old.exists() && [&fresh, &lately, &grown, &edited, &noted, &theirs, &open].iter().all(|p| p.exists()));
         let here = |name: &str| store.message(CHAT, name).unwrap().unwrap().detail.media.unwrap().path.is_some();
         assert!(!here("old") && !here("lost") && here("lately") && here("open"));
         // The next day the player has let go of it.
@@ -134,6 +153,26 @@ mod tests {
         assert_eq!(run(&store, &root, 30, LATELY, NOW + DAY).unwrap().0.files, 1);
         assert!(!open.exists());
         std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn what_was_never_sent_is_removed_at_the_next_start() {
+        let root = std::env::temp_dir().join(format!("tern-leftovers-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let [pasted, edited, gif, sent, other] =
+            ["pasted-1.png", "edited-1.jpg", "gif-1.mp4", "pasted-huge.png", "3EB0AA.jpg"].map(|name| put(root.join(name), 1, 1));
+        let media = Media { path: Some(sent.to_string_lossy().into_owned()), ..Default::default() };
+        let detail = Detail { media: Some(media), ..Default::default() };
+        store.insert(&NewMessage { id: "1".into(), chat: CHAT.into(), detail, ..Default::default() }, false, false).unwrap();
+        let begun = SystemTime::now();
+        let writing = root.join("pasted-now.png");
+        std::fs::write(&writing, "1").unwrap();
+        File::options().write(true).open(&writing).unwrap().set_modified(begun + Duration::from_secs(1)).unwrap();
+        leftovers(&store, &root, begun);
+        assert!([&pasted, &edited, &gif].iter().all(|p| !p.exists()));
+        assert!(sent.exists() && other.exists() && writing.exists());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -1187,6 +1187,13 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Everybody who is in the contacts of the phone, and not only known here because they wrote once.
+    pub fn address_book(&self) -> Result<Vec<String>> {
+        let db = self.db.lock();
+        let mut q = db.prepare_cached("SELECT jid FROM contacts WHERE saved_name <> '' ORDER BY jid")?;
+        Ok(q.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn contact(&self, jid: &str) -> Result<Option<Contact>> {
         Ok(self
             .db
@@ -1592,13 +1599,13 @@ impl Store {
     }
 
     /// Files that came from elsewhere and can be fetched again, that nothing written since `before` uses and nobody
-    /// has starred or pinned; each with the size it came with. Those that were sent from here are left out: Tern may
-    /// have the only copy.
+    /// has starred or pinned; each with the size it came with. Those that were sent from here are left out, and those
+    /// that somebody else has deleted: Tern may have the only copy.
     pub fn old_files(&self, before: i64) -> Result<Vec<(String, u64)>> {
         let db = self.side();
         let mut q = db.prepare(&format!(
             "SELECT {FILE}, MAX(json_extract(detail, '$.media.size')) FROM messages INDEXED BY messages_file WHERE {FILE} IS NOT NULL \
-             GROUP BY {FILE} HAVING MAX(ts) < ?1 AND MAX(starred) = 0 AND MAX(pinned) = 0 AND MIN(raw IS NOT NULL) = 1 \
+             GROUP BY {FILE} HAVING MAX(ts) < ?1 AND MAX(starred) = 0 AND MAX(pinned) = 0 AND MAX(deleted) = 0 AND MIN(raw IS NOT NULL) = 1 \
              AND MAX(from_me = 1 AND id LIKE '3EB0%') = 0 AND {FILE} NOT IN (SELECT path FROM stickers)"
         ))?;
         Ok(q.query_map([before], |r| Ok((r.get(0)?, r.get::<_, Option<i64>>(1)?.unwrap_or(0) as u64)))?.collect::<rusqlite::Result<_>>()?)
@@ -2764,6 +2771,9 @@ mod tests {
         // Sent from here, and from the phone.
         add("3EB0C0", 100, &|m| m.from_me = true);
         add("3AFF01", 100, &|m| m.from_me = true);
+        // Deleted by who sent it, and kept here: it is nowhere else any more.
+        add("kept", 100, &|_| {});
+        s.revoke(A, "kept", true).unwrap();
         let mut found = s.old_files(500).unwrap();
         found.sort();
         assert_eq!(found, [("C:/m/3AFF01.jpg".to_owned(), 70), ("C:/m/old.jpg".into(), 70)]);

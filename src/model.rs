@@ -304,6 +304,9 @@ pub struct Detail {
     pub card: Option<Card>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub post: Option<Post>,
+    /// Who got a status of mine. They have to hear of it when it is deleted.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shown_to: Vec<String>,
 }
 
 /// What is known about a post besides what it says. A channel tells how many people did something, never who.
