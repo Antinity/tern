@@ -393,7 +393,8 @@ mod tests {
 
     #[test]
     fn the_keys_of_the_editor_are_listed() {
-        let source = include_str!("../editor.rs");
+        // Git may have written it with the line ends of Windows.
+        let source = include_str!("../editor.rs").replace("\r\n", "\n");
         let part = |from: &str, to: &str| source.split(from).nth(1).and_then(|s| s.split(to).next()).unwrap();
         let listed: Vec<String> =
             HERE.iter().filter(|k| k.0 == "Editing a photo").flat_map(|k| k.1.split(", ")).flat_map(split).map(|k| k.to_lowercase()).collect();
