@@ -874,7 +874,7 @@ fn bubbles(cells: Cells, cx: &App) -> AnyElement {
             "Bubble width",
             "The widest a message gets",
             looks::origin(&a, |a| a.width),
-            slider_with_value(slider("width", "Bubble width", a.width, 0.45..0.95, 0.01, |v, _, cx| edit(cx, |a| a.width = v)), format!("{:.0} %", a.width * 100.), cx),
+            slider_with_value(slider("width", "Bubble width", a.width, 0.45..0.95, 0.01, |v, _, cx| edit(cx, |a| a.width = v)), format!("{:.0}%", a.width * 100.), cx),
             cx,
         ))
         .row(part_row("Message spacing", "", looks::origin(&a, |a| a.density), cx).child(density))
@@ -927,7 +927,7 @@ fn background(cells: Cells, cx: &App) -> AnyElement {
             "Wallpaper strength",
             if patterned { "" } else { "A plain background has nothing to strengthen" },
             looks::origin(&a, |a| a.wallpaper_strength),
-            slider_with_value(slider("strength", "Wallpaper strength", a.wallpaper_strength, 0.0..1., 0.05, |v, _, cx| edit(cx, |a| a.wallpaper_strength = v)), format!("{:.0} %", a.wallpaper_strength * 100.), cx),
+            slider_with_value(slider("strength", "Wallpaper strength", a.wallpaper_strength, 0.0..1., 0.05, |v, _, cx| edit(cx, |a| a.wallpaper_strength = v)), format!("{:.0}%", a.wallpaper_strength * 100.), cx),
             cx,
         ))
         .into_any_element()
@@ -943,7 +943,7 @@ fn layout(cells: Cells, cx: &App) -> AnyElement {
         .row(setting(
             "Interface size",
             zooming.join(", "),
-            stepper("zoom", "Interface size", ["smaller", "larger"], format!("{:.0} %", size * 100.), zoom::by, cx),
+            stepper("zoom", "Interface size", ["smaller", "larger"], format!("{:.0}%", size * 100.), zoom::by, cx),
             cx,
         ))
         .row(part_row("Composer", "", looks::origin(&a, |a| a.composer), cx).child(options("composer", cells, ComposerStyle::ALL, a.composer, ComposerStyle::label, |v, w| composer_picture(v, &look, w), |a, v| a.composer = v, cx)))

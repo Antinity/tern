@@ -71,6 +71,10 @@ Check with `zoom 1.6` in the off-screen driver.
   gives the keyboard back afterwards and silences the tooltips below it.
 * A conversation that is left with files, a recording or an edit in it is set aside, not dropped.
 * Copy is sentence case, short, without exclamation marks, jargon or em dashes. Buttons are verbs.
+* Whatever offers to call goes through `call::place`, which asks before the phones of a whole group ring.
+* Why there is no connection stands above the conversation, and above the list while none is on screen, with what helps
+  beside it (`ui/offline.rs`). The backend gives the reason in whole sentences, or none when it was only lost.
+* Files can be dropped anywhere on a window. `ui/drops.rs` frames where they land, or says why they land nowhere.
 * In discreet mode names and text go through `kit::private`; pictures are hidden. In the conversation the
   real content is laid out and covered, so that nothing changes its size when it is uncovered.
 * Nothing names anybody while `Hub::locked` is set: not notifications, not a call, not a reminder.

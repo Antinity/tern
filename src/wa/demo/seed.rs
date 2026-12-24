@@ -315,7 +315,7 @@ impl Script {
                 "pending" => m.status = Delivery::Pending,
                 "failed" => {
                     m.status = Delivery::Failed;
-                    m.detail.error = Some("The connection dropped before this was sent. Try again.".into());
+                    m.detail.error = Some("The connection dropped before this was sent.".into());
                 }
                 "star" => m.starred = true,
                 "fwd" => m.detail.forwarded = true,

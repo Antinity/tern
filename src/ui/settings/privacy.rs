@@ -95,7 +95,7 @@ impl SettingsPane {
             )
             .row(policy_toggle("reads", "Send read receipts", "Their ticks turn blue when you have read a message", s.send_read, |s, on| s.send_read = on, cx))
             .row(policy_toggle("typing", "Show when I type", "They see typing and recording", s.send_typing, |s, on| s.send_typing = on, cx))
-            .row(policy_toggle("online", "Appear online", "They see online while Tern is in front. Off may also hide their last seen from you.", s.appear_online, |s, on| s.appear_online = on, cx));
+            .row(policy_toggle("online", "Appear online", "Others see you online while Tern is in front. When this is off, you may not see when they were last online.", s.appear_online, |s, on| s.appear_online = on, cx));
 
         let here = section("On this computer", cx)
             .row(policy_toggle("deleted", "Keep deleted messages", "Messages others delete stay readable here, marked as deleted", s.keep_deleted, |s, on| s.keep_deleted = on, cx))

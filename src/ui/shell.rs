@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, CursorStyle, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight,
+    AnyElement, App, AppContext, Bounds, Context, CursorStyle, DragMoveEvent, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, Role,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, WindowBounds, WindowControlArea, deferred, div,
     prelude::FluentBuilder, px,
@@ -55,6 +55,8 @@ struct Here {
     panel: f32,
     /// The list is all there is beside the navigation, in a narrow window.
     alone: bool,
+    /// A conversation is on screen.
+    talk: bool,
 }
 impl gpui::Global for Here {}
 
@@ -87,6 +89,8 @@ pub struct Shell {
     /// Which of the two a narrow window shows: the list, or the chat that is open.
     list_in_front: bool,
     resizing: bool,
+    /// Whether files are being dragged over the window.
+    files: drops::Files,
     last_input: Instant,
     /// Saving the window's place while it is being dragged would write the file hundreds of times.
     settle: Option<Task<()>>,
@@ -176,6 +180,7 @@ impl Shell {
             sidebar_open: true,
             list_in_front: true,
             resizing: false,
+            files: Default::default(),
             last_input: Instant::now(),
             settle: None,
             _subs: subs,
@@ -252,12 +257,37 @@ impl Shell {
         if !window.is_window_active() && popout::is_active(cx) {
             return;
         }
-        let behind = is_narrow(window) && self.list_in_front;
-        let visible = window.is_window_active() && self.lock.is_none() && self.pane != Pane::Settings && !behind;
-        let open = self.chat.as_ref().filter(|_| visible).map(|c| c.read(cx).jid().to_owned());
+        let visible = window.is_window_active() && self.lock.is_none();
+        let open = self.talk(window).filter(|_| visible).map(|c| c.read(cx).jid().to_owned());
         cx.hub().update(cx, |h, cx| h.set_open(open, cx));
         if let Some(settings) = self.settings.as_ref().filter(|_| self.pane != Pane::Settings || self.lock.is_some()) {
             settings.update(cx, |s, _| s.hush());
+        }
+    }
+
+    /// The conversation on screen. The settings, and in a narrow window the list, may be in front of the one that is open.
+    fn talk(&self, window: &Window) -> Option<&Entity<Conversation>> {
+        let behind = is_narrow(window) && self.list_in_front;
+        self.chat.as_ref().filter(|_| self.pane != Pane::Settings && !behind)
+    }
+
+    /// Why files that are dropped on the window land nowhere, if they do.
+    fn no_files(&self, window: &Window, cx: &App) -> Option<String> {
+        match self.talk(window) {
+            Some(chat) => chat.read(cx).no_files(cx),
+            None if self.chat.is_none() && self.away.is_some() => Some("This chat is in its own window. Drop the files there".into()),
+            None => Some("Open a chat first, then drop the files on it".into()),
+        }
+    }
+
+    fn take_files(&mut self, files: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(why) = self.no_files(window, cx) {
+            return drops::refuse(why, window, cx);
+        }
+        self.layers.update(cx, |l, cx| l.close_all(window, cx));
+        self.uncover(cx);
+        if let Some(chat) = self.chat.clone() {
+            chat.update(cx, |c, cx| c.attach(files.paths().to_vec(), window, cx))
         }
     }
 
@@ -686,7 +716,7 @@ impl Render for Shell {
             self.panel = None;
         }
         let panel_width = if settings || narrow || self.panel.is_none() { 0. } else { (PANEL + 1.) * sample.progress.max(0.) };
-        let here = Here { pane: self.pane, panel: panel_width, alone: narrow && list_in_front };
+        let here = Here { pane: self.pane, panel: panel_width, alone: narrow && list_in_front, talk: self.talk(window).is_some() };
         if cx.try_global::<Here>() != Some(&here) {
             cx.set_global(here);
         }
@@ -714,7 +744,7 @@ impl Render for Shell {
                 .into_any_element();
         }
 
-        let nav = look.a.nav;
+        let nav = nav_style(window, cx);
         let width = cx.settings().sidebar_width.clamp(260., 460.);
         let show_list = !settings && if narrow { list_in_front } else { self.sidebar_open };
         let show_main = settings || !narrow || !list_in_front;
@@ -742,6 +772,12 @@ impl Render for Shell {
             self.welcome(cx).into_any_element()
         };
         let resizing = self.resizing;
+        let target = (self.files.are_here(cx) && !self.layers.read(cx).takes_files()).then(|| {
+            // Beside the list and the panel, or over the list where that is all there is.
+            let from = rail_width + if show_list && show_main { width + 1. } else { 0. };
+            let to = if instead { 0. } else { panel_width };
+            drops::target((from, to), self.no_files(window, cx), cx.listener(Self::take_files), &look, cx)
+        });
 
         base.track_focus(&self.focus)
             .key_context("Tern")
@@ -839,12 +875,12 @@ impl Render for Shell {
                     cx.notify()
                 }
             }))
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                if let Some(c) = this.chat.clone() {
-                    let paths = paths.paths().to_vec();
-                    c.update(cx, |c, cx| c.attach(paths, window, cx))
-                }
+            .on_drag_move(cx.listener(|this, _: &DragMoveEvent<ExternalPaths>, _, cx| {
+                this.files.moved();
+                cx.notify()
             }))
+            // The target takes them once it is there, also when something else is open above the conversation.
+            .on_drop(cx.listener(Self::take_files))
             .child(
                 div()
                     .size_full()
@@ -901,6 +937,7 @@ impl Render for Shell {
                     }),
             )
             .child(self.layers.clone())
+            .children(target)
             // Above everything that floats: the window can always be moved out of the way or closed.
             .child(deferred(window_buttons(self.layers.read(cx).is_full(), window, cx)).with_priority(60))
             .into_any_element()
@@ -918,6 +955,15 @@ pub fn let_files_in(window: &mut Window, cx: &mut App) {
 /// A window too narrow for the list and the conversation side by side.
 pub fn is_narrow(window: &Window) -> bool {
     window.viewport_size().width < px(760.)
+}
+
+/// The navigation as it is in this window: beside its words there would be too little room for anything else in a
+/// narrow one, which has the icons alone.
+pub fn nav_style(window: &Window, cx: &App) -> NavStyle {
+    match cx.look().a.nav {
+        NavStyle::Labels if is_narrow(window) => NavStyle::Rail,
+        style => style,
+    }
 }
 
 /// Closing hides to the tray when that is wanted, so messages keep arriving. Every way of closing the
@@ -978,7 +1024,7 @@ pub fn window_buttons(dark: bool, window: &Window, cx: &App) -> gpui::Div {
         }
         Controls::Mac => {
             // Centred over an icon rail; otherwise on the gutter, as in every Mac app.
-            let left = if look.a.nav == NavStyle::Rail { (RAIL - LIGHTS) / 2. } else { GUTTER };
+            let left = if nav_style(window, cx) == NavStyle::Rail { (RAIL - LIGHTS) / 2. } else { GUTTER };
             div().absolute().top(px((BAR - 12.) / 2.)).left(px(left)).child(lights())
         }
     }
@@ -1199,6 +1245,11 @@ pub fn chat_captions_width(cx: &App) -> Pixels {
 /// Space the header of the list leaves for the window buttons, when it is the only column.
 pub fn list_captions_width(cx: &App) -> Pixels {
     if cx.try_global::<Here>().is_some_and(|h| h.alone) { captions_width(cx) } else { px(0.) }
+}
+
+/// Whether the main window shows a conversation. Only for use while drawing.
+pub fn has_talk(cx: &App) -> bool {
+    cx.try_global::<Here>().is_some_and(|h| h.talk)
 }
 
 /// Space the header of the leftmost column leaves for the lights of macOS. With a rail they are on the

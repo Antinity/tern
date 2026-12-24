@@ -235,7 +235,7 @@ impl Composer {
         let t = cx.look().t.clone();
         let popup = self.popup.as_ref()?;
         let on = popup.at == i;
-        let line = |text: String| div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.)).child(text);
+        let line = |text: String| div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.)).child(words(text));
         let quiet = |text: String| line(text).flex_1().text_size(px(12.)).text_color(t.text2);
         let base = div()
             .id(("choice", i))

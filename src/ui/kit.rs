@@ -375,8 +375,9 @@ impl Render for Tip {
             .font(crate::ui::font())
             .text_size(px(12.))
             .text_color(t.text)
-            .child(words((self.text)(cx)))
-            .when_some(self.keys.clone(), |el, k| el.child(div().text_color(t.text3).child(k)))
+            // Without this a long one would run out of the card instead of going on below.
+            .child(div().min_w_0().child(words((self.text)(cx))))
+            .when_some(self.keys.clone(), |el, k| el.child(div().flex_none().text_color(t.text3).child(k)))
             .into_any_element()
     }
 }
@@ -1215,7 +1216,7 @@ pub fn empty(glyph: &str, title: impl Into<SharedString>, text: impl Into<Shared
         .p(px(24.))
         .text_center()
         .child(div().mb(px(8.)).child(icon(glyph, 34., t.text3)))
-        .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(14.)).child(title.into()))
+        .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(14.)).child(words(title)))
         .child(hint(text, cx).max_w(px(260.)))
 }
 

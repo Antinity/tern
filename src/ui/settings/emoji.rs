@@ -66,7 +66,7 @@ fn set_tile(set: EmojiSet, on: bool, cx: &App) -> AnyElement {
         (State::Fetching(part), _) => col()
             .w(px(150.))
             .gap(px(6.))
-            .child(quiet(format!("Downloading, {:.0} %", part * 100.).into()))
+            .child(quiet(format!("Downloading, {:.0}%", part * 100.).into()))
             .child(div().h(px(3.)).rounded(px(2.)).bg(t.field).child(div().h_full().rounded(px(2.)).bg(t.accent).w(gpui::relative(part.clamp(0., 1.)))))
             .into_any_element(),
         (State::Looking, _) => spinner(16., t.text3, cx),

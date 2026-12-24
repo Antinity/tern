@@ -111,7 +111,7 @@ pub fn all(cx: &App) -> Vec<Cmd> {
         toggle("trash", "Keep deleted messages", "Show what others took back", &["anti delete", "revoked"], s.keep_deleted, |s| {
             s.keep_deleted = !s.keep_deleted
         }),
-        toggle("bell", "Notifications", "", &["alerts", "silence"], s.notify, |s| s.notify = !s.notify),
+        toggle("bell", "Show notifications", "For new messages", &["alerts", "silence"], s.notify, |s| s.notify = !s.notify),
         toggle("moon", "Focus hours", "", &["quiet hours", "do not disturb", "night"], s.focus_hours, |s| s.focus_hours = !s.focus_hours),
     ]);
     for (section, icon, name) in [

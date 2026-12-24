@@ -311,7 +311,7 @@ impl Render for Onboarding {
         let (code, trouble) = match &cx.hub().read(cx).connection {
             Connection::Pairing { code, .. } => (code.clone(), None),
             Connection::Offline(why) if why.is_empty() => (None, Some("No connection to WhatsApp.".to_owned())),
-            Connection::Offline(why) => (None, Some(format!("No connection to WhatsApp: {why}"))),
+            Connection::Offline(why) => (None, Some(why.clone())),
             Connection::LoggedOut(why) if why.is_empty() => (None, Some("This computer was unlinked.".to_owned())),
             Connection::LoggedOut(why) => (None, Some(why.clone())),
             _ => (None, None),

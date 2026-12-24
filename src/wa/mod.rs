@@ -17,6 +17,9 @@ use crate::model::*;
 use crate::store::Store;
 pub use live::faces::largest;
 
+/// Why WhatsApp does not talk to this Tern any more. Trying again is no help, a newer one is.
+pub const OUTDATED: &str = "WhatsApp no longer accepts this version of Tern. Install the newest version.";
+
 /// What the backend may do on its own, from the preferences.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Policy {

@@ -40,10 +40,12 @@ use crate::theme::{ActiveLook, ComposerStyle, Look};
 use crate::ui::info::Page;
 use crate::ui::kit::*;
 use crate::ui::nav::{Menu, MenuAt, Toast};
-use crate::ui::picker::{Picked, Picker};
+use crate::ui::picker::{self, Picked, Picker};
 use crate::ui::glass::{self, Part};
+use crate::ui::settings::steady;
 use crate::ui::shell::{captions_width, chat_captions_width, lights_width};
-use crate::ui::{ArchiveChat, GoToDay, PinChat, SearchChat, ToggleInfo, dialogs, extras, fmt, keys, nav, popout};
+use crate::ui::sidebar::row::{ask_clear, ask_delete, ask_leave, has_left};
+use crate::ui::{ArchiveChat, GoToDay, PinChat, SearchChat, ToggleInfo, call, dialogs, extras, fmt, keys, nav, offline, popout};
 use crate::wa::Command;
 
 /// How much further out than its content a highlight reaches.
@@ -61,7 +63,7 @@ const ALBUM: i64 = 2 * 60;
 const EDIT_WINDOW: i64 = 15 * 60;
 
 /// Paints a translucent colour onto an opaque one, for things that overlap others.
-fn over(top: Hsla, below: Hsla) -> Hsla {
+pub(super) fn over(top: Hsla, below: Hsla) -> Hsla {
     let (a, b): (Rgba, Rgba) = (top.into(), below.into());
     let mix = |x: f32, y: f32| x * a.a + y * (1. - a.a);
     Rgba { r: mix(a.r, b.r), g: mix(a.g, b.g), b: mix(a.b, b.b), a: 1. }.into()
@@ -325,8 +327,6 @@ impl Render for Quick {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(21.))
-                        .line_height(px(28.))
                         .border_1()
                         .border_color(gpui::transparent_black())
                         .when(on, |el| el.bg(t.selected))
@@ -337,7 +337,7 @@ impl Render for Quick {
                         .focus_visible(|s| s.border_color(t.accent))
                         .role(Role::Button)
                         .aria_label(format!("React with {e}"))
-                        .child(e)
+                        .child(crate::ui::kit::emoji(e, 24.))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             bubble::react(&this.message, &pick, cx);
                             cx.emit(DismissEvent);
@@ -359,7 +359,7 @@ impl Render for Quick {
                         let _alive = &this;
                     })
                     .detach();
-                    nav::popover(picker, at, window, cx);
+                    picker::open(picker, at, window, cx);
                 }))),
         )
     }
@@ -1091,17 +1091,24 @@ impl Conversation {
     pub fn is_busy(&self, cx: &App) -> bool {
         self.composer.read(cx).is_busy()
     }
-    /// Offers files for sending, with a preview.
+    /// Why files cannot be sent here, if they cannot.
+    pub fn no_files(&self, cx: &App) -> Option<String> {
+        self.composer.read(cx).why_closed(cx)
+    }
+    /// Offers files for sending, with a preview. That is above the field, which selecting messages takes away.
     pub fn attach(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_choosing(window, cx);
         self.composer.update(cx, |c, cx| c.attach(paths, window, cx));
     }
     /// [`Self::attach`] for a picture Tern has just made, which goes again when it is not sent.
     pub fn attach_own(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_choosing(window, cx);
         self.composer.update(cx, |c, cx| c.attach_own(path, window, cx));
     }
-    /// Whether anything can be sent here.
-    pub fn takes_files(&self, cx: &App) -> bool {
-        !self.composer.read(cx).is_closed(cx)
+    fn stop_choosing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chosen.is_some() {
+            self.choose(None, window, cx);
+        }
     }
     /// Leaves the innermost mode (selection, search, reply, edit). False when there was none.
     pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -1343,10 +1350,11 @@ impl Conversation {
         let (jid, jid2) = (self.jid.clone(), self.jid.clone());
         let hover = t.hover;
         let accent = t.accent;
-        let calls = chat.as_ref().is_none_or(|c| matches!(c.kind, ChatKind::Direct | ChatKind::Group)) && !cx.hub().read(cx).is_me(&self.jid);
+        let left = cx.hub().read(cx).groups.get(&self.jid).is_some_and(|g| has_left(g));
+        let calls = chat.as_ref().is_none_or(|c| matches!(c.kind, ChatKind::Direct | ChatKind::Group)) && !left && !cx.hub().read(cx).is_me(&self.jid);
         let call = |video: bool| {
             let jid = self.jid.clone();
-            move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| cx.hub().read(cx).send(Command::Call { chat: jid.clone(), video })
+            move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| call::place(&jid, video, window, cx)
         };
         // What is left for the name beside the picture, the menu, the way back and three more buttons. Where that is
         // too little to read it, the three are in the menu.
@@ -1396,7 +1404,7 @@ impl Conversation {
                                         .when(quiet, |el| el.child(icon("bell-slash-fill", 13., t.text3))),
                                 )
                                 .when(!line.is_empty(), |el| {
-                                    el.child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.)).line_height(px(16.)).text_color(if busy { t.accent_ink } else { t.text2 }).child(line))
+                                    el.child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.)).line_height(px(16.)).text_color(if busy { t.accent_ink } else { t.text2 }).child(words(line)))
                                 }),
                         )
                         .on_click(move |_, window, cx| nav::info(Page::Chat(jid.clone()), window, cx)),
@@ -1466,8 +1474,8 @@ impl Conversation {
     fn call_strip(&mut self, look: &Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let hub = cx.hub();
         let phase = hub.read(cx).call.as_ref().filter(|c| c.chat == self.jid).map(|c| c.phase.clone());
-        let line = phase.as_ref().filter(|p| !matches!(p, CallPhase::Ended(_))).and_then(|_| crate::ui::call::status(cx));
-        let Some(line) = line else {
+        let status = phase.as_ref().filter(|p| !matches!(p, CallPhase::Ended(_))).and_then(|_| call::status(cx));
+        let Some((who, state)) = status else {
             self.second = None;
             return None;
         };
@@ -1500,11 +1508,12 @@ impl Conversation {
                 .tab_index(0)
                 .focus_visible(move |s| s.border_color(ink))
                 .role(Role::Button)
-                .aria_label(format!("{line}, return to the call"))
+                .aria_label(format!("{who}, {state}, return to the call"))
                 .child(icon("phone-fill", 14., ink))
-                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(words(line)))
+                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(words(format!("{who},"))))
+                .child(div().flex_none().font_features(steady()).child(state))
                 .child(div().flex_none().ml(px(8.)).font_weight(FontWeight::SEMIBOLD).underline().child("Return"))
-                .on_click(|_, _, cx| crate::ui::call::raise(cx))
+                .on_click(|_, _, cx| call::raise(cx))
                 .into_any_element(),
         )
     }
@@ -1517,8 +1526,13 @@ impl Conversation {
             (Connection::Online, None) => return None,
             (Connection::Online, Some(p)) => (format!("Getting your messages, {p}%"), true, t.text2),
             (Connection::Starting | Connection::Connecting, _) => ("Connecting".to_owned(), true, t.text2),
-            (Connection::Offline(_), _) if self.is_channel() => ("You are offline. New posts come when the connection is back.".to_owned(), false, t.warning),
-            (Connection::Offline(_), _) => ("You are offline. Messages are sent when the connection is back.".to_owned(), false, t.warning),
+            // A screen reader says this by itself, because nobody goes looking for it.
+            (Connection::Offline(why), _) if !why.is_empty() => {
+                let strip = offline::strip(why, t.panel, look).a11y_synthetic_children(|b| b.parent_node().set_live(accesskit::Live::Polite));
+                return Some(strip.into_any_element());
+            }
+            (Connection::Offline(_), _) if self.is_channel() => ("No connection. New posts come when it is back.".to_owned(), false, t.warning),
+            (Connection::Offline(_), _) => ("No connection. What you send waits here until it is back.".to_owned(), false, t.warning),
             _ => ("This computer is not linked to a phone".to_owned(), false, t.warning),
         };
         Some(
@@ -1571,7 +1585,7 @@ impl Conversation {
                         .text_size(px(13.))
                         .text_color(t.text)
                         .cursor_pointer()
-                        .child(name)
+                        .child(words(name))
                         .on_click(move |_, window, cx| nav::open_message(chat.clone(), id.clone(), window, cx)),
                 )
                 .child(div().flex_none().text_size(px(11.)).text_color(t.text3).child(format!("{} / {}", clock(at), clock(p.seconds))))
@@ -1743,15 +1757,19 @@ fn chat_menu(jid: &str, at: Bounds<Pixels>, also: Option<bool>, window: &mut Win
     let send = |c: Command| move |_: &mut Window, cx: &mut App| cx.hub().read(cx).send(c.clone());
     let muted = chat.is_muted(now());
     let group = chat.is_group();
-    let name = chat.name.clone();
-    let (j1, j2, n2) = (j.clone(), j.clone(), name.clone());
+    let leaves = group && !cx.hub().read(cx).groups.get(jid).is_some_and(|g| has_left(g));
     let (own, on_top) = (popout::is_one(window, cx), popout::is_on_top(window, cx));
-    let call = |video: bool| send(Command::Call { chat: j.clone(), video });
+    let call = |video: bool| {
+        let j = j.clone();
+        move |window: &mut Window, cx: &mut App| call::place(&j, video, window, cx)
+    };
     let menu = Menu::new()
-        .when(also == Some(true), |m| m.item("video-camera", "Video call", call(true)).item("phone", "Voice call", call(false)))
+        // In a low window the menu lies over the button that opened it, with its first entry below the pointer.
         .when(also.is_some(), |m| {
-            m.item("magnifying-glass", "Search in this chat", |window, cx| window.dispatch_action(Box::new(SearchChat), cx)).keys(&keys::of::<SearchChat>(cx)).line()
+            m.item("magnifying-glass", "Search in this chat", |window, cx| window.dispatch_action(Box::new(SearchChat), cx)).keys(&keys::of::<SearchChat>(cx))
         })
+        .when(also == Some(true), |m| m.item("video-camera", "Video call", call(true)).item("phone", "Voice call", call(false)))
+        .line()
         .when(own, |m| {
             m.item("push-pin", "Keep in front", popout::toggle_on_top)
                 .checked(on_top)
@@ -1775,40 +1793,14 @@ fn chat_menu(jid: &str, at: Bounds<Pixels>, also: Option<bool>, window: &mut Win
         .item("chart-bar", "Statistics", with(extras::stats))
         .item("export", "Export chat", with(extras::export))
         .line()
-        .item("backspace", "Clear messages", move |window, cx| {
-            let j = j1.clone();
-            nav::confirm(
-                "Clear all messages?",
-                "They disappear from your devices. The chat stays in your list.",
-                "Clear messages",
-                move |_, cx| cx.hub().read(cx).send(Command::Clear { chat: j.clone() }),
-                window,
-                cx,
-            )
-        })
+        // The questions are those of the list and the panel, word for word.
+        .item("backspace", "Clear messages", with(ask_clear))
         .danger()
-        .item(if group { "sign-out" } else { "trash" }, if group { "Leave group" } else { "Delete chat" }, move |window, cx| {
-            let j = j2.clone();
-            let (title, text, verb) = if group {
-                (format!("Leave {n2}?"), "You will no longer receive messages from this group. The others see that you left.", "Leave group")
-            } else {
-                (format!("Delete the chat with {n2}?"), "The chat and its messages disappear from your devices.", "Delete chat")
-            };
-            nav::confirm(
-                title,
-                text,
-                verb,
-                move |window, cx| {
-                    let c = if group { Command::LeaveGroup(j.clone()) } else { Command::DeleteChat { chat: j.clone() } };
-                    cx.hub().read(cx).send(c);
-                    if !group {
-                        nav::leave_chat(window, cx)
-                    }
-                },
-                window,
-                cx,
-            )
-        })
+        .item(
+            if leaves { "sign-out" } else { "trash" },
+            if leaves { "Leave group" } else if group { "Delete group" } else { "Delete chat" },
+            with(if leaves { ask_leave } else { ask_delete }),
+        )
         .danger();
     nav::menu(menu, at, window, cx);
 }

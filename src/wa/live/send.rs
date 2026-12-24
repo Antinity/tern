@@ -60,7 +60,7 @@ impl Live {
         } else {
             None
         };
-        let id = MessageId::new(id).say("This message has no usable id.")?;
+        let id = MessageId::new(id).say("This message cannot be changed from this computer. Try it on your phone.")?;
         Ok((Place { chat: jid, sender, id, mine: message.from_me }, message))
     }
 
@@ -334,7 +334,7 @@ impl Live {
     }
 
     async fn transmit(&self, client: &Client, row: &Message) -> Result<()> {
-        const UNSENT: &str = "WhatsApp did not accept this message. Try again in a moment.";
+        const UNSENT: &str = "WhatsApp did not accept this message.";
         let to = parse_jid(&row.chat)?;
         let raw = self.keep(self.store.raw(&row.chat, &row.id)).flatten().and_then(|r| convert::decode(&r));
         let mut message = raw.ok_or_else(|| anyhow!("This message is damaged and cannot be sent. Write it again."))?;
@@ -405,7 +405,7 @@ impl Live {
         let Some(kind) = media_type(message).filter(|_| needs_upload(message)) else { return Ok(false) };
         const MISSING: &str = "The file is no longer on this computer. Attach it again.";
         let path = row.detail.media.as_ref().and_then(|m| m.path.clone()).ok_or_else(|| anyhow!("{MISSING}"))?;
-        const SLOW: &str = "The file could not be uploaded. Check your connection and try again.";
+        const SLOW: &str = "The file could not be uploaded. Check your connection.";
         let mut bytes = tokio::fs::read(path).await.say(MISSING)?;
         if kind == MediaType::Video {
             media::without_place(&mut bytes);

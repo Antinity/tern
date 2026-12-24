@@ -16,7 +16,9 @@
 //! hold x1 y1 x2 y2       like drag, but the button stays down          pull x y     moves on with it down
 //! keys ctrl|shift        holds only these keys from now on, or none     drop x y     lets go of the button
 //! files x y <path>       drops this file there, as from the Explorer; the path may have spaces in it
+//! files over x y <path>  only holds it there       files away    takes it out of the window again
 //! update available|downloading|ready|installing|failed|not-installed|installed|none   a made-up new version in this state
+//! offline <reason>       the connection is gone, for this reason or none       online     and is there again
 //! ```
 //!
 //! Commands for the pointer can end in `ctrl` or `shift`, which are then held: `click 300 200 shift`.
@@ -35,7 +37,8 @@ use gpui::{
     PlatformInput, Point, ScrollDelta, ScrollEvent, TouchPhase, Window, point, px, size,
 };
 
-use crate::hub::ActiveHub;
+use crate::hub::{ActiveHub, HubEvent};
+use crate::model::Connection;
 use crate::settings::change;
 use crate::theme::{Mode, Style};
 use crate::ui::nav;
@@ -157,6 +160,14 @@ async fn run(main: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncApp)
                 use crate::update::ActiveUpdater;
                 cx.updater().update(cx, |u, cx| u.pretend(rest, cx))
             })?,
+            "offline" | "online" => cx.update(|cx| {
+                let connection = if command == "online" { Connection::Online } else { Connection::Offline(rest.to_owned()) };
+                cx.hub().update(cx, |h, cx| {
+                    h.connection = connection;
+                    cx.emit(HubEvent::Connection);
+                    cx.notify()
+                })
+            }),
             "icon" => {
                 let path = rest.into();
                 cx.update(|cx| crate::icon::take(path, cx));
@@ -298,14 +309,19 @@ async fn run(main: AnyWindowHandle, script: &str, out: &Path, cx: &mut AsyncApp)
                     window.update(cx, |_, w, cx| release(w, cx, p, MouseButton::Left, 1, modifiers))?;
                 }
             }
+            "files" if rest == "away" => {
+                window.update(cx, |_, w, cx| w.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Exited), cx))?;
+            }
             "files" => {
+                let (held, rest) = rest.strip_prefix("over ").map_or((false, rest), |rest| (true, rest));
                 let mut parts = rest.splitn(3, ' ');
                 let p = at(&[parts.next().unwrap_or_default(), parts.next().unwrap_or_default()])?;
                 let (p, path) = (point(px(p[0]), px(p[1])), std::path::absolute(parts.next().unwrap_or_default())?);
                 anyhow::ensure!(path.is_file(), "no file {}", path.display());
                 let paths = gpui::ExternalPaths([path].into_iter().collect());
                 window.update(cx, |_, w, cx| crate::ui::shell::let_files_in(w, cx))?;
-                for event in [FileDropEvent::Entered { position: p, paths }, FileDropEvent::Pending { position: p }, FileDropEvent::Submit { position: p }] {
+                let events = [FileDropEvent::Entered { position: p, paths }, FileDropEvent::Pending { position: p }, FileDropEvent::Submit { position: p }];
+                for event in events.into_iter().take(if held { 2 } else { 3 }) {
                     window.update(cx, |_, w, cx| w.dispatch_event(PlatformInput::FileDrop(event), cx))?;
                     frames(main, 32, cx).await?;
                 }

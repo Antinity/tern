@@ -10,8 +10,7 @@ use super::marks::{Mark, Text};
 use super::place::P;
 use super::{Editor, INKS, letters};
 use crate::ui::chat::composer::{Tinted, mark_emoji};
-use crate::ui::nav;
-use crate::ui::picker::{Picked, Picker};
+use crate::ui::picker::{self, Picked, Picker};
 
 pub(super) struct Typing {
     /// Which text is changed; `None` for a new one.
@@ -164,7 +163,7 @@ impl Editor {
                 cx.notify();
             }
         }));
-        nav::popover(picker, at, window, cx);
+        picker::open(picker, at, window, cx);
     }
 }
 
