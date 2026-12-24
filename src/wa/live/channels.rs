@@ -205,17 +205,15 @@ fn picture_id(path: &str) -> &str {
 /// The picture of a channel is no profile picture: its address is among the facts, and anybody may read it.
 async fn picture(path: &str) -> Option<Vec<u8>> {
     let url = if path.starts_with("https://") { path.to_owned() } else { format!("https://{}{path}", DEFAULT_MEDIA_HOSTS[0]) };
-    match UreqHttpClient::new().with_max_body_bytes(4_000_000).execute(HttpRequest::get(&url)).await {
-        Ok(answer) if answer.status_code == 200 => Some(answer.body.to_vec()),
-        Ok(answer) => {
-            log::debug!("the picture of a channel was refused: {}", answer.status_code);
-            None
-        }
-        Err(error) => {
-            log::debug!("the picture of a channel could not be fetched: {error}");
-            None
-        }
+    let web = UreqHttpClient::new().with_max_body_bytes(4_000_000);
+    // Nothing else ends a download from a server that went silent, and all other channels wait for this one.
+    match tokio::time::timeout(Duration::from_secs(30), web.execute(HttpRequest::get(&url))).await {
+        Ok(Ok(answer)) if answer.status_code == 200 => return Some(answer.body.to_vec()),
+        Ok(Ok(answer)) => log::debug!("the picture of a channel was refused: {}", answer.status_code),
+        Ok(Err(error)) => log::debug!("the picture of a channel could not be fetched: {error}"),
+        Err(_) => log::debug!("the picture of a channel did not arrive in time"),
     }
+    None
 }
 
 impl Live {
@@ -563,14 +561,20 @@ impl Live {
             state.channels.turn
         };
         let there = || {
-            let state = self.state.lock();
-            state.channels.turn == turn && state.open.as_deref() == Some(channel.as_str())
+            let is_open = {
+                let state = self.state.lock();
+                state.channels.turn == turn && state.open.as_deref() == Some(channel.as_str())
+            };
+            // Nothing says that a chat was closed, and one that was left is closed for good.
+            is_open && self.follows(&channel)
         };
         let Ok(jid) = parse_jid(&channel) else { return };
         let mut first = true;
         while let (true, Ok(client)) = (there(), self.client()) {
             // Nobody looks at it behind other windows; what is new is sent all the same.
             if !first && !self.front.load(Ordering::Relaxed) {
+                // Whoever holds on to it keeps the session open, which then cannot be deleted by logging out.
+                drop(client);
                 tokio::time::sleep(Duration::from_secs(20)).await;
                 continue;
             }
@@ -583,6 +587,7 @@ impl Live {
                 log::debug!("the numbers of a channel are not sent: {error}");
                 300
             });
+            drop(client);
             tokio::time::sleep(Duration::from_secs(lasts.saturating_sub(5).max(25))).await;
         }
     }

@@ -194,6 +194,8 @@ impl Live {
                     SLOW
                 }
             };
+            // It keeps the session open, which logging out has to delete, and a pause can be a long one.
+            drop(client);
             tokio::time::sleep(wait).await;
         }
     }

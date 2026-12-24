@@ -77,6 +77,8 @@ pub struct Shell {
     /// The panel has the place of the conversation, because both do not fit.
     covered: bool,
     onboarding: Option<Entity<Onboarding>>,
+    /// Whose messages are on the screen.
+    account: String,
     lock: Option<Entity<Lock>>,
     /// The chat, and perhaps the message, that was asked for while the passcode was.
     after_unlock: Option<(String, Option<String>)>,
@@ -167,6 +169,7 @@ impl Shell {
             panel: None,
             covered: false,
             onboarding: None,
+            account: hub.read(cx).me.jid.clone(),
             lock,
             after_unlock: None,
             layers,
@@ -214,6 +217,10 @@ impl Shell {
 
     fn check_pairing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let hub = cx.hub();
+        let now = hub.read(cx).me.jid.clone();
+        if now != self.account && !std::mem::replace(&mut self.account, now).is_empty() {
+            self.begin_anew(window, cx)
+        }
         let h = hub.read(cx);
         let linked = !h.me.jid.is_empty();
         let wants = match &h.connection {
@@ -227,6 +234,16 @@ impl Shell {
             self.focus.focus(window, cx);
         }
         cx.notify();
+    }
+
+    /// Somebody has logged out, and whoever links this computer next must not see any of it. The lists read again by
+    /// themselves.
+    fn begin_anew(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.layers.update(cx, |l, cx| l.close_all(window, cx));
+        self.sidebar.update(cx, |s, cx| s.clear(window, cx));
+        (self.chat, self.away, self.info, self.panel, self.after_unlock) = Default::default();
+        self.aside.clear();
+        self.show(Pane::Chats, window, cx);
     }
 
     /// The hub marks messages read only while this window is in front, unlocked, with the chat open.
@@ -519,6 +536,11 @@ impl Shell {
     /// Files, a recording or a change to a message, which would be lost if Tern closed now.
     pub fn has_unsent(&self, cx: &App) -> bool {
         self.chat.iter().chain(&self.aside).any(|c| c.read(cx).is_busy(cx)) || popout::has_unsent(cx)
+    }
+
+    /// Whether somebody is in the middle of a message, whose next key would be lost to anything that opens now.
+    pub fn is_writing(&self, window: &Window, cx: &App) -> bool {
+        self.chat.as_ref().is_some_and(|c| c.read(cx).is_writing(window, cx))
     }
 
     /// For how long nobody has touched anything, if something may open by itself at all: not during a call, over
