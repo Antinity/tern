@@ -209,6 +209,7 @@ These are the keys Tern starts with. **Settings > Shortcuts** changes each of th
 | `Ctrl+\` | Show or hide the chat list |
 | `Ctrl++`, `Ctrl+-`, `Ctrl+0` | Zoom in, zoom out, actual size |
 | `Ctrl+B`, `Ctrl+I`, `Ctrl+Shift+X`, `Ctrl+Shift+C` | Bold, italic, strikethrough, monospace |
+| `Shift+Tab` twice, then `Up`, `Down` | From the message field to the messages and through them; `Enter` opens the menu of one |
 | `Esc` | Leave a reply, an edit or a search |
 | `Ctrl+Shift+L` | Lock Tern |
 | `Ctrl+Q` | Quit |
