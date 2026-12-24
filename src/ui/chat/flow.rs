@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement, LayoutId,
-    ListState, ParentElement, Pixels, Style, Styled, Window, canvas, div, list, px, relative, size,
+    ListOffset, ListState, ParentElement, Pixels, Style, Styled, Window, canvas, div, list, px, relative, size,
 };
 
 use crate::theme::Look;
@@ -115,12 +115,21 @@ pub struct Flow {
     look: Look,
     /// How much of the lower end something floats over. The last message ends above it.
     foot: f32,
+    /// A row that begins right below what floats over the upper end, which is this high.
+    top: Option<(usize, f32)>,
+}
+
+impl Flow {
+    pub fn top(mut self, row: Option<usize>, below: f32) -> Self {
+        self.top = row.map(|row| (row, below)).filter(|_| below > 0.);
+        self
+    }
 }
 
 pub fn flow(state: ListState, glide: Rc<RefCell<Glide>>, keys: &[String], look: &Look, foot: f32, row: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static) -> Flow {
     let held = std::mem::take(&mut glide.borrow_mut().held);
     let pivot = held.into_iter().find_map(|(key, above)| Some((keys.iter().position(|k| *k == key)?, above)));
-    Flow { state, glide, pivot, row: Rc::new(row), look: look.clone(), foot }
+    Flow { state, glide, pivot, row: Rc::new(row), look: look.clone(), foot, top: None }
 }
 
 impl Element for Flow {
@@ -141,6 +150,17 @@ impl Element for Flow {
     }
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> AnyElement {
+        if let Some((row, below)) = self.top.take() {
+            // The list only knows how to put a row at its own edge, and not how high those above it are. They are
+            // measured now, so that this frame already begins in the right place.
+            let space = size(AvailableSpace::Definite(bounds.size.width), AvailableSpace::MinContent);
+            let (mut at, mut above) = (row, 0.);
+            while at > 0 && above < below {
+                at -= 1;
+                above += f32::from((self.row)(at, window, cx).layout_as_root(space, window, cx).height);
+            }
+            self.state.scroll_to(ListOffset { item_ix: at, offset_in_item: px((above - below).max(0.)) });
+        }
         let count = self.state.item_count();
         let length = self.look.duration(MS);
         let moves = self.look.a.motion.flow && !length.is_zero();
