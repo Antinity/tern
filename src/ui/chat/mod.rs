@@ -581,7 +581,7 @@ impl Conversation {
             HubEvent::Older { chat, found } if *chat == self.jid => {
                 if *found {
                     self.past = Past::Here;
-                    self.older(cx);
+                    self.older(false, cx);
                 } else {
                     self.past = Past::Beginning;
                     self.list.remeasure_items(0..1);
@@ -749,7 +749,9 @@ impl Conversation {
         (self.msgs, self.rows, self.keys) = (msgs, rows, keys);
     }
 
-    fn older(&mut self, cx: &mut Context<Self>) {
+    /// Reads on towards the oldest message. Those that are not here are asked for when somebody has `scrolled` there,
+    /// and otherwise only while there is too little to scroll in: a chat must not fetch all it ever was by itself.
+    fn older(&mut self, scrolled: bool, cx: &mut Context<Self>) {
         if self.past != Past::Here {
             return;
         }
@@ -757,7 +759,7 @@ impl Conversation {
         let store = hub.read(cx).store.clone();
         let before = self.msgs.first().map(|m| (m.ts, m.id.clone()));
         let page = store.page_before(&self.jid, before.as_ref().map(|(ts, id)| (*ts, id.as_str())), PAGE).unwrap_or_default();
-        if page.len() < PAGE {
+        if page.len() < PAGE && (scrolled || self.msgs.len() + page.len() < AHEAD) {
             self.past = Past::Asked;
             hub.read(cx).send(Command::Older(self.jid.clone()));
         }
@@ -801,7 +803,7 @@ impl Conversation {
         let Range { start: mut top, mut end } = seen;
         if top < AHEAD && self.past == Past::Here {
             let before = self.rows.len();
-            self.older(cx);
+            self.older(true, cx);
             let more = self.rows.len().saturating_sub(before);
             (top, end) = (top + more, end + more);
         }
@@ -924,8 +926,8 @@ impl Conversation {
         cx.stop_propagation();
     }
 
-    /// Whether Ctrl+Home and Ctrl+End belong to what is being written.
-    fn is_writing(&self, window: &Window, cx: &App) -> bool {
+    /// Whether somebody is in the middle of writing something, to which keys such as Ctrl+Home belong.
+    pub fn is_writing(&self, window: &Window, cx: &App) -> bool {
         let search = self.search.as_ref().is_some_and(|s| s.input.read(cx).focus_handle(cx).is_focused(window) && !s.input.read(cx).value().is_empty());
         search || (!self.composer.read(cx).is_blank(cx) && self.composer.read(cx).focus_handle(cx).is_focused(window))
     }
@@ -1841,6 +1843,8 @@ impl Render for Conversation {
         let head_height = self.head_height();
         let t = look.t.clone();
         let away = (self.below || !self.at_end()) && !self.msgs.is_empty();
+        // Nothing says that the pointer has left it when it goes from under the pointer.
+        self.on_day &= away;
         let waiting = self.waiting;
         let day = self.day;
         let messages = if self.msgs.is_empty() {
@@ -1884,7 +1888,7 @@ impl Render for Conversation {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(on.t.text2)
                     .child(div().relative().child(fmt::day(ts, now())));
-                let chip = self.day_chip(chip, ts, cx).occlude().on_hover(cx.listener(|this, on: &bool, _, cx| {
+                let chip = self.day_chip(chip, ts, cx).block_mouse_except_scroll().on_hover(cx.listener(|this, on: &bool, _, cx| {
                     this.on_day = *on;
                     this.hide_day(cx)
                 }));

@@ -147,6 +147,7 @@ impl Composer {
                 if !this.handed_over {
                     this.save_draft(cx);
                 }
+                tray::discard(std::mem::take(&mut this.tray), cx);
                 if this.typing.is_some() {
                     this.tell(Activity::Idle, cx);
                 }

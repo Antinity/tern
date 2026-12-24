@@ -521,7 +521,7 @@ impl Composer {
 }
 
 /// Pasted pictures that were not sent leave nothing behind.
-fn discard(items: Vec<Item>, cx: &mut Context<Composer>) {
+pub(super) fn discard(items: Vec<Item>, cx: &App) {
     let paths: Vec<_> = items.into_iter().filter(|i| i.pasted).map(|i| i.path).collect();
     if !paths.is_empty() {
         cx.background_spawn(async move {

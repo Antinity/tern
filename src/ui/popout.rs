@@ -251,6 +251,11 @@ fn shut(window: &mut Window, cx: &mut App) {
     if hub.read(cx).open_chat() == Some(&jid) {
         hub.update(cx, |h, cx| h.set_open(None, cx));
     }
+    // A window that is gone does not say any more that nobody is at it, and whoever seems to be here gets no
+    // notifications on the phone.
+    if window.is_window_active() {
+        hub.read(cx).send(Command::Front(false));
+    }
     window.remove_window();
     gone(&jid, cx);
 }
@@ -263,6 +268,16 @@ fn gone(jid: &str, cx: &mut App) {
     cx.defer(move |cx| {
         main.update(cx, |_, window, cx| nav::shell(window, cx, move |s, window, cx| s.returned(&jid, window, cx))).ok();
     });
+}
+
+/// Shows the conversation again where the panel has its place.
+pub fn uncover(window: &Window, cx: &mut App) {
+    if let Some(view) = of(window, cx) {
+        view.update(cx, |v, cx| {
+            v.info = None;
+            cx.notify()
+        })
+    }
 }
 
 /// Closes the window of a chat that must not be on screen any more.
@@ -590,6 +605,11 @@ impl Render for Popout {
             .on_action(cx.listener(|this, _: &SearchChat, window, cx| {
                 this.info = None;
                 this.chat.update(cx, |c, cx| c.search(window, cx));
+                cx.notify()
+            }))
+            .on_action(cx.listener(|this, _: &GoToDay, window, cx| {
+                this.info = None;
+                this.chat.update(cx, |c, cx| c.dates(None, None, window, cx));
                 cx.notify()
             }))
             .on_action(cx.listener(|this, _: &ToggleInfo, window, cx| this.open_info(Page::Chat(this.jid.clone()), window, cx)))
