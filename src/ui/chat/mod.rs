@@ -745,6 +745,11 @@ impl Conversation {
             picked.retain(|m| !here.contains(m.id.as_str()));
         }
         self.away = picked;
+        // The row that begins below the header has another number now.
+        self.top = self.top.and_then(|(row, frames)| {
+            let key = self.keys.get(row)?;
+            Some((keys.iter().position(|k| k == key)?, frames))
+        });
         (self.msgs, self.rows, self.keys) = (msgs, rows, keys);
     }
 
@@ -961,28 +966,22 @@ impl Conversation {
             return;
         }
         let high = place(row).map(|(top, bottom)| bottom - top).or_else(|| self.list.bounds_for_item(row).map(|b| b.size.height.into()));
-        if from_above && high.is_some_and(|high| high <= below - above) {
+        let fits = |more: f32| high.is_some_and(|high| high + more <= below - above);
+        let begins = if from_above && fits(0.) {
             self.list.scroll_to_reveal_item(row);
+            None
         } else {
             // More than a day and a line above a message may be too much to have both in sight.
-            let whole = high.is_some_and(|high| high + 120. <= below - above);
-            self.begin_with(if whole { first } else { row });
-        }
+            let first = if fits(120.) { first } else { row };
+            self.begin_at(first);
+            Some(self.keys[first].clone())
+        };
         let (top, rows) = (self.list.logical_scroll_top().item_ix, self.glide.borrow().seen(self.list.viewport_bounds()).len());
         self.scrolled(top..top + rows, cx);
-    }
-
-    /// Puts a row at the upper end of what can be read, and so much of the rows above it behind the header.
-    fn begin_with(&self, row: usize) {
-        let head = px(self.head_height());
-        let (mut from, mut above) = (row, px(0.));
-        while from > 0 && above < head {
-            self.list.scroll_to(ListOffset { item_ix: from - 1, offset_in_item: px(0.) });
-            // One that was never near the window has no height yet.
-            let Some(b) = self.list.bounds_for_item(from - 1) else { break };
-            (from, above) = (from - 1, above + b.size.height);
+        // That may have put older messages above it.
+        if let Some(first) = begins.and_then(|key| self.keys.iter().position(|k| *k == key)) {
+            self.begin_at(first)
         }
-        self.list.scroll_to(ListOffset { item_ix: from, offset_in_item: (above - head).max(px(0.)) });
     }
 
     /// Keys that nothing with the keyboard has used: the arrows go from message to message, Page Up and Down, and
@@ -1087,6 +1086,11 @@ impl Conversation {
             }
             cx.notify();
         });
+    }
+
+    /// Whether this is what has the keyboard here when nothing in the conversation does.
+    pub fn is_around(&self, handle: &FocusHandle) -> bool {
+        self.focus == *handle
     }
 
     pub fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {

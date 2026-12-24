@@ -120,8 +120,9 @@ impl Shell {
                 }
             }),
             cx.observe_window_appearance(window, |_, _, cx| cx.defer(apply_look)),
-            // What had the keyboard is not on screen any more: without this, no shortcut would work.
-            cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx)),
+            // What had the keyboard is not on screen any more: without this, no shortcut would work. What is around it
+            // goes on, as a conversation does when the message is scrolled away.
+            cx.on_focus_lost(window, |this, window, cx| window.focus_lost_restore_target(cx).unwrap_or(this.focus.clone()).focus(window, cx)),
             cx.observe_window_bounds(window, |this, window, cx| {
                 this.sync_open(window, cx);
                 this.remember_place(window, cx)
