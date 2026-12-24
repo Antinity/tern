@@ -1524,16 +1524,17 @@ impl Conversation {
             (Connection::Online, None) => return None,
             (Connection::Online, Some(p)) => (format!("Getting your messages, {p}%"), true, t.text2),
             (Connection::Starting | Connection::Connecting, _) => ("Connecting".to_owned(), true, t.text2),
-            (Connection::Offline(why), _) if !why.is_empty() => return Some(offline::strip(why, t.panel, look)),
+            // A screen reader says this by itself, because nobody goes looking for it.
+            (Connection::Offline(why), _) if !why.is_empty() => {
+                let strip = offline::strip(why, t.panel, look).a11y_synthetic_children(|b| b.parent_node().set_live(accesskit::Live::Polite));
+                return Some(strip.into_any_element());
+            }
             (Connection::Offline(_), _) if self.is_channel() => ("No connection. New posts come when it is back.".to_owned(), false, t.warning),
             (Connection::Offline(_), _) => ("No connection. What you send waits here until it is back.".to_owned(), false, t.warning),
             _ => ("This computer is not linked to a phone".to_owned(), false, t.warning),
         };
         Some(
             row()
-                .id("connection")
-                .role(Role::Status)
-                .aria_label(text.clone())
                 .flex_none()
                 .w_full()
                 .h(px(STRIP))

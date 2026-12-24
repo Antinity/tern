@@ -4,7 +4,7 @@
 //! is a reason (`Connection::Offline`), which is shown whole, with what helps beside it.
 
 use gpui::{
-    AnyElement, App, Hsla, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, Window, div, px,
+    App, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Role, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use super::chat::over;
@@ -51,7 +51,7 @@ pub fn above_list(cx: &App) -> Option<impl IntoElement + use<>> {
 }
 
 /// The reason, in as many lines as it takes, on a column of the colour `ground`.
-pub fn strip(why: &str, ground: Hsla, look: &Look) -> AnyElement {
+pub fn strip(why: &str, ground: Hsla, look: &Look) -> Stateful<Div> {
     let t = &look.t;
     let ground = over(t.warning.opacity(0.1), ground);
     let ink = readable(t.warning, ground, 4.5);
@@ -75,5 +75,4 @@ pub fn strip(why: &str, ground: Hsla, look: &Look) -> AnyElement {
         .child(icon("warning-circle", 14., ink).mt(px((STRIP - 14.) / 2.)))
         .child(div().min_w_0().py(px((STRIP - 16.) / 2.)).child(why.to_owned()))
         .child(div().flex_none().self_center().ml(px(4.)).child(button("cure", verb).small().on_click(move |_, window, cx| help(window, cx))))
-        .into_any_element()
 }
