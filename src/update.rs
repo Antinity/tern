@@ -492,6 +492,10 @@ impl Updater {
 
     /// Fetches the new version in the background.
     pub fn fetch(&mut self, cx: &mut Context<Self>) {
+        // A button can be pressed twice before it is gone.
+        if matches!(self.state, State::Fetching(..)) {
+            return;
+        }
         self.on(Event::Fetch, cx);
         let State::Fetching(news, _) = self.state.clone() else { return };
         let (told, heard) = async_channel::unbounded();
@@ -534,6 +538,10 @@ impl Updater {
 
     /// Lets the setup do its work, for which it asks this Tern to quit in a moment.
     pub fn install(&mut self, cx: &mut Context<Self>) {
+        // Two setups would get in each other's way.
+        if matches!(self.state, State::Installing(_)) {
+            return;
+        }
         self.on(Event::Install, cx);
         let State::Installing(news) = self.state.clone() else { return };
         if self.source == Source::MadeUp {

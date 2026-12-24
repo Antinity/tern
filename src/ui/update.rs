@@ -2,7 +2,7 @@
 //! whether Tern may close for it, and a group in Settings > About.
 
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext, AsyncWindowContext, Context, DismissEvent, Div, EventEmitter, FocusHandle, Focusable, FontWeight,
@@ -302,20 +302,18 @@ enum Ask {
 }
 
 fn ask(news: News, what: Ask, window: &mut Window, cx: &mut App) {
-    let view = cx.new(|cx| Question::new(news, what, None, cx));
+    let view = cx.new(|cx| Question::new(news, what, false, cx));
     nav::dialog(view, window, cx);
 }
-
-/// How long a question that opens by itself takes no Enter: that one was meant for something else.
-const DEAF: Duration = Duration::from_millis(900);
 
 struct Question {
     news: News,
     what: Ask,
     /// Tern is open for another account as well, and that one closes too.
     others: bool,
-    /// Since when it has been open, if nobody asked for it.
-    unasked: Option<Instant>,
+    /// It opened by itself. Enter may still be meant for the message somebody was writing, and answers it only where
+    /// the keyboard was led to a button.
+    unasked: bool,
     focus: FocusHandle,
 }
 impl EventEmitter<DismissEvent> for Question {}
@@ -332,7 +330,7 @@ fn others_run(root: &Path) -> bool {
 }
 
 impl Question {
-    fn new(news: News, what: Ask, unasked: Option<Instant>, cx: &mut Context<Self>) -> Self {
+    fn new(news: News, what: Ask, unasked: bool, cx: &mut Context<Self>) -> Self {
         let hub = cx.hub();
         let hub = hub.read(cx);
         let others = what == Ask::Install && !hub.demo && others_run(&hub.root);
@@ -398,7 +396,7 @@ impl Render for Question {
                 Ask::Install => Some(quiet("Tern closes, installs it and opens again. This takes a few seconds.")),
                 Ask::Nothing => None,
             })
-            .children(self.others.then(|| quiet("Your other accounts close and open again too.")))
+            .children(self.others.then(|| quiet("Your other accounts close and open again too. Finish calls there first, and send what is waiting.")))
             .children(unsent.then(|| loud("Files, a recording or a change you have not sent will be lost.")))
             .children(in_call.then(|| loud("You are in a call. Tern can restart when it is over.")));
         let later = |label| button("later", label).on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)));
@@ -418,8 +416,7 @@ impl Render for Question {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 // On a button, Enter belongs to that button.
-                let deaf = this.unasked.is_some_and(|since| since.elapsed() < DEAF);
-                if e.keystroke.key == "enter" && this.focus.is_focused(window) && !deaf {
+                if e.keystroke.key == "enter" && this.focus.is_focused(window) && !this.unasked {
                     this.go(window, cx)
                 }
             }))
@@ -465,15 +462,15 @@ pub fn follow(window: &mut Window, cx: &mut Context<Shell>) {
     updater.update(cx, |u, cx| u.begin(cx));
 }
 
-/// Asks once by itself whether Tern may restart, in a pause of a moment, so that it does not come between somebody
-/// and what they are typing. While there is something in the way only the strip waits.
+/// Asks once by itself whether Tern may restart, in a pause of a moment and not in the middle of a message, so that it
+/// does not come between somebody and what they are typing. While there is something in the way only the strip waits.
 async fn offer(shell: WeakEntity<Shell>, news: News, cx: &mut AsyncWindowContext) {
     for _ in 0..300 {
         let news = news.clone();
         let still = shell.update_in(cx, |shell, window, cx| {
             let pause = shell.idle(window, cx).filter(|_| cx.updater().read(cx).state == State::Ready(news.clone()));
-            if pause.is_some_and(|p| p >= Duration::from_millis(1200)) {
-                let view = cx.new(|cx| Question::new(news, Ask::Install, Some(Instant::now()), cx));
+            if pause.is_some_and(|p| p >= Duration::from_millis(1200)) && !shell.is_writing(window, cx) {
+                let view = cx.new(|cx| Question::new(news, Ask::Install, true, cx));
                 nav::dialog(view, window, cx);
                 return false;
             }
