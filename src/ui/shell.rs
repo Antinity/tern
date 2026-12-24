@@ -685,6 +685,11 @@ impl Render for Shell {
         }
         if let Some(first) = &self.onboarding {
             return base
+                .id("pairing")
+                .role(Role::Group)
+                .aria_label("Link your phone")
+                // Without this Tab would lead nowhere.
+                .track_focus(&self.focus)
                 .key_context("Tern")
                 .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
                 .child(first.clone())

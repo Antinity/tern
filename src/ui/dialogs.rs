@@ -10,7 +10,7 @@ use gpui::{
     AnyElement, App, Context, DismissEvent, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement,
     Styled, Window, div, px,
 };
-use gpui_component::input::{Position, Textarea, TextareaState};
+use gpui_component::input::{IndentInline, OutdentInline, Position, Textarea, TextareaState};
 
 pub use later::{install_reminders, remind_again};
 
@@ -115,6 +115,15 @@ pub(super) fn area(state: &Entity<TextareaState>, height: f32, label: &'static s
         .rounded(px(8.))
         .bg(cx.look().t.field)
         .text_size(px(13.))
+        // Tab leads on from it, as from every other field; it never types anything.
+        .capture_action(|_: &IndentInline, window, cx| {
+            cx.stop_propagation();
+            window.focus_next(cx)
+        })
+        .capture_action(|_: &OutdentInline, window, cx| {
+            cx.stop_propagation();
+            window.focus_prev(cx)
+        })
         .child(Textarea::new(state).appearance(false).bordered(false).text_size(px(13.)).line_height(px(18.)).h(px(height)).aria_label(label))
 }
 

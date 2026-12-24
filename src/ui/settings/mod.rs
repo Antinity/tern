@@ -603,6 +603,9 @@ impl Render for SettingsPane {
                     ),
             );
         col()
+            .id("settings")
+            .role(Role::Group)
+            .aria_label(format!("Settings, {}", self.section.label()))
             .size_full()
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Close, window, cx| {

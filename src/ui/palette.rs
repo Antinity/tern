@@ -464,6 +464,7 @@ impl Render for Palette {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .role(Role::List)
+                    .aria_label("Results")
                     .py(px(10.))
                     .children(rows)
                     .when(none, |el| {
