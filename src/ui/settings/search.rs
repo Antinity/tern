@@ -92,7 +92,7 @@ pub const INDEX: &[Entry] = &[
     e(Chats, 2, "Size limit", "automatic download large files megabytes"),
     e(Chats, 3, "Snippets", "shortcut text template quick reply blank name time date clipboard cursor"),
     e(Chats, 4, "GIPHY key", "gif gifs api search privacy"),
-    e(Notifications, 0, "Notifications", "alerts banner sound"),
+    e(Notifications, 0, "Show notifications", "alerts banner sound"),
     e(Notifications, 0, "Groups", "alerts"),
     e(Notifications, 0, "Only once for a busy chat", "less noise quiet group many ten minutes spam"),
     e(Notifications, 0, "Reactions", "alerts emoji"),

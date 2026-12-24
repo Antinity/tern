@@ -20,7 +20,7 @@ use crate::ui::chat::text::open_url;
 use crate::ui::fmt;
 use crate::ui::kit::*;
 use crate::ui::nav::{self, Toast};
-use crate::ui::picker::{Picked, Picker};
+use crate::ui::picker::{self, Picked, Picker};
 use crate::wa::Command;
 
 /// Which group of the Account page opens another account.
@@ -61,7 +61,7 @@ impl SettingsPane {
             Connection::Online if demo => ("Demo account, nothing leaves this computer".to_owned(), t.accent_ink),
             Connection::Online => ("Linked and connected".to_owned(), t.accent_ink),
             Connection::Offline(why) if why.is_empty() => ("Offline. Tern keeps trying.".to_owned(), t.warning),
-            Connection::Offline(why) => (format!("Offline: {why}"), t.warning),
+            Connection::Offline(why) => (why.clone(), t.warning),
             Connection::LoggedOut(_) | Connection::Pairing { .. } => ("Not linked".to_owned(), t.danger),
             _ => ("Connecting".to_owned(), t.text2),
         };
@@ -472,9 +472,10 @@ impl SettingsPane {
     pub(super) fn notifications(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let s = cx.settings().clone();
         let t = cx.look().t.clone();
-        let what = section("Notifications", cx)
+        // The page is called that already, so the first group has no name.
+        let what = section("", cx)
             .note("A chat can have its own rule: open its info panel. Muted chats stay quiet unless you are mentioned.")
-            .row(toggle("notify", "Notifications", "Tell me about new messages", s.notify, |s, on| s.notify = on, cx))
+            .row(toggle("notify", "Show notifications", "For new messages", s.notify, |s, on| s.notify = on, cx))
             .when(s.notify, |c| {
                 c.row(toggle("notify-groups", "Groups", "Mentions of you come through even when this is off", s.notify_groups, |s, on| s.notify_groups = on, cx))
                     .row(setting(
@@ -709,7 +710,7 @@ fn choose_reaction(slot: usize, at: gpui::Bounds<gpui::Pixels>, window: &mut Win
             }
         })
         .detach();
-    nav::popover(picker, at, window, cx);
+    picker::open(picker, at, window, cx);
 }
 
 fn send_test(window: &mut Window, cx: &mut App) {
