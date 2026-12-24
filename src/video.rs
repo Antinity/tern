@@ -2,6 +2,8 @@
 //!
 //! Decoding runs on its own thread and stays a few frames ahead; a full channel is what makes it wait.
 
+use std::fs::File;
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
@@ -67,6 +69,74 @@ fn pack(data: &[u8], w: usize, h: usize, stride: i32) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// The boxes of an MP4 file between two places in it: the name of each, and where its content begins and ends. When one
+/// does not fit in there, this ends with an error behind those before it.
+fn boxes(file: &mut (impl Read + Seek), mut at: u64, end: u64) -> (Vec<([u8; 4], u64, u64)>, Result<()>) {
+    let mut found = vec![];
+    let mut next = |at: u64| {
+        let mut head = [0; 16];
+        file.seek(SeekFrom::Start(at))?;
+        file.read_exact(&mut head[..8])?;
+        let (size, start) = match u32::from_be_bytes(head[..4].try_into()?) {
+            0 => (end - at, 8),
+            1 => {
+                file.read_exact(&mut head[8..])?;
+                (u64::from_be_bytes(head[8..].try_into()?), 16)
+            }
+            n => (n as u64, 8),
+        };
+        let to = at.checked_add(size).filter(|to| size >= start && *to <= end).context(DAMAGED)?;
+        anyhow::Ok((head[4..8].try_into()?, at + start, to))
+    };
+    while end.saturating_sub(at) >= 8 {
+        match next(at) {
+            // A real one has a few dozen.
+            Ok(one) if found.len() < 4096 => {
+                at = one.2;
+                found.push(one);
+            }
+            Ok(_) => return (found, Err(anyhow!(DAMAGED))),
+            Err(error) => return (found, Err(error)),
+        }
+    }
+    (found, Ok(()))
+}
+
+const DAMAGED: &str = "This video is damaged and cannot be played.";
+
+/// Whether Windows may be asked to read a film. Its reader of MP4 files takes for granted that every track has all of
+/// its parts, and ends the whole program where one is missing. Anybody can send such a file.
+fn is_whole(path: &Path) -> Result<()> {
+    let mut file = BufReader::new(File::open(path)?);
+    let end = file.get_ref().metadata()?.len();
+    let mut start = [0; 8];
+    let first = file.read_exact(&mut start).map(|()| &start[4..]);
+    let by_name = path.extension().is_some_and(|e| ["mp4", "m4v", "mov", "qt", "3gp", "3gpp", "3g2"].iter().any(|k| e.eq_ignore_ascii_case(k)));
+    let by_look = first.is_ok_and(|name| [&b"ftyp"[..], b"moov", b"mdat", b"free", b"skip", b"wide", b"pnot", b"styp", b"uuid"].contains(&name));
+    if !by_name && !by_look {
+        return Ok(());
+    }
+    let (all, rest) = boxes(&mut file, 0, end);
+    let films: Vec<_> = all.into_iter().filter(|(name, ..)| name == b"moov").collect();
+    // Something behind the film that is no box is common. Before it, it could be hiding one.
+    if films.is_empty() {
+        rest?;
+    }
+    for (_, from, to) in films {
+        let (parts, rest) = boxes(&mut file, from, to);
+        rest?;
+        for (_, mut from, mut to) in parts.into_iter().filter(|(name, ..)| name == b"trak") {
+            for part in [b"mdia", b"minf", b"stbl"] {
+                let (parts, rest) = boxes(&mut file, from, to);
+                rest?;
+                let one = parts.into_iter().find(|(name, ..)| name == part).context(DAMAGED)?;
+                (from, to) = (one.1, one.2);
+            }
+        }
+    }
+    Ok(())
+}
+
 struct Reader {
     reader: IMFSourceReader,
     width: u32,
@@ -90,6 +160,7 @@ struct Picture {
 impl Reader {
     /// `light` leaves the pictures at their size and the graphics card alone, which is enough for small films.
     fn open(path: &Path, light: bool) -> Result<Self> {
+        is_whole(path)?;
         start()?;
         // SAFETY: every pointer passed is a live local, and every interface comes from the calls above it.
         unsafe {
@@ -521,6 +592,39 @@ mod tests {
         assert_eq!(bounded(3840, 2160, 1600), (1600, 900));
         assert_eq!(bounded(641, 361, 1600), (640, 360));
         assert_eq!(bounded(1, 1, 1600), (2, 2));
+    }
+
+    /// Windows does not refuse these but ends the program that asks, so whoever breaks this sees no failed test: the
+    /// whole run stops with an access violation.
+    #[test]
+    fn a_film_with_a_part_missing_is_not_given_to_windows() {
+        let path = std::env::temp_dir().join(format!("tern-damaged-{}.mp4", std::process::id()));
+        let film = include_bytes!("../assets/demo/clip/note.mp4");
+        let refused = |film: &[u8]| {
+            std::fs::write(&path, film).unwrap();
+            let refused = is_whole(&path).is_err();
+            assert_eq!(poster(&path).is_none(), refused);
+            refused
+        };
+        assert!(!refused(film));
+        // Junk at the end is common, and does no harm.
+        assert!(!refused(&[&film[..], &[0, 0, 0, 2, 9, 9, 9, 9, 9]].concat()));
+        for part in [b"mdia", b"minf", b"stbl"] {
+            let mut film = film.to_vec();
+            let at = film.windows(4).position(|w| w == part).unwrap();
+            film[at..at + 4].copy_from_slice(b"free");
+            assert!(refused(&film));
+            // The same with a size that leads out of where it is.
+            film[at..at + 4].copy_from_slice(part);
+            film[at - 4] = 0x7f;
+            assert!(refused(&film));
+        }
+        let at = film.windows(4).position(|w| w == b"moov").unwrap() - 4;
+        let empty = [&film[..at], &[0, 0, 0, 16], b"moov", &[0, 0, 0, 8], b"trak", &film[at..]].concat();
+        assert!(refused(&empty), "there may be more than one");
+        // Hidden behind something that does not fit, whatever Windows makes of that.
+        assert!(refused(&[&[0, 0, 0, 1], &b"free"[..], &empty].concat()));
+        std::fs::remove_file(path).ok();
     }
 
     #[test]
