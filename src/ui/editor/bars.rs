@@ -20,7 +20,7 @@ const NARROW: f32 = 720.;
 
 /// A square button with an icon, for a dark ground whatever the theme is. `on` when it is what is being used.
 fn tool(id: impl Into<SharedString>, glyph: &str, label: &'static str, keys: &str, on: bool, live: bool, t: &Tokens) -> Stateful<Div> {
-    let (hover, press, ring) = (t.hover, t.press, t.accent);
+    let (hover, press) = (t.hover, t.press);
     div()
         .id(id.into())
         .size(px(36.))
@@ -41,7 +41,7 @@ fn tool(id: impl Into<SharedString>, glyph: &str, label: &'static str, keys: &st
         .when(live, |el| {
             el.cursor_pointer()
                 .tab_index(0)
-                .focus_visible(move |s| s.border_color(ring))
+                .focus_visible(ring(t.accent_ink))
                 .when(!on, |el| el.hover(move |s| s.bg(hover)))
                 .active(move |s| s.bg(press))
                 // The keyboard stays with the photo: the letters of the tools and Enter go on working.
@@ -52,7 +52,6 @@ fn tool(id: impl Into<SharedString>, glyph: &str, label: &'static str, keys: &st
 /// A button with words, for a dark ground.
 pub(super) fn action(id: &'static str, label: &'static str, main: bool, busy: bool, t: &Tokens, cx: &App) -> Stateful<Div> {
     let (ground, hover, press, ink) = if main { (t.fill, t.fill.opacity(0.9), t.fill.opacity(0.78), t.accent_text) } else { (t.field, t.press, t.selected, t.text) };
-    let ring = t.text;
     row()
         .id(id)
         .flex_none()
@@ -75,7 +74,7 @@ pub(super) fn action(id: &'static str, label: &'static str, main: bool, busy: bo
         .when(!busy, |el| {
             el.cursor_pointer()
                 .tab_index(0)
-                .focus_visible(move |s| s.border_color(ring))
+                .focus_visible(ring(t.text))
                 .hover(move |s| s.bg(hover))
                 .active(move |s| s.bg(press))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -141,7 +140,7 @@ impl Editor {
         };
         let tools = Tool::ALL.into_iter().map(|which| {
             let (glyph, label, keys) = which.about();
-            tool(label, glyph, label, keys, which == self.tool, true, t).role(Role::RadioButton).aria_selected(which == self.tool).on_click(cx.listener(move |this, _, window, cx| this.take(which, window, cx)))
+            tool(label, glyph, label, keys, which == self.tool, true, t).role(Role::RadioButton).aria_toggled((which == self.tool).into()).on_click(cx.listener(move |this, _, window, cx| this.take(which, window, cx)))
         });
         col()
             .items_center()
@@ -157,7 +156,7 @@ impl Editor {
 
     /// Colours and widths, and what there is for text.
     fn inks(&self, t: &Tokens, cx: &mut Context<Self>) -> Div {
-        let (now, ring) = (self.ink(), t.text);
+        let (now, light) = (self.ink(), t.text);
         let inks = INKS.iter().enumerate().map(|(i, (label, ink))| {
             let on = now == *ink;
             div()
@@ -170,13 +169,13 @@ impl Editor {
                 .rounded_full()
                 .border_2()
                 .border_color(if on { t.text } else { gpui::transparent_black() })
-                .when(!on, |el| el.hover(move |s| s.border_color(ring.opacity(0.35))))
+                .when(!on, |el| el.hover(move |s| s.border_color(light.opacity(0.35))))
                 .cursor_pointer()
                 .tab_index(0)
-                .focus_visible(move |s| s.border_color(ring.opacity(0.6)))
+                .focus_visible(ring(t.accent_ink))
                 .role(Role::RadioButton)
                 .aria_label(*label)
-                .aria_selected(on)
+                .aria_toggled(on.into())
                 .tooltip(tip(*label, Some(&(i + 1).to_string())))
                 // Black would not be seen on black.
                 .child(div().size(px(if on { 18. } else { 20. })).rounded_full().bg(gpui::rgb(*ink)).border_1().border_color(gpui::white().opacity(0.28)))
@@ -205,7 +204,7 @@ impl Editor {
 
     /// How large the photo is shown when that is larger than it fits, and the way back.
     pub(super) fn closer(&self, t: &Tokens, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (hover, ring) = (t.press, t.accent);
+        let hover = t.press;
         (self.near > 1.).then(|| {
             row()
                 .id("closer")
@@ -226,7 +225,7 @@ impl Editor {
                 .role(Role::Button)
                 .aria_label("Show all of the photo")
                 .tooltip(tip("Show all of it. Drag with the right button to move the photo", Some("0")))
-                .focus_visible(move |s| s.border_color(ring))
+                .focus_visible(ring(t.accent_ink))
                 .hover(move |s| s.bg(hover))
                 .child(icon("magnifying-glass-minus", 15., t.text2))
                 .child(format!("{:.0}%", self.scale() * 100.))
@@ -246,7 +245,7 @@ impl Editor {
     }
 
     fn widths(&self, t: &Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (hover, ring, now) = (t.hover, t.accent, self.choice().width);
+        let (hover, now) = (t.hover, self.choice().width);
         let names = if self.tool == Tool::Text { ["Small", "Medium", "Large"] } else { ["Thin", "Medium", "Thick"] };
         let dots = names.into_iter().enumerate().map(|(i, label)| {
             let keys = match i {
@@ -269,10 +268,10 @@ impl Editor {
                 .hover(move |s| s.bg(hover))
                 .cursor_pointer()
                 .tab_index(0)
-                .focus_visible(move |s| s.border_color(ring))
+                .focus_visible(ring(t.accent_ink))
                 .role(Role::RadioButton)
                 .aria_label(label)
-                .aria_selected(i == now)
+                .aria_toggled((i == now).into())
                 .tooltip(tip(label, Some(keys)))
                 .child(div().size(px(side)).rounded_full().bg(if i == now { t.text } else { t.text2 }))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -283,7 +282,7 @@ impl Editor {
 
     /// Turning and straightening, and the shape of the frame.
     fn cutting(&self, narrow: bool, t: &Tokens, cx: &mut Context<Self>) -> Div {
-        let (now, hover, ring) = (&self.history.now, t.press, t.accent);
+        let (now, hover) = (&self.history.now, t.press);
         let ruler = self.ruler(t, cx);
         let shapes = Ratio::ALL.into_iter().enumerate().map(|(i, ratio)| {
             let on = now.ratio == ratio;
@@ -304,10 +303,10 @@ impl Editor {
                 .whitespace_nowrap()
                 .cursor_pointer()
                 .tab_index(0)
-                .focus_visible(move |s| s.border_color(ring))
+                .focus_visible(ring(t.accent_ink))
                 .role(Role::RadioButton)
                 .aria_label(label)
-                .aria_selected(on)
+                .aria_toggled(on.into())
                 .tooltip(tip(if again { "Turn this shape" } else { "Shape of the frame" }, Some(&(i + 1).to_string())))
                 .child(label)
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -326,7 +325,7 @@ impl Editor {
     /// A scale from 45 degrees to the left to 45 to the right.
     fn ruler(&self, t: &Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let angle = self.history.now.pose.angle;
-        let (place, quiet, loud, accent, ring) = (self.ruler.clone(), t.text.opacity(0.28), t.text.opacity(0.6), t.accent, t.accent);
+        let (place, quiet, loud, accent) = (self.ruler.clone(), t.text.opacity(0.28), t.text.opacity(0.6), t.accent);
         let level = angle == 0.;
         let ticks = canvas(
             move |b, _, _| place.set(b),
@@ -358,7 +357,7 @@ impl Editor {
                     .border_color(gpui::transparent_black())
                     .cursor_pointer()
                     .tab_index(0)
-                    .focus_visible(move |s| s.border_color(ring))
+                    .focus_visible(ring(t.accent_ink))
                     .role(Role::Slider)
                     .aria_label("Straighten")
                     .aria_numeric_value(angle as f64)

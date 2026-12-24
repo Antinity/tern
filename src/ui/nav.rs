@@ -126,9 +126,19 @@ pub fn menu(menu: Menu, at: impl Into<MenuAt>, window: &mut Window, cx: &mut App
     let view = cx.new(|cx| MenuView::new(menu, cx));
     layers(window, cx, move |l, window, cx| l.push(place, view, window, cx));
 }
+#[derive(Clone, Copy)]
 pub enum MenuAt {
     Point(Point<Pixels>),
     Below(Bounds<Pixels>),
+}
+impl MenuAt {
+    /// For something that is opened in its place.
+    pub fn bounds(self) -> Bounds<Pixels> {
+        match self {
+            MenuAt::Point(p) => Bounds::new(p, gpui::size(px(0.), px(0.))),
+            MenuAt::Below(b) => b,
+        }
+    }
 }
 impl From<Point<Pixels>> for MenuAt {
     fn from(p: Point<Pixels>) -> Self {
@@ -191,7 +201,6 @@ impl Confirm {
 impl Render for Confirm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
-            .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
                 // On a button, Enter belongs to that button: on Cancel it cancels.
                 if e.keystroke.key == "enter" && this.focus.is_focused(window) {
@@ -200,6 +209,10 @@ impl Render for Confirm {
             }))
             .child(
                 super::kit::dialog(self.title.clone(), 380., cx)
+                    .focus(&self.focus)
+                    .asks()
+                    // Enter works before any button has the keyboard, and nobody may find that out by trying.
+                    .about(format!("{} Enter: {}. Escape: Cancel.", self.text, self.verb))
                     .child(div().text_color(cx.look().t.text2).line_height(px(19.)).child(words(self.text.clone())))
                     .action(button("cancel", "Cancel").on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))))
                     .action(
@@ -509,6 +522,7 @@ impl Render for Layers {
                     .py(px(5.))
                     .role(Role::Status)
                     .aria_label(s.toast.text.clone())
+                    .map(|el| aloud(el, s.toast.bad))
                     .child(icon(&s.toast.icon, 17., ink))
                     .child(div().min_w_0().line_height(px(18.)).child(words(s.toast.text.clone())))
                     .when_some(s.toast.action.clone(), |el, (label, f)| {
@@ -608,11 +622,17 @@ type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 
 #[derive(Clone)]
 enum Entry {
-    Item { icon: SharedString, label: SharedString, keys: Option<SharedString>, danger: bool, checked: bool, off: bool, run: Run },
+    /// `checked` is there for what can be on or off.
+    Item { icon: SharedString, label: SharedString, keys: Option<SharedString>, danger: bool, checked: Option<bool>, off: bool, run: Run },
     Sub { icon: SharedString, label: SharedString, menu: Rc<Menu> },
     Line,
     Label(SharedString),
-    Emoji { list: Vec<SharedString>, current: Option<SharedString>, pick: Rc<dyn Fn(SharedString, &mut Window, &mut App)> },
+    Emoji { list: Vec<SharedString>, current: Option<SharedString>, pick: Rc<dyn Fn(SharedString, &mut Window, &mut App)>, more: Run },
+}
+impl Entry {
+    fn usable(&self) -> bool {
+        matches!(self, Entry::Item { off: false, .. } | Entry::Sub { .. } | Entry::Emoji { .. })
+    }
 }
 
 /// A menu being built. Actions take effect after the menu has closed.
@@ -631,7 +651,7 @@ impl Menu {
             label: label.into(),
             keys: None,
             danger: false,
-            checked: false,
+            checked: None,
             off: false,
             run: Rc::new(run),
         });
@@ -662,7 +682,7 @@ impl Menu {
     pub fn checked(self, on: bool) -> Self {
         self.last(|e| {
             if let Entry::Item { checked, .. } = e {
-                *checked = on
+                *checked = Some(on)
             }
         })
     }
@@ -687,14 +707,16 @@ impl Menu {
         self.entries.push(Entry::Sub { icon: icon.to_owned().into(), label: label.into(), menu: Rc::new(menu) });
         self
     }
-    /// A row of emoji to react with. Picking the current one again removes it (an empty string).
+    /// A row of emoji to react with. Picking the current one again removes it (an empty string); behind the last
+    /// one is a way to all the others.
     pub fn emoji(
         mut self,
         list: Vec<SharedString>,
         current: Option<SharedString>,
         pick: impl Fn(SharedString, &mut Window, &mut App) + 'static,
+        more: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
-        self.entries.push(Entry::Emoji { list, current, pick: Rc::new(pick) });
+        self.entries.push(Entry::Emoji { list, current, pick: Rc::new(pick), more: Rc::new(more) });
         self
     }
     pub fn when(self, on: bool, f: impl FnOnce(Self) -> Self) -> Self {
@@ -706,6 +728,8 @@ struct MenuView {
     /// The menu shown now, below the ones it was opened from.
     stack: Vec<(SharedString, Rc<Menu>)>,
     at: Option<usize>,
+    /// Where in a row of emoji the keyboard is.
+    nth: usize,
     focus: FocusHandle,
 }
 impl gpui::EventEmitter<DismissEvent> for MenuView {}
@@ -717,20 +741,14 @@ impl Focusable for MenuView {
 
 impl MenuView {
     fn new(menu: Menu, cx: &mut Context<Self>) -> Self {
-        Self { stack: vec![(SharedString::default(), Rc::new(menu))], at: None, focus: cx.focus_handle() }
+        Self { stack: vec![(SharedString::default(), Rc::new(menu))], at: None, nth: 0, focus: cx.focus_handle() }
     }
     fn top(&self) -> Rc<Menu> {
         self.stack.last().map(|(_, m)| m.clone()).unwrap_or_default()
     }
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
         let menu = self.top();
-        let usable: Vec<usize> = menu
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| matches!(e, Entry::Item { off: false, .. } | Entry::Sub { .. }))
-            .map(|(i, _)| i)
-            .collect();
+        let usable: Vec<usize> = menu.entries.iter().enumerate().filter(|(_, e)| e.usable()).map(|(i, _)| i).collect();
         if usable.is_empty() {
             return;
         }
@@ -741,7 +759,19 @@ impl MenuView {
             (Some(i), _) => (i as isize + by).rem_euclid(usable.len() as isize) as usize,
         };
         self.at = Some(usable[next]);
+        // Into a row of emoji at the one that is there already.
+        if let Entry::Emoji { list, current, .. } = &menu.entries[usable[next]] {
+            self.nth = list.iter().position(|e| current.as_ref() == Some(e)).unwrap_or(0);
+        }
         cx.notify();
+    }
+    /// Goes along a row of emoji. False when the keyboard is on something else.
+    fn along(&mut self, by: isize, cx: &mut Context<Self>) -> bool {
+        let menu = self.top();
+        let Some(Entry::Emoji { list, .. }) = self.at.and_then(|i| menu.entries.get(i)) else { return false };
+        self.nth = (self.nth as isize + by).clamp(0, list.len() as isize) as usize;
+        cx.notify();
+        true
     }
     fn back(&mut self, cx: &mut Context<Self>) {
         if self.stack.len() > 1 {
@@ -762,6 +792,15 @@ impl MenuView {
                 self.at = None;
                 cx.notify();
             }
+            Some(Entry::Emoji { list, current, pick, more }) => {
+                let (pick, more) = (pick.clone(), more.clone());
+                let chosen = list.get(self.nth).map(|e| if current.as_ref() == Some(e) { SharedString::default() } else { e.clone() });
+                cx.emit(DismissEvent);
+                window.defer(cx, move |window, cx| match chosen {
+                    Some(emoji) => pick(emoji, window, cx),
+                    None => more(window, cx),
+                });
+            }
             _ => {}
         }
     }
@@ -773,11 +812,14 @@ impl Render for MenuView {
         let t = look.t.clone();
         let menu = self.top();
         let nested = (self.stack.len() > 1).then(|| self.stack.last().map(|s| s.0.clone())).flatten();
+        let usable = menu.entries.iter().filter(|e| e.usable()).count();
         let limit = window.viewport_size().height - px(16.);
         surface(&look)
             .id("menu")
             .track_focus(&self.focus)
             .role(Role::Menu)
+            .aria_size_of_set(usable)
+            .when_some(nested.clone(), |el, label| el.aria_label(label))
             .min_w(px(210.))
             .max_w(px(340.))
             .max_h(limit)
@@ -786,8 +828,11 @@ impl Render for MenuView {
             .text_size(px(13.))
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
                 match e.keystroke.key.as_str() {
+                    "tab" if e.keystroke.modifiers.shift => this.step(-1, cx),
                     "down" | "tab" => this.step(1, cx),
                     "up" => this.step(-1, cx),
+                    "right" if this.along(1, cx) => {}
+                    "left" if this.along(-1, cx) => {}
                     key @ ("enter" | "space" | "right") => {
                         // Right only goes further in, as Left only goes back.
                         let further = this.at.is_some_and(|i| matches!(this.top().entries.get(i), Some(Entry::Sub { .. })));
@@ -811,6 +856,8 @@ impl Render for MenuView {
                         .cursor_pointer()
                         .hover(move |s| s.bg(t.hover))
                         .font_weight(FontWeight::SEMIBOLD)
+                        .role(Role::Button)
+                        .aria_label("Back")
                         .child(icon("caret-left", 15., t.text2))
                         .child(words(label))
                         .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
@@ -820,15 +867,20 @@ impl Render for MenuView {
             .children(menu.entries.iter().enumerate().map(|(i, e)| match e {
                 Entry::Line => div().h(px(1.)).mx(px(8.)).my(px(4.)).bg(t.line).into_any_element(),
                 Entry::Label(text) => {
-                    div().px(px(8.)).pt(px(6.)).pb(px(3.)).child(heading(text.clone(), cx)).into_any_element()
+                    read(("label", i), text.clone()).px(px(8.)).pt(px(6.)).pb(px(3.)).child(heading(text.clone(), cx)).into_any_element()
                 }
-                Entry::Emoji { list, current, pick } => row()
+                Entry::Emoji { list, current, .. } => row()
                     .px(px(2.))
                     .pb(px(4.))
                     .gap(px(1.))
-                    .children(list.iter().enumerate().map(|(n, emoji)| {
-                        let on = current.as_ref() == Some(emoji);
-                        let (pick, chosen) = (pick.clone(), if on { SharedString::default() } else { emoji.clone() });
+                    .children((0..=list.len()).map(|n| {
+                        let emoji = list.get(n);
+                        let (on, here) = (emoji.is_some() && current.as_ref() == emoji, self.at == Some(i) && self.nth == n);
+                        let said = match emoji {
+                            Some(e) if on => format!("Take back {e}"),
+                            Some(e) => format!("React with {e}"),
+                            None => "More emoji".to_owned(),
+                        };
                         div()
                             .id(("quick", n))
                             .size(px(36.))
@@ -838,14 +890,17 @@ impl Render for MenuView {
                             .rounded(px(18.))
                             .cursor_pointer()
                             .when(on, |el| el.bg(t.accent.opacity(0.22)))
+                            .when(here, |el| el.bg(if on { t.accent.opacity(0.4) } else { t.press }).aria_active_descendant())
                             .hover(move |s| s.bg(t.press))
-                            .role(Role::Button)
-                            .aria_label(emoji.clone())
-                            .child(crate::ui::kit::emoji(emoji.clone(), 24.))
-                            .on_click(cx.listener(move |_, _, window, cx| {
-                                cx.emit(DismissEvent);
-                                let (pick, chosen) = (pick.clone(), chosen.clone());
-                                window.defer(cx, move |window, cx| pick(chosen, window, cx));
+                            .role(Role::MenuItem)
+                            .aria_label(said)
+                            .child(match emoji {
+                                Some(e) => crate::ui::kit::emoji(e.clone(), 24.),
+                                None => icon("plus", 18., t.text2).into_any_element(),
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.nth = n;
+                                this.pick(i, window, cx)
                             }))
                     }))
                     .into_any_element(),
@@ -854,7 +909,7 @@ impl Render for MenuView {
                         Entry::Item { icon, label, keys, danger, checked, off, .. } => {
                             (icon.clone(), label.clone(), keys.clone(), *danger, *checked, *off, false)
                         }
-                        Entry::Sub { icon, label, .. } => (icon.clone(), label.clone(), None, false, false, false, true),
+                        Entry::Sub { icon, label, .. } => (icon.clone(), label.clone(), None, false, None, false, true),
                         _ => unreachable!("other entries are handled above"),
                     };
                     let ink = if danger { t.danger } else { t.text };
@@ -865,10 +920,12 @@ impl Render for MenuView {
                         .gap(px(10.))
                         .rounded(px(7.))
                         .text_color(ink)
-                        .role(Role::MenuItem)
-                        .aria_label(label.clone())
-                        .when(self.at == Some(i), |el| el.bg(t.press))
-                        .when(off, |el| el.opacity(0.4))
+                        .role(if checked.is_some() { Role::MenuItemCheckBox } else { Role::MenuItem })
+                        .when_some(checked, |el, on| el.aria_toggled(on.into()))
+                        .aria_label(if more { format!("{label}, more choices").into() } else { label.clone() })
+                        .aria_position_in_set(menu.entries[..i].iter().filter(|e| e.usable()).count())
+                        .when(self.at == Some(i), |el| el.bg(t.press).aria_active_descendant())
+                        .when(off, |el| unusable(el).opacity(0.4))
                         .when(!off, |el| {
                             el.cursor_pointer()
                                 .hover(move |s| s.bg(if danger { t.danger.opacity(0.14) } else { t.press }))
@@ -887,7 +944,7 @@ impl Render for MenuView {
                         })
                         .child(grow().whitespace_nowrap().overflow_hidden().text_ellipsis().child(words(label)))
                         .when_some(keys, |el, k| el.child(div().text_size(px(12.)).text_color(t.text3).child(k)))
-                        .when(checked, |el| el.child(icon("check-bold", 13., t.accent_ink)))
+                        .when(checked == Some(true), |el| el.child(icon("check-bold", 13., t.accent_ink)))
                         .when(more, |el| el.child(icon("caret-right", 13., t.text3)))
                         .into_any_element()
                 }

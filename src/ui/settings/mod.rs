@@ -383,7 +383,7 @@ impl SettingsPane {
                 .tab_index(0)
                 .border_1()
                 .border_color(gpui::transparent_black())
-                .focus_visible(move |s| s.border_color(t.accent))
+                .focus_visible(ring(t.accent_ink))
                 .hover(move |s| s.bg(t.hover))
                 .role(Role::Button)
                 .aria_label(format!("{}, {}", hit.label, hit.section.label()))
@@ -424,7 +424,7 @@ impl SettingsPane {
             .border_color(gpui::transparent_black())
             .cursor_pointer()
             .tab_index(0)
-            .focus_visible(move |s| s.border_color(t.accent))
+            .focus_visible(ring(t.accent_ink))
             .hover(move |s| s.bg(t.hover))
             .role(Role::Button)
             .aria_label("Your account")
@@ -447,7 +447,7 @@ impl SettingsPane {
         let lights = narrow && lights_width(false, cx) > px(0.);
         let rows = Section::ALL.map(|s| {
             let on = s == self.section && !searching;
-            let (hover, ring) = (t.hover, t.accent);
+            let hover = t.hover;
             let glyph = icon(s.icon(), 18., if on { t.accent_ink } else { t.text2 });
             let item = row()
                 .id(s.label())
@@ -464,7 +464,7 @@ impl SettingsPane {
                 .when(!on, |el| el.hover(move |st| st.bg(hover)))
                 .cursor_pointer()
                 .tab_index(0)
-                .focus_visible(move |st| st.border_color(ring))
+                .focus_visible(ring(t.accent_ink))
                 .role(Role::Tab)
                 .aria_selected(on)
                 .aria_label(s.label())
@@ -603,6 +603,9 @@ impl Render for SettingsPane {
                     ),
             );
         col()
+            .id("settings")
+            .role(Role::Group)
+            .aria_label(format!("Settings, {}", self.section.label()))
             .size_full()
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Close, window, cx| {
@@ -703,7 +706,8 @@ impl Cells {
 /// A choice drawn as a picture. The caller adds the picture, a label and what happens on a click.
 pub fn tile(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool, cx: &App) -> Stateful<Div> {
     let t = &cx.look().t;
-    let (hover, ring) = (t.hover, t.accent);
+    // The accent says which one is chosen.
+    let (hover, line) = (t.hover, t.text);
     col()
         .id(id)
         .min_w_0()
@@ -715,10 +719,10 @@ pub fn tile(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool, 
         .border_color(if on { t.accent } else { gpui::transparent_black() })
         .cursor_pointer()
         .tab_index(0)
-        .focus_visible(move |s| s.border_color(ring.opacity(0.7)))
+        .focus_visible(move |s| s.border_color(line))
         .when(!on, |el| el.hover(move |s| s.bg(hover)))
         .role(Role::RadioButton)
-        .aria_selected(on)
+        .aria_toggled(on.into())
         .aria_label(label.into())
 }
 pub fn tile_label(text: impl Into<SharedString>, on: bool, cx: &App) -> Div {
@@ -748,12 +752,13 @@ fn flush(button: IconButton) -> Div {
 }
 
 fn slider_with_value(slider: Slider, value: impl Into<SharedString>, cx: &App) -> Div {
+    let value = value.into();
     row()
         .flex_none()
         .w(px(248.))
         .gap(px(10.))
-        .child(div().flex_1().min_w_0().child(slider))
-        .child(div().flex_none().w(px(48.)).text_right().text_size(px(12.)).font_features(steady()).text_color(cx.look().t.text2).child(value.into()))
+        .child(div().flex_1().min_w_0().child(slider.said(value.clone())))
+        .child(div().flex_none().w(px(48.)).text_right().text_size(px(12.)).font_features(steady()).text_color(cx.look().t.text2).child(value))
 }
 
 /// Up and down around a value, for numbers too few to need a slider. `ways` names the two directions.
@@ -775,7 +780,7 @@ fn stepper(id: &'static str, label: &'static str, ways: [&'static str; 2], value
 /// A button showing the current value, which opens the others.
 fn chooser(id: impl Into<ElementId>, name: &'static str, value: impl Into<SharedString>, menu: impl Fn() -> Menu + 'static, off: bool, cx: &App) -> AnyElement {
     let t = &cx.look().t;
-    let (hover, press, ring) = (t.press, t.selected, t.accent);
+    let (hover, press) = (t.press, t.selected);
     let value = value.into();
     let at = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
     let set = at.clone();
@@ -798,11 +803,11 @@ fn chooser(id: impl Into<ElementId>, name: &'static str, value: impl Into<Shared
         .child(gpui::canvas(move |b, _, _| set.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
         .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(value))
         .child(icon("caret-down-bold", 11., t.text2))
-        .when(off, |el| el.opacity(0.45))
+        .when(off, |el| unusable(el).opacity(0.45))
         .when(!off, |el| {
             el.tab_index(0)
                 .cursor_pointer()
-                .focus_visible(move |s| s.border_color(ring))
+                .focus_visible(ring(t.accent_ink))
                 .hover(move |s| s.bg(hover))
                 .active(move |s| s.bg(press))
                 .on_click(move |_, window, cx| nav::menu(menu(), at.get(), window, cx))

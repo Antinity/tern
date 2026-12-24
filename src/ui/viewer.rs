@@ -587,7 +587,7 @@ impl Stage {
 
 /// An icon button that is always drawn for a dark background, whatever the theme.
 fn tool(id: &'static str, glyph: &'static str, label: &'static str, keys: Option<&str>, size: f32, t: &Tokens) -> Stateful<gpui::Div> {
-    let (hover, press, ring) = (t.hover, t.press, t.accent);
+    let (hover, press) = (t.hover, t.press);
     div()
         .id(id)
         .size(px(size))
@@ -601,7 +601,7 @@ fn tool(id: &'static str, glyph: &'static str, label: &'static str, keys: Option
         .occlude()
         .cursor_pointer()
         .tab_index(0)
-        .focus_visible(move |s| s.border_color(ring))
+        .focus_visible(ring(t.accent_ink))
         .hover(move |s| s.bg(hover))
         .active(move |s| s.bg(press))
         .role(Role::Button)
@@ -770,7 +770,7 @@ impl Viewer {
                             cx.notify()
                         }
                     })
-                })))
+                }).said(format!("{} of {}", clock(at as u32), clock(all as u32)))))
                 .child(time(all))
                 .into_any_element(),
         )
@@ -801,7 +801,7 @@ impl Viewer {
                     .when(!on, |el| el.opacity(0.62).hover(|s| s.opacity(1.)))
                     .role(Role::Button)
                     .aria_label(format!("{} {} of {}", m.kind.label(), i + 1, self.items.len()))
-                    .aria_selected(on)
+                    .aria_toggled(on.into())
                     .child(match picture {
                         // Out of the flow, because a tall picture would otherwise stretch its frame.
                         Some(p) => div()

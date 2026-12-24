@@ -270,7 +270,7 @@ impl Conversation {
     }
 
     /// Moves the conversation a little, up when `by` is negative.
-    fn nudge(&mut self, by: Pixels, view: Bounds<Pixels>, cx: &mut Context<Self>) {
+    pub(super) fn nudge(&mut self, by: Pixels, view: Bounds<Pixels>, cx: &mut Context<Self>) {
         // At the end the list counts from below its last row, not from the top of what is on screen.
         if by < px(0.)
             && self.list.logical_scroll_top().item_ix >= self.rows.len()

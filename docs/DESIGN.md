@@ -63,6 +63,11 @@ Check with `zoom 1.6` in the off-screen driver.
   failed, in a plain sentence, with a way to retry.
 * Everything clickable has hover, press, keyboard focus and disabled states, a role and an accessible
   name. The kit widgets already do. Icon-only buttons always name themselves.
+* What has the keyboard has a line of two pixels: `kit::ring` inside its edge, or `kit::around` it where it is filled
+  or a picture. Nothing is drawn below it, where a fill that lets its ground through would take on the colour.
+* A plain string is only drawn. What a screen reader has to find is `kit::read`, what it says by itself `kit::aloud`,
+  and `kit::say` tells the row the arrows are on while a field keeps the keyboard. Nothing without an id and a role
+  may have the keyboard, or the whole window is read out instead.
 * A channel is no chat. It is in no list, count, badge or folder of chats and stays silent until it is unmuted; what
   can be done with a message there is decided by `can` in `ui/chat`, and nothing that needs to write is offered.
 * Destructive actions ask first (`nav::confirm`) and the button says the verb: "Delete chat". What only

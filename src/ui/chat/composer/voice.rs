@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use gpui::{AnyElement, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, Task, Window, canvas, div, fill, prelude::FluentBuilder, px};
+use gpui::{AnyElement, AppContext, Context, IntoElement, ParentElement, Styled, Task, Window, canvas, div, fill, prelude::FluentBuilder, px};
 
 use super::{Composer, ComposerEvent};
 use crate::audio::{self, Recorder};
@@ -172,14 +172,11 @@ impl Composer {
         let ink = t.accent;
         let rest = t.text3.opacity(0.5);
         row()
-            .id("recording")
             .w_full()
             .h(px(40.))
             .gap(px(10.))
             .pl(px(14.))
             .pr(px(4.))
-            .role(Role::Status)
-            .aria_label("Recording a voice message")
             .child(dot)
             .child(
                 div()

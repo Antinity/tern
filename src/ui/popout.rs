@@ -520,6 +520,10 @@ impl Popout {
 
     /// What had the keyboard is not on screen any more. Without this no key would do anything.
     fn regain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A message that is scrolled away leaves the keyboard to the conversation, where the arrows go on.
+        if let Some(around) = window.focus_lost_restore_target(cx).filter(|around| self.chat.read(cx).is_around(around)) {
+            return around.focus(window, cx);
+        }
         if self.lock.is_some() || self.info.is_some() || self.layers.read(cx).is_open() {
             self.focus.focus(window, cx)
         } else {

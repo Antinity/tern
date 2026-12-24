@@ -364,7 +364,7 @@ impl Picker {
 
     fn cell(&self, cell: usize, tone: u8, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = &cx.look().t;
-        let (hover, ring) = (t.hover, t.accent);
+        let (hover, line) = (t.hover, t.accent_ink);
         let name = self.cells.get(cell).map_or("", |e| e.name());
         div()
             .id(("emoji", cell))
@@ -378,7 +378,7 @@ impl Picker {
             .role(Role::Button)
             .aria_label(name)
             .when(self.at == Some(cell), |el| el.bg(t.selected))
-            .when(self.at == Some(cell) && self.in_grid, |el| el.border_1().border_color(ring))
+            .when(self.at == Some(cell) && self.in_grid, |el| el.border_2().border_color(line))
             .hover(move |s| s.bg(hover))
             .active(|s| s.opacity(0.6))
             .children(self.glyph(cell, tone).map(|g| emoji(g, 26.)))
@@ -442,7 +442,7 @@ impl Picker {
         if self.tones {
             const TONES: [&str; 6] = ["Default", "Light", "Medium light", "Medium", "Medium dark", "Dark"];
             return bar.child(grow().child(hint("Skin tone", cx))).children(TONES.iter().enumerate().map(|(i, name)| {
-                let (hover, ring) = (t.hover, t.accent);
+                let hover = t.hover;
                 div()
                     .id(("tone", i))
                     .size(px(32.))
@@ -456,10 +456,10 @@ impl Picker {
                     .tab_index(0)
                     .role(Role::RadioButton)
                     .aria_label(*name)
-                    .aria_selected(i as u8 == tone)
+                    .aria_toggled((i as u8 == tone).into())
                     .when(i as u8 == tone, |el| el.bg(t.selected))
                     .hover(move |s| s.bg(hover))
-                    .focus_visible(move |s| s.border_color(ring))
+                    .focus_visible(ring(t.accent_ink))
                     .children(hand.map(|h| emoji(toned(h, i as u8), 22.)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.tones = false;
@@ -494,7 +494,7 @@ impl Picker {
                     let hover = t.hover;
                     move |s| s.bg(hover)
                 })
-                .focus_visible(move |s| s.border_color(t.accent))
+                .focus_visible(ring(t.accent_ink))
                 .tooltip(tip("Skin tone", None))
                 .children(hand.map(|h| emoji(toned(h, tone), 22.)))
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -515,7 +515,7 @@ impl Picker {
                 .size_full()
                 .overflow_y_scroll()
                 .child(div().flex().flex_wrap().gap(px(4.)).p(px(12.)).children(self.paths.iter().enumerate().map(|(i, path)| {
-                    let (hover, ring, chosen) = (t.hover, t.accent, path.clone());
+                    let (hover, chosen) = (t.hover, path.clone());
                     div()
                         .id(("sticker", i))
                         .flex()
@@ -530,7 +530,7 @@ impl Picker {
                         .role(Role::Button)
                         .aria_label(format!("Sticker {}", i + 1))
                         .hover(move |s| s.bg(hover))
-                        .focus_visible(move |s| s.border_color(ring))
+                        .focus_visible(ring(t.accent_ink))
                         .child(img(PathBuf::from(path)).size(px(68.)).object_fit(ObjectFit::Contain))
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.emit(Picked::Sticker(chosen.clone()));
@@ -597,7 +597,7 @@ impl Render for Picker {
                     move |i, window, cx| {
                         this.update(cx, |this, cx| this.turn_to(TABS[i].0, window, cx)).ok();
                     },
-                )))
+                ).label("What to pick")))
             })
             .map(|el| {
                 if let Some(gifs) = self.gifs.clone().filter(|_| self.tab == Tab::Gifs) {

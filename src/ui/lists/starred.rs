@@ -151,7 +151,7 @@ impl StarredPane {
                     .bg(t.text.opacity(if look.dark { 0.035 } else { 0.018 }))
                     .cursor_pointer()
                     .tab_index(0)
-                    .focus_visible(move |s| s.border_color(t.accent))
+                    .focus_visible(ring(t.accent_ink))
                     .hover(move |s| s.bg(t.hover))
                     .active(move |s| s.bg(t.press))
                     .role(Role::ListItem)

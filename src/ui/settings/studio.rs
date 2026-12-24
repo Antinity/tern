@@ -506,7 +506,7 @@ impl SettingsPane {
                 row()
                     .flex_wrap()
                     .gap(px(8.))
-                    .child(segmented("mode", Mode::ALL.iter().map(|m| m.label()), mode, |i, _, cx| edit(cx, |a| a.mode = Mode::ALL[i])))
+                    .child(segmented("mode", Mode::ALL.iter().map(|m| m.label()), mode, |i, _, cx| edit(cx, |a| a.mode = Mode::ALL[i])).label("Light or dark"))
                     .child(div().flex_1())
                     .child(
                         button("replay", "Replay motion")
@@ -771,7 +771,7 @@ pub fn accents(now: Option<u32>, none: (&'static str, Hsla), cx: &App, set: impl
                 .tab_index(0)
                 .focus_visible(move |s| s.border_color(ring))
                 .role(gpui::Role::RadioButton)
-                .aria_selected(on)
+                .aria_toggled(on.into())
                 .aria_label(name)
                 .tooltip(tip(name, None))
                 .child(
@@ -855,7 +855,7 @@ fn bubbles(cells: Cells, cx: &App) -> AnyElement {
     let drawn = !matches!(a.bubble, BubbleShape::Flat | BubbleShape::Outline);
     section("Bubbles", cx)
         .row(part_row("Bubble shape", "", looks::origin(&a, |a| a.bubble), cx).child(shapes))
-        .row(line("My messages", "The side your own messages are on", looks::origin(&a, |a| a.own_side), segmented("side", ["Left", "Right"], side, |i, _, cx| edit(cx, |a| a.own_side = Side::ALL[i])), cx))
+        .row(line("My messages", "The side your own messages are on", looks::origin(&a, |a| a.own_side), segmented("side", ["Left", "Right"], side, |i, _, cx| edit(cx, |a| a.own_side = Side::ALL[i])).label("The side of my messages"), cx))
         .row(line(
             "Gradient",
             if drawn { "Your bubbles shade from top to bottom" } else { "Only shows on filled bubbles" },

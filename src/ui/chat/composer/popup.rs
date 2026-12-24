@@ -36,6 +36,16 @@ pub(super) enum Choice {
     Snippet { shortcut: String, filled: Filled },
 }
 
+/// What a row is called for a screen reader.
+fn spoken(choice: &Choice) -> String {
+    match choice {
+        Choice::Person { jid, .. } if jid == EVERYONE => "Everyone in this group".into(),
+        Choice::Person { name, .. } => name.clone(),
+        Choice::Emoji(e) => e.name().to_owned(),
+        Choice::Snippet { shortcut, filled } => format!("{}: {}", shortcut.trim_start_matches('/'), filled.text.chars().take(200).collect::<String>()),
+    }
+}
+
 pub(super) struct Popup {
     query: Query,
     choices: Vec<Choice>,
@@ -215,7 +225,9 @@ impl Composer {
                     .child(heading(title, cx))
                     .child(div().text_size(px(11.)).text_color(t.text3).child("Enter to insert, Esc to close")),
             )
-            .child(list);
+            .child(list)
+            // The message field keeps the keyboard.
+            .child(say("said", popup.choices.get(popup.at).map(spoken).unwrap_or_default()));
         Some(
             deferred(
                 div()
@@ -248,6 +260,7 @@ impl Composer {
             .rounded(px(8.))
             .cursor_pointer()
             .role(Role::ListBoxOption)
+            .aria_label(spoken(popup.choices.get(i)?))
             .aria_selected(on)
             .when(on, |el| el.bg(t.selected))
             .on_mouse_move(cx.listener(move |this, _, _, cx| {
@@ -263,27 +276,23 @@ impl Composer {
             }));
         Some(match popup.choices.get(i)? {
             Choice::Person { jid, name, .. } if jid == EVERYONE => base
-                .aria_label("Everyone in this group")
                 .child(div().size(px(28.)).flex_none().rounded_full().bg(t.accent.opacity(0.16)).flex().items_center().justify_center().child(icon("users-three", 16., t.accent_ink)))
                 .child(line(name.clone()))
                 .child(quiet("Everyone in this group".into()))
                 .into_any_element(),
             Choice::Person { jid, name, avatar: path } => {
                 let number = phone_label(jid);
-                base.aria_label(name.clone())
-                    .child(avatar(jid, name, path.as_deref(), 28.))
+                base.child(avatar(jid, name, path.as_deref(), 28.))
                     .child(line(private(name, cx)))
                     .when(number != *name && !jid.ends_with("@lid"), |el| el.child(quiet(private(&number, cx))))
                     .into_any_element()
             }
             Choice::Emoji(e) => base
-                .aria_label(e.name())
                 .child(row().w(px(28.)).flex_none().justify_center().child(crate::ui::kit::emoji(picker::toned(e, cx.settings().skin_tone), 22.)))
                 .child(line(format!(":{}:", e.shortcode().map_or_else(|| e.name().replace(' ', "_"), str::to_owned))))
                 .child(quiet(e.name().to_owned()))
                 .into_any_element(),
             Choice::Snippet { shortcut, filled } => base
-                .aria_label(shortcut.clone())
                 .child(line(format!("/{}", shortcut.trim_start_matches('/'))).flex_none().text_color(t.accent_ink))
                 // As much as a line can have; somebody may have copied a book.
                 .child(quiet(filled.text.chars().take(200).collect::<String>().replace('\n', " ")))

@@ -252,13 +252,13 @@ impl SettingsPane {
             .row(setting(
                 "Double-click a message",
                 "",
-                segmented("double", DoubleClick::ALL.iter().map(|d| d.label()), double, |i, _, cx| change(cx, |s| s.double_click = DoubleClick::ALL[i])),
+                segmented("double", DoubleClick::ALL.iter().map(|d| d.label()), double, |i, _, cx| change(cx, |s| s.double_click = DoubleClick::ALL[i])).label("Double-click a message"),
                 cx,
             ))
             .row(setting(
                 "Undo send",
                 "Messages wait this long before they leave",
-                segmented("undo", ["Off", "3 s", "5 s", "10 s"], undo, |i, _, cx| change(cx, |s| s.undo_send = UNDO[i])),
+                segmented("undo", ["Off", "3 s", "5 s", "10 s"], undo, |i, _, cx| change(cx, |s| s.undo_send = UNDO[i])).label("Undo send"),
                 cx,
             ))
             .row(toggle("clock", "24-hour clock", "", s.clock_24h, |s, on| s.clock_24h = on, cx))
@@ -304,7 +304,7 @@ impl SettingsPane {
                 .line_height(px(28.))
                 .cursor_pointer()
                 .tab_index(0)
-                .focus_visible(move |s| s.border_color(t.accent))
+                .focus_visible(ring(t.accent_ink))
                 .hover(move |s| s.bg(t.press))
                 .role(gpui::Role::Button)
                 .aria_label(format!("Quick reaction {}: {}", i + 1, if blank { "empty" } else { &emoji }))
@@ -481,7 +481,7 @@ impl SettingsPane {
                     .row(setting(
                         "Only once for a busy chat",
                         "After a notification the chat stays quiet for ten minutes or until you read it. Mentions, answers to you and keywords still come through",
-                        segmented("once", Once::ALL.iter().map(|o| o.label()), Once::ALL.iter().position(|o| *o == s.notify_once).unwrap_or(0), |i, _, cx| change(cx, |s| s.notify_once = Once::ALL[i])),
+                        segmented("once", Once::ALL.iter().map(|o| o.label()), Once::ALL.iter().position(|o| *o == s.notify_once).unwrap_or(0), |i, _, cx| change(cx, |s| s.notify_once = Once::ALL[i])).label("Only once for a busy chat"),
                         cx,
                     ))
                     .row(toggle("notify-reactions", "Reactions", "When someone reacts to a message of yours", s.notify_reactions, |s, on| s.notify_reactions = on, cx))
@@ -599,7 +599,7 @@ impl SettingsPane {
                                 el.cursor_pointer()
                                     .tab_index(0)
                                     .rounded(px(11.))
-                                    .focus_visible(move |s| s.border_color(t.accent))
+                                    .focus_visible(ring(t.accent_ink))
                                     .hover(move |s| s.bg(t.hover))
                                     .role(gpui::Role::Button)
                                     .aria_label(format!("Licence of {name}"))
@@ -656,7 +656,7 @@ fn way(id: &'static str, glyph: &'static str, label: &'static str, about: &'stat
         .border_color(gpui::transparent_black())
         .cursor_pointer()
         .tab_index(0)
-        .focus_visible(move |s| s.border_color(t.accent))
+        .focus_visible(ring(t.accent_ink))
         .hover(move |s| s.bg(t.hover))
         .role(gpui::Role::Link)
         .aria_label(label)

@@ -231,7 +231,7 @@ impl SettingsPane {
         let waiting = self.keys.waiting.as_ref().filter(|w| w.at == at && !matches!(w.came, Came::Over(_)));
         let note = |text: String, bad: bool| {
             let line = hint(text.clone(), cx).when(bad, |el| el.text_color(t.danger));
-            div().id(("said", at)).min_w_0().role(Role::Status).aria_label(text).child(line)
+            aloud(div().id(("said", at)).min_w_0().role(Role::Status).aria_label(text), bad).child(line)
         };
         // What stands before the keys, and what the keys are called for those who do not see them.
         let (said, name) = match waiting.map(|w| &w.came) {
@@ -278,7 +278,7 @@ impl SettingsPane {
             }
             Some(_) => div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(t.accent_ink).child("Press the new keys").into_any_element(),
         };
-        let (hover, ring) = (t.hover, t.accent);
+        let (hover, line) = (t.hover, t.accent);
         let field = row()
             .id(("keys", at))
             .track_focus(&self.keys.focus[at])
@@ -289,14 +289,14 @@ impl SettingsPane {
             .mr(px(-8.))
             .rounded(px(8.))
             .border_1()
-            .border_color(if waiting.is_some() { ring } else { gpui::transparent_black() })
+            .border_color(if waiting.is_some() { line } else { gpui::transparent_black() })
             .map(|el| match waiting {
                 // As wide with the first keys in it as before, so that nothing beside it jumps.
-                Some(_) => el.min_w(px(130.)).justify_center().bg(ring.opacity(0.12)),
+                Some(_) => el.min_w(px(130.)).justify_center().bg(line.opacity(0.12)),
                 None => el.hover(move |s| s.bg(hover)).tooltip(tip("Change the keys", None)),
             })
             .cursor_pointer()
-            .focus_visible(move |s| s.border_color(ring))
+            .focus_visible(ring(t.accent_ink))
             .role(Role::Button)
             .aria_label(name)
             .child(inside)

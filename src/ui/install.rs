@@ -367,6 +367,9 @@ impl Render for Setup {
             .font(super::font())
             .text_size(px(13.))
             .line_height(px(18.))
+            .id("setup")
+            .role(gpui::Role::Group)
+            .aria_label("Tern setup")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| match e.keystroke.key.as_str() {
                 // On a button, Enter belongs to that button.

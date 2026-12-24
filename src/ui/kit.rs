@@ -11,10 +11,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, AnyView, AnyWindowHandle, App, AppContext, Bounds, ClickEvent, Context, Div, ElementId, Entity, FontWeight, Hsla,
-    InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, Render,
-    RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledImage, Svg, Toggled, Window, canvas,
-    div, img, prelude::FluentBuilder, px, svg,
+    AnyElement, AnyView, AnyWindowHandle, App, AppContext, Bounds, BoxShadow, ClickEvent, Context, Div, ElementId, Entity, FocusHandle, FontWeight,
+    Hsla, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, Render,
+    RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, StyledImage, Svg, Window, accesskit,
+    canvas, div, img, prelude::FluentBuilder, px, svg,
 };
 use gpui_component::input::{Input, InputState};
 
@@ -396,6 +396,60 @@ pub fn tip_of(text: impl Fn(&App) -> SharedString + 'static, keys: Option<&str>)
     move |_, cx| cx.new(|_| Tip { text: text.clone(), keys: keys.clone(), above }).into()
 }
 
+// ---- where the keyboard is --------------------------------------------------------------------
+//
+// A line of two pixels in the accent as it can be read. Nothing is drawn below what has the keyboard to show
+// that: most of it lets its ground through and would take on the colour.
+
+/// Along the edge and inside of it, for what has neighbours: rows, chips, cards. For
+/// `.focus_visible(ring(t.accent_ink))`.
+pub fn ring(color: Hsla) -> impl FnOnce(StyleRefinement) -> StyleRefinement {
+    let line = BoxShadow { color, offset: Default::default(), blur_radius: px(0.), spread_radius: px(2.), inset: true };
+    move |s| s.border_color(color).shadow(vec![line])
+}
+/// The same on something that stands for what has the keyboard, like the row of a list that has it itself.
+pub fn ringed(mut el: Div, color: Hsla) -> Div {
+    let style = std::mem::take(el.style());
+    *el.style() = ring(color)(style);
+    el
+}
+/// Around its parent, whose corners are `radius` round, with a gap between: for what stands alone, is filled
+/// with the accent or is a picture.
+pub fn around(radius: f32, gap: f32, color: Hsla) -> Div {
+    let out = gap + 2.;
+    div().absolute().inset(px(-out)).rounded(px(radius + out)).border_2().border_color(color)
+}
+/// A stop for the keyboard on something with a line [`around`] it, and whether that has to be there now.
+pub fn stop(id: &ElementId, window: &mut Window, cx: &mut App) -> (FocusHandle, bool) {
+    let key = ElementId::NamedChild(std::sync::Arc::new(id.clone()), "stop".into());
+    let handle = window.use_keyed_state(key, cx, |_, cx| cx.focus_handle().tab_index(0).tab_stop(true)).read(cx).clone();
+    let seen = handle.is_focused(window) && window.last_input_was_keyboard();
+    (handle, seen)
+}
+
+// ---- for those who listen ---------------------------------------------------------------------
+
+/// Text that a screen reader finds. Plain strings are only drawn; and what a label says is its value, not its
+/// name.
+pub fn read(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
+    div().id(id).role(Role::Label).aria_value(text)
+}
+/// Has the name of an element read out when it appears and when it changes, without giving it the keyboard.
+/// Something that went wrong does not wait for the end of a sentence.
+pub fn aloud<E: StatefulInteractiveElement>(el: E, bad: bool) -> E {
+    let live = if bad { accesskit::Live::Assertive } else { accesskit::Live::Polite };
+    el.a11y_synthetic_children(move |b| b.parent_node().set_live(live))
+}
+/// Says something that is otherwise only seen, such as the row the arrow keys are on while a field keeps the
+/// keyboard.
+pub fn say(id: impl Into<ElementId>, text: impl Into<SharedString>) -> impl IntoElement {
+    aloud(div().id(id).absolute().size_0().role(Role::Status).aria_label(text), false)
+}
+/// Says that something is there but cannot be used now.
+pub fn unusable<E: StatefulInteractiveElement>(el: E) -> E {
+    el.a11y_synthetic_children(|b| b.parent_node().set_disabled())
+}
+
 // ---- buttons ----------------------------------------------------------------------------------
 
 /// Remembers where the element was painted, so a popover can open beside it.
@@ -421,6 +475,7 @@ pub struct IconButton {
     silent: bool,
     color: Option<Hsla>,
     fill: Option<Hsla>,
+    ring: Option<Hsla>,
     click: Option<Click>,
     open: Option<OpenAt>,
 }
@@ -440,6 +495,7 @@ pub fn icon_button(id: impl Into<ElementId>, icon: impl Into<SharedString>, labe
         silent: false,
         color: None,
         fill: None,
+        ring: None,
         click: None,
         open: None,
     }
@@ -487,6 +543,11 @@ impl IconButton {
         self.fill = Some(color);
         self
     }
+    /// The line that shows the keyboard, where the accent would be lost on the ground.
+    pub fn ring(mut self, color: Hsla) -> Self {
+        self.ring = Some(color);
+        self
+    }
     pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.click = Some(Rc::new(f));
         self
@@ -499,16 +560,19 @@ impl IconButton {
 }
 
 impl RenderOnce for IconButton {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let live = !self.disabled;
+        let own = self.fill.filter(|_| live).map(|_| stop(&self.id, window, cx));
         let t = &cx.look().t;
         let color = self.color.unwrap_or(if self.active { t.accent_ink } else { t.text2 });
-        let (hover, press, ring) = (t.hover, t.press, t.accent);
-        // On a coloured disc a line of the accent may not be seen: the ring goes around it, with a gap.
-        let halo = |color, spread| gpui::BoxShadow { color, offset: Default::default(), blur_radius: px(0.), spread_radius: px(spread), inset: false };
-        let around = vec![halo(ring, 3.), halo(t.popover, 1.5)];
+        let (hover, press) = (t.hover, t.press);
         let fill = self.fill;
+        // A disc that can be seen through stands on something else than the ground of the app, which only its
+        // own ink is made for.
+        let line = self.ring.unwrap_or(if fill.is_some_and(|f| f.a < 1.) { color } else { t.accent_ink });
+        let radius = if self.round { self.size / 2. } else { 8. };
         let (at, track) = anchor();
-        let (click, open, live) = (self.click, self.open, !self.disabled);
+        let (click, open) = (self.click, self.open);
         div()
             .id(self.id)
             .relative()
@@ -517,7 +581,7 @@ impl RenderOnce for IconButton {
             .items_center()
             .justify_center()
             .size(px(self.size))
-            .rounded(px(if self.round { self.size / 2. } else { 8. }))
+            .rounded(px(radius))
             .border_1()
             .border_color(gpui::transparent_black())
             .when_some(fill, |el, f| el.bg(f))
@@ -527,11 +591,13 @@ impl RenderOnce for IconButton {
             .when(self.on_bar, |el| el.occlude())
             .child(track)
             .child(icon(&self.icon, self.glyph, color))
-            .when(!live, |el| el.opacity(0.4))
+            .when(!live, |el| unusable(el).opacity(0.4))
             .when(live, |el| {
-                el.tab_index(0)
-                    .cursor_pointer()
-                    .focus_visible(move |s| if fill.is_some() { s.shadow(around) } else { s.border_color(ring) })
+                let el = match own {
+                    Some((handle, seen)) => el.track_focus(&handle).when(seen, |el| el.child(around(radius - 1., 3., line))),
+                    None => el.tab_index(0).focus_visible(ring(line)),
+                };
+                el.cursor_pointer()
                     .hover(move |s| if let Some(f) = fill { s.bg(f.opacity(0.88)) } else { s.bg(hover) })
                     .active(move |s| if let Some(f) = fill { s.bg(f.opacity(0.75)) } else { s.bg(press) })
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -630,7 +696,8 @@ impl Button {
 }
 
 impl RenderOnce for Button {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let own = (!self.disabled && !self.busy).then(|| stop(&self.id, window, cx));
         let look = cx.look();
         let t = &look.t;
         let (bg, hover, press, ink) = match self.tone {
@@ -639,8 +706,7 @@ impl RenderOnce for Button {
             Tone::Quiet => (gpui::transparent_black(), t.hover, t.press, t.accent_ink),
             Tone::Danger => (t.danger.opacity(0.14), t.danger.opacity(0.22), t.danger.opacity(0.3), t.danger),
         };
-        let ring = t.accent;
-        let live = !self.disabled && !self.busy;
+        let line = t.accent_ink;
         let (at, track) = anchor();
         let (click, open) = (self.click, self.open);
         div()
@@ -667,11 +733,11 @@ impl RenderOnce for Button {
             .when(self.busy, |el| el.child(spinner(14., ink, cx)))
             .when_some(self.icon.filter(|_| !self.busy), |el, name| el.child(icon(&name, 16., ink)))
             .child(self.label)
-            .when(self.disabled, |el| el.opacity(0.45))
-            .when(live, |el| {
-                el.tab_index(0)
+            .when(self.disabled, |el| unusable(el).opacity(0.45))
+            .when_some(own, |el, (handle, seen)| {
+                el.track_focus(&handle)
+                    .when(seen, |el| el.child(around(7., 3., line)))
                     .cursor_pointer()
-                    .focus_visible(move |s| s.shadow(vec![halo(ring)]))
                     .hover(move |s| s.bg(hover))
                     .active(move |s| s.bg(press))
                     .on_click(move |e, window, cx| {
@@ -685,12 +751,6 @@ impl RenderOnce for Button {
                     })
             })
     }
-}
-
-/// Shows where the keyboard is around something that is filled with the accent itself, where a border
-/// in that colour would not be seen.
-fn halo(ring: Hsla) -> gpui::BoxShadow {
-    gpui::BoxShadow { color: ring.opacity(0.45), offset: gpui::point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(3.), inset: false }
 }
 
 /// A turning arc; it stands still when motion is reduced.
@@ -735,6 +795,7 @@ impl RenderOnce for Switch {
             window,
             cx,
         );
+        let (handle, seen) = stop(&self.id, window, cx);
         let t = look.t;
         let (on, change) = (self.on, self.change);
         div()
@@ -748,12 +809,12 @@ impl RenderOnce for Switch {
             .border_color(gpui::transparent_black())
             .bg(if on { t.accent } else { t.text.opacity(0.2) })
             .cursor_pointer()
-            .tab_index(0)
-            .focus_visible(move |s| s.shadow(vec![halo(t.accent)]))
+            .track_focus(&handle)
             .role(Role::Switch)
             .aria_label(self.label)
-            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .aria_toggled(on.into())
             .child(div().size(px(16.)).rounded(px(8.)).bg(gpui::white()).shadow_sm().ml(px(16. * shift)))
+            .when(seen, |el| el.child(around(10., 3., t.accent_ink)))
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 change(!on, window, cx)
@@ -765,6 +826,7 @@ impl RenderOnce for Switch {
 #[derive(IntoElement)]
 pub struct Segmented {
     id: ElementId,
+    label: Option<SharedString>,
     items: Vec<SharedString>,
     selected: usize,
     change: Rc<dyn Fn(usize, &mut Window, &mut App)>,
@@ -775,7 +837,14 @@ pub fn segmented(
     selected: usize,
     change: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> Segmented {
-    Segmented { id: id.into(), items: items.into_iter().map(Into::into).collect(), selected, change: Rc::new(change) }
+    Segmented { id: id.into(), label: None, items: items.into_iter().map(Into::into).collect(), selected, change: Rc::new(change) }
+}
+impl Segmented {
+    /// What is being chosen, for a screen reader.
+    pub fn label(mut self, text: impl Into<SharedString>) -> Self {
+        self.label = Some(text.into());
+        self
+    }
 }
 impl RenderOnce for Segmented {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -802,6 +871,8 @@ impl RenderOnce for Segmented {
             .rounded(px(8.))
             .bg(t.field)
             .role(Role::RadioGroup)
+            .aria_size_of_set(n)
+            .when_some(self.label, |el, label| el.aria_label(label))
             .child(
                 div().absolute().top(px(2.)).bottom(px(2.)).left(px(2.)).right(px(2.)).child(
                     div()
@@ -836,9 +907,10 @@ impl RenderOnce for Segmented {
                     .whitespace_nowrap()
                     .cursor_pointer()
                     .tab_index(0)
-                    .focus_visible(move |s| s.border_color(t.accent))
+                    .focus_visible(ring(t.accent_ink))
                     .role(Role::RadioButton)
-                    .aria_selected(on)
+                    .aria_toggled(on.into())
+                    .aria_position_in_set(i)
                     .aria_label(label.clone())
                     .child(label)
                     .on_click(move |_, window, cx| change(i, window, cx))
@@ -851,6 +923,7 @@ impl RenderOnce for Segmented {
 pub struct Slider {
     id: ElementId,
     label: SharedString,
+    said: Option<SharedString>,
     value: f32,
     range: Range<f32>,
     step: f32,
@@ -864,7 +937,14 @@ pub fn slider(
     step: f32,
     change: impl Fn(f32, &mut Window, &mut App) + 'static,
 ) -> Slider {
-    Slider { id: id.into(), label: label.into(), value, range, step, change: Rc::new(change) }
+    Slider { id: id.into(), label: label.into(), said: None, value, range, step, change: Rc::new(change) }
+}
+impl Slider {
+    /// The value in words, for a screen reader.
+    pub fn said(mut self, value: impl Into<SharedString>) -> Self {
+        self.said = Some(value.into());
+        self
+    }
 }
 impl RenderOnce for Slider {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -872,6 +952,7 @@ impl RenderOnce for Slider {
         let part = |name: &'static str| ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), name.into());
         let held = window.use_keyed_state(part("held"), cx, |_, _| false);
         let focus = window.use_keyed_state(part("focus"), cx, |_, cx| cx.focus_handle().tab_index(0).tab_stop(true)).read(cx).clone();
+        let seen = focus.is_focused(window) && window.last_input_was_keyboard();
         let Range { start, end } = self.range.clone();
         let (value, step, change) = (self.value, self.step, self.change);
         let share = ((value - start) / (end - start)).clamp(0., 1.);
@@ -892,13 +973,15 @@ impl RenderOnce for Slider {
             .items_center()
             .cursor_pointer()
             .track_focus(&focus)
-            .rounded(px(6.))
             .border_1()
             .border_color(gpui::transparent_black())
-            .focus_visible(move |s| s.border_color(t.accent))
             .role(Role::Slider)
             .aria_label(self.label)
             .aria_numeric_value(value as f64)
+            .aria_min_numeric_value(start as f64)
+            .aria_max_numeric_value(end as f64)
+            .aria_numeric_value_step(step as f64)
+            .when_some(self.said, |el, said| el.aria_value(said))
             .child(
                 canvas(
                     move |b, _, _| at.set(b),
@@ -939,7 +1022,8 @@ impl RenderOnce for Slider {
                         .bg(gpui::white())
                         .border_1()
                         .border_color(gpui::black().opacity(0.12))
-                        .shadow_sm(),
+                        .shadow_sm()
+                        .when(seen, |el| el.child(around(7., 3., t.accent_ink))),
                 ),
             )
             .on_mouse_down(MouseButton::Left, move |e, window, cx| {
@@ -969,8 +1053,12 @@ impl RenderOnce for Slider {
 
 /// A small rounded filter, on or off.
 pub fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool, cx: &App) -> Stateful<Div> {
+    pill(id, label, on, cx).aria_toggled(on.into())
+}
+/// Looks the same but does something, and is neither on nor off. One that is `lit` is in the accent.
+pub fn pill(id: impl Into<ElementId>, label: impl Into<SharedString>, lit: bool, cx: &App) -> Stateful<Div> {
     let t = &cx.look().t;
-    let (hover, ring) = (t.press, t.accent);
+    let hover = t.press;
     let label = label.into();
     div()
         .id(id)
@@ -983,18 +1071,17 @@ pub fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool, 
         .rounded(px(14.))
         .border_1()
         .border_color(gpui::transparent_black())
-        .bg(if on { t.accent.opacity(0.16) } else { t.field })
+        .bg(if lit { t.accent.opacity(0.16) } else { t.field })
         .text_size(px(13.))
-        .font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-        .text_color(if on { t.accent_ink } else { t.text2 })
+        .font_weight(if lit { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+        .text_color(if lit { t.accent_ink } else { t.text2 })
         .whitespace_nowrap()
         .cursor_pointer()
         .tab_index(0)
-        .focus_visible(move |s| s.border_color(ring))
+        .focus_visible(ring(t.accent_ink))
         .role(Role::Button)
-        .aria_selected(on)
         .aria_label(label.clone())
-        .when(!on, |el| el.hover(move |s| s.bg(hover)))
+        .when(!lit, |el| el.hover(move |s| s.bg(hover)))
         // Even an empty text would push what a caller puts in its place by the gap.
         .when(!label.is_empty(), |el| el.child(words(label)))
 }
@@ -1206,9 +1293,12 @@ pub fn keycap(text: impl Into<SharedString>, cx: &App) -> Div {
 }
 
 /// What an empty list says, and how to fill it.
-pub fn empty(glyph: &str, title: impl Into<SharedString>, text: impl Into<SharedString>, cx: &App) -> Div {
+pub fn empty(glyph: &str, title: impl Into<SharedString>, text: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
     let t = &cx.look().t;
-    col()
+    let (title, text) = (title.into(), text.into());
+    read("empty", format!("{title}. {text}"))
+        .flex()
+        .flex_col()
         .size_full()
         .items_center()
         .justify_center()
@@ -1222,8 +1312,15 @@ pub fn empty(glyph: &str, title: impl Into<SharedString>, text: impl Into<Shared
 
 // ---- fields, sections, dialogs ----------------------------------------------------------------
 
-/// A single-line text field in Tern's own frame.
+/// A single-line text field in Tern's own frame. A screen reader calls it by its placeholder.
 pub fn field(input: &Entity<InputState>, glyph: Option<&str>, cx: &App) -> Div {
+    framed(Input::new(input), glyph, cx)
+}
+/// The same where the placeholder is an example, which does not say what belongs here.
+pub fn named_field(input: &Entity<InputState>, name: impl Into<SharedString>, glyph: Option<&str>, cx: &App) -> Div {
+    framed(Input::new(input).aria_label(name), glyph, cx)
+}
+fn framed(input: Input, glyph: Option<&str>, cx: &App) -> Div {
     let t = &cx.look().t;
     row()
         .h(px(STRIP))
@@ -1235,7 +1332,7 @@ pub fn field(input: &Entity<InputState>, glyph: Option<&str>, cx: &App) -> Div {
         .text_size(px(13.))
         .when_some(glyph, |el, g| el.child(icon(g, 16., t.text3)))
         // The input brings a frame's padding even without a frame, and a smaller text of its own.
-        .child(grow().child(Input::new(input).appearance(false).bordered(false).px_0().text_size(px(13.)).line_height(px(18.))))
+        .child(grow().child(input.appearance(false).bordered(false).px_0().text_size(px(13.)).line_height(px(18.))))
 }
 
 /// A group of settings rows on one card.
@@ -1310,7 +1407,7 @@ pub const BODY_END: f32 = 16.;
 /// The frame of a dialog: title, scrolling body, actions at the end.
 pub fn dialog(title_text: impl Into<SharedString>, width: f32, cx: &App) -> Dialog {
     let _ = cx;
-    Dialog { title: title_text.into(), width, body: vec![], actions: vec![] }
+    Dialog { title: title_text.into(), width, body: vec![], actions: vec![], focus: None, about: None, asks: false }
 }
 #[derive(IntoElement)]
 pub struct Dialog {
@@ -1318,8 +1415,27 @@ pub struct Dialog {
     width: f32,
     body: Vec<AnyElement>,
     actions: Vec<AnyElement>,
+    focus: Option<FocusHandle>,
+    about: Option<SharedString>,
+    asks: bool,
 }
 impl Dialog {
+    /// Has the keyboard itself while nothing in it does. Something around it without a name must not, or a
+    /// screen reader would name the whole window instead.
+    pub fn focus(mut self, handle: &FocusHandle) -> Self {
+        self.focus = Some(handle.clone());
+        self
+    }
+    /// What a screen reader says after the title, where the body only shows it.
+    pub fn about(mut self, text: impl Into<SharedString>) -> Self {
+        self.about = Some(text.into());
+        self
+    }
+    /// It asks before something happens.
+    pub fn asks(mut self) -> Self {
+        self.asks = true;
+        self
+    }
     pub fn child(mut self, el: impl IntoElement) -> Self {
         self.body.push(el.into_any_element());
         self
@@ -1341,8 +1457,12 @@ impl RenderOnce for Dialog {
             .w(px(self.width).min(view.width - px(2. * GUTTER)))
             .max_h(limit)
             .overflow_hidden()
-            .role(Role::Dialog)
+            .when_some(self.focus, |el, handle| el.track_focus(&handle))
+            .role(if self.asks { Role::AlertDialog } else { Role::Dialog })
             .aria_label(self.title.clone())
+            .when_some(self.about, |el, about| el.aria_description(about))
+            // What is behind it cannot be reached.
+            .a11y_synthetic_children(|b| b.parent_node().set_modal())
             .child(
                 div()
                     .flex_none()

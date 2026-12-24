@@ -126,8 +126,9 @@ impl Shell {
                 }
             }),
             cx.observe_window_appearance(window, |_, _, cx| cx.defer(apply_look)),
-            // What had the keyboard is not on screen any more: without this, no shortcut would work.
-            cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx)),
+            // What had the keyboard is not on screen any more: without this, no shortcut would work. What is around it
+            // goes on, as a conversation does when the message is scrolled away.
+            cx.on_focus_lost(window, |this, window, cx| window.focus_lost_restore_target(cx).unwrap_or(this.focus.clone()).focus(window, cx)),
             cx.observe_window_bounds(window, |this, window, cx| {
                 this.sync_open(window, cx);
                 this.remember_place(window, cx)
@@ -737,6 +738,11 @@ impl Render for Shell {
         }
         if let Some(first) = &self.onboarding {
             return base
+                .id("pairing")
+                .role(Role::Group)
+                .aria_label("Link your phone")
+                // Without this Tab would lead nowhere.
+                .track_focus(&self.focus)
                 .key_context("Tern")
                 .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
                 .child(first.clone())
@@ -1123,9 +1129,9 @@ fn nav_button((to, glyph, label, badge): (Pane, &str, &'static str, u32), wide: 
         .cursor_pointer()
         .occlude()
         .tab_index(0)
-        .focus_visible(move |s| s.border_color(t.accent))
+        .focus_visible(ring(t.accent_ink))
         .role(Role::Tab)
-        .aria_label(label)
+        .aria_label(if badge > 0 { format!("{label}, {} unread", fmt::badge(badge)) } else { label.to_owned() })
         .aria_selected(on)
         .child(icon(name, 22., if on { t.accent_ink } else { t.text2 }))
         .when(wide, |el| {
@@ -1181,7 +1187,7 @@ fn rail(wide: bool, news: bool, cx: &App) -> impl IntoElement {
 
 /// My picture, which opens a card about me and this account.
 fn me_button(jid: &str, name: &str, face: Option<&str>, wide: bool, t: &crate::theme::Tokens, cx: &App) -> impl IntoElement {
-    let (hover, ring) = (t.hover, t.accent);
+    let hover = t.hover;
     let at = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
     let spot = at.clone();
     row()
@@ -1195,7 +1201,7 @@ fn me_button(jid: &str, name: &str, face: Option<&str>, wide: bool, t: &crate::t
         .occlude()
         .cursor_pointer()
         .tab_index(0)
-        .focus_visible(move |s| s.border_color(ring))
+        .focus_visible(ring(t.accent_ink))
         .hover(move |s| s.bg(hover))
         .role(Role::Button)
         .aria_label("Your profile")

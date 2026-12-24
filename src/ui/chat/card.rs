@@ -70,7 +70,7 @@ pub fn buttons(m: &Arc<Message>, card: &Card, c: &Colors, words: f32, flat: bool
             .cursor_pointer()
             .hover(move |s| s.bg(wash))
             .tab_index(0)
-            .focus_visible(move |s| s.border_color(ink))
+            .focus_visible(ring(ink))
             .role(Role::Button)
             .aria_label(b.label.clone())
             .child(icon(glyph(&b.does), 16., ink))
@@ -119,10 +119,10 @@ impl Choose {
             .when(on, |el| el.bg(t.selected))
             .hover(move |s| s.bg(if on { t.selected } else { t.hover }))
             .tab_index(0)
-            .focus_visible(move |s| s.border_color(t.accent))
+            .focus_visible(ring(t.accent_ink))
             .role(Role::RadioButton)
-            .aria_label(choice.title.clone())
-            .aria_selected(on)
+            .aria_label(if choice.about.is_empty() { choice.title.clone() } else { format!("{}, {}", choice.title, choice.about) })
+            .aria_toggled(on.into())
             .child(icon(if on { "check-circle-fill" } else { "circle" }, 20., if on { t.accent } else { t.text3 }))
             .child(grow().child(words(choice.title.clone())).when(!choice.about.is_empty(), |el| el.child(hint(choice.about.clone(), cx))))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -150,11 +150,10 @@ impl Render for Choose {
             }
             list.push(self.choice(i, cx).into_any_element());
         }
-        div().track_focus(&self.focus).child(
-            dialog(self.title.clone(), 400., cx)
-                .child(div().id("choices").max_h(px(360.)).overflow_y_scroll().mx(px(-12.)).child(col().gap(px(2.)).children(list)))
-                .action(button("cancel", "Cancel").on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))))
-                .action(button("send", "Send").primary().disabled(self.picked.is_none()).on_click(cx.listener(|this, _, _, cx| this.go(cx)))),
-        )
+        dialog(self.title.clone(), 400., cx)
+            .focus(&self.focus)
+            .child(div().id("choices").max_h(px(360.)).overflow_y_scroll().mx(px(-12.)).child(col().gap(px(2.)).children(list)))
+            .action(button("cancel", "Cancel").on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))))
+            .action(button("send", "Send").primary().disabled(self.picked.is_none()).on_click(cx.listener(|this, _, _, cx| this.go(cx))))
     }
 }

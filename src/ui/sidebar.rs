@@ -25,7 +25,7 @@ use crate::settings::{ActiveSettings, check_code};
 use crate::theme::{ActiveLook, Effect};
 use crate::ui::kit::*;
 use crate::ui::nav::{self, ShellGlobal, Toast};
-use crate::ui::shell::{Shell, lights_width, list_captions_width};
+use crate::ui::shell::{Shell, has_talk, lights_width, list_captions_width};
 use crate::ui::{Close, NewChat, NewGroup, dialogs, fmt, keys, lock, offline};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -335,13 +335,7 @@ impl Sidebar {
                     .text_size(px(12.))
                     .line_height(px(18.))
                     .text_color(t.danger)
-                    .id("gate-error")
-                    .role(Role::Alert)
-                    .map(|el| match () {
-                        _ if wait > 0 => el.child(lock::waiting(wait)),
-                        _ if gate.wrong => el.child("That is not the passcode."),
-                        _ => el,
-                    }),
+                    .map(|el| lock::refusal(el, wait, gate.wrong)),
             )
             .child(
                 row()
@@ -445,7 +439,10 @@ impl Sidebar {
         let t = cx.look().t.clone();
         let hub = cx.hub();
         let hub = hub.read(cx);
-        let busy = |text: String| {
+        // A conversation says it itself, with more words.
+        let speaks = !has_talk(cx);
+        // How far it has come would be read out every time it changes.
+        let busy = |text: String, said: &'static str| {
             row()
                 .min_w_0()
                 .gap(px(5.))
@@ -453,12 +450,14 @@ impl Sidebar {
                 .text_color(t.text2)
                 .id("state")
                 .role(Role::Status)
+                .aria_label(said)
+                .when(speaks, |el| aloud(el, false))
                 .child(spinner(13., t.text2, cx))
                 .child(row::line(text))
                 .into_any_element()
         };
         match &hub.connection {
-            Connection::Starting | Connection::Connecting => Some(busy("Connecting…".into())),
+            Connection::Starting | Connection::Connecting => Some(busy("Connecting…".into(), "Connecting")),
             Connection::Offline(why) => {
                 let (verb, help) = offline::cure(why);
                 let why = if why.is_empty() { "WhatsApp cannot be reached. Tern keeps trying." } else { why };
@@ -477,10 +476,11 @@ impl Sidebar {
                         .tab_index(0)
                         .border_1()
                         .border_color(gpui::transparent_black())
-                        .focus_visible(move |s| s.border_color(t.accent))
+                        .focus_visible(ring(t.accent_ink))
                         .hover(move |s| s.bg(t.warning.opacity(0.24)))
                         .role(Role::Button)
                         .aria_label(format!("Offline. {why} {verb}"))
+                        .when(speaks, |el| aloud(el, false))
                         .tooltip(tip(format!("{why} Click to {}.", verb.to_lowercase()), None))
                         .child(icon("cloud-slash", 14., t.warning))
                         .child("Offline")
@@ -488,7 +488,7 @@ impl Sidebar {
                         .into_any_element(),
                 )
             }
-            _ => hub.syncing.map(|p| busy(format!("Syncing {p}%"))),
+            _ => hub.syncing.map(|p| busy(format!("Syncing {p}%"), "Syncing")),
         }
     }
 
@@ -568,7 +568,7 @@ impl Sidebar {
             let el = chip(label, label, on, cx)
                 .track_focus(&self.stops[chips.len()])
                 .when(n > 0, |el| {
-                    el.child(
+                    el.aria_label(format!("{label}, {n}")).child(
                         div().relative().top(drop(12.5, 11.)).text_size(px(11.)).text_color(if on { t.accent_ink } else { t.text3 }).child(n.to_string()),
                     )
                 })
@@ -674,11 +674,11 @@ impl Sidebar {
                             .border_color(gpui::transparent_black())
                             .cursor_pointer()
                             .tab_index(0)
-                            .focus_visible(move |s| s.border_color(t.accent))
+                            .focus_visible(ring(t.accent_ink))
                             .hover(move |s| s.bg(t.hover))
                             .active(move |s| s.bg(t.press))
                             .role(Role::Button)
-                            .aria_label(format!("{label}, {}", fmt::plural(n, "chat")))
+                            .aria_label(format!("{label}, {}{}", fmt::plural(n, "chat"), if unread > 0 { format!(", {} unread", fmt::badge(unread)) } else { String::new() }))
                             .child(div().w(px(face)).flex().flex_none().justify_center().child(icon(glyph, 18., t.text2)))
                             .child(grow().font_weight(FontWeight::MEDIUM).text_color(t.text2).child(label))
                             .child(
@@ -720,11 +720,14 @@ impl Sidebar {
         if self.rows.is_empty() {
             return div().size_full().child(self.nothing(cx)).into_any_element();
         }
+        // The keyboard is on the list, and the row it has been moved to stands in for it.
         div()
             .id("chat-list")
             .size_full()
+            .track_focus(&self.focus)
             .role(Role::List)
             .aria_label("Chats")
+            .aria_size_of_set(self.rows.len())
             .child(
                 uniform_list(
                     "rows",
@@ -782,8 +785,8 @@ impl Render for Sidebar {
         };
         let gated = self.gate.is_some();
         let doors = if gated || searching { vec![] } else { self.doors(cx) };
-        // An empty list has nothing to show the keyboard on.
-        let stop = !gated && if searching { !self.search.hits.is_empty() } else { !self.rows.is_empty() };
+        // While it is typed the field keeps the keyboard, and the arrows only show where they are.
+        let said = (searching && !self.focus.is_focused(window)).then(|| say("found", self.found_in_words(cx)));
         col()
             .id("sidebar")
             .on_key_down(cx.listener(Self::on_key))
@@ -825,7 +828,8 @@ impl Render for Sidebar {
                 .child(if searching { self.scopes(window, cx).into_any_element() } else if self.place == Place::Main { self.chips(window, cx).into_any_element() } else { div().into_any_element() })
             })
             .children(doors)
-            .child(div().flex_1().min_h_0().when(stop, |el| el.track_focus(&self.focus)).child(body))
+            .child(div().flex_1().min_h_0().child(body))
+            .children(said)
     }
 }
 

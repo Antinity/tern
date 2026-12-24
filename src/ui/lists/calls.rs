@@ -136,7 +136,6 @@ impl CallsPane {
             this.update(cx, |_, cx| cx.notify()).ok();
         }));
         let t = cx.look().t.clone();
-        let ring = t.text;
         Some(
             row()
                 .id("current-call")
@@ -154,7 +153,7 @@ impl CallsPane {
                 .font_weight(FontWeight::MEDIUM)
                 .cursor_pointer()
                 .tab_index(0)
-                .focus_visible(move |s| s.border_color(ring))
+                .focus_visible(ring(t.accent_text))
                 .hover(|s| s.opacity(0.92))
                 .role(Role::Button)
                 .aria_label(format!("{who}, {state}. Show the call"))
@@ -275,6 +274,7 @@ impl CallsPane {
             .cursor_pointer()
             .role(Role::ListItem)
             .aria_label(format!("{hidden}, {what}, {when}"))
+            .when(chosen, |el| el.aria_active_descendant())
             .on_hover(cx.listener(move |this, over: &bool, _, cx| {
                 if *over {
                     this.over = Some(i)

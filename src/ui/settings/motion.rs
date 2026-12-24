@@ -564,7 +564,7 @@ impl SettingsPane {
                     .text_color(if on { t.accent_ink } else { t.text2 })
                     .cursor_pointer()
                     .tab_index(0)
-                    .focus_visible(move |s| s.border_color(t.accent))
+                    .focus_visible(ring(t.accent_ink))
                     .hover(move |s| s.text_color(t.text))
                     .role(Role::Button)
                     .aria_label(format!("Speed: {name}"))
@@ -586,7 +586,7 @@ impl SettingsPane {
                 col()
                     .pt(px(16.))
                     .gap(px(4.))
-                    .child(div().mx(px(-9.)).child(slider("motion-speed", "Speed of motion", share, 0.0..1., 0.025, |v, _, cx| edit(cx, |a| a.motion.speed = speed_at(v)))))
+                    .child(div().mx(px(-9.)).child(slider("motion-speed", "Speed of motion", share, 0.0..1., 0.025, |v, _, cx| edit(cx, |a| a.motion.speed = speed_at(v))).said(format!("{:.2} times", m.speed))))
                     .child(div().relative().h(px(18.)).children(stops)),
             )
             .child(div().flex_1().min_h(px(12.)))
@@ -607,7 +607,7 @@ impl SettingsPane {
         .row(setting(
             "Reduce motion",
             "Nothing moves; things simply appear",
-            segmented("motion-reduce", ReduceMotion::ALL.iter().map(|r| r.label()), reduce, |i, _, cx| edit(cx, |a| a.motion.reduce = ReduceMotion::ALL[i])),
+            segmented("motion-reduce", ReduceMotion::ALL.iter().map(|r| r.label()), reduce, |i, _, cx| edit(cx, |a| a.motion.reduce = ReduceMotion::ALL[i])).label("Reduce motion"),
             cx,
         ))
         .into_any_element()
@@ -649,7 +649,7 @@ fn effect_tile(row_id: &'static str, i: usize, effect: Effect, on: bool, toward:
     } else {
         motion::enter(bubble, (id.clone(), played), effect, toward, 320, &look)
     };
-    let (hover, ring) = (t.hover, t.accent);
+    let hover = t.hover;
     col()
         .id(ElementId::from(id))
         .min_w_0()
@@ -662,10 +662,10 @@ fn effect_tile(row_id: &'static str, i: usize, effect: Effect, on: bool, toward:
         .bg(if on { t.accent.opacity(0.1) } else { t.field })
         .cursor_pointer()
         .tab_index(0)
-        .focus_visible(move |s| s.border_color(ring))
+        .focus_visible(ring(t.accent_ink))
         .when(!on, |el| el.hover(move |s| s.bg(hover)))
         .role(Role::RadioButton)
-        .aria_selected(on)
+        .aria_toggled(on.into())
         .aria_label(effect.label())
         .on_hover(move |over, _, cx| {
             if *over {

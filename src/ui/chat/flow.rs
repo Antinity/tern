@@ -95,6 +95,16 @@ impl Glide {
         }
     }
 
+    /// Upper and lower edge of a row that is on screen.
+    pub fn place(&self, row: usize) -> Option<(f32, f32)> {
+        self.drawn.get(&row).copied()
+    }
+
+    /// Where the messages end: above what floats over them.
+    pub fn end(&self) -> Option<f32> {
+        self.edge.map(|(end, _)| end.into())
+    }
+
     /// The rows in view.
     pub fn seen(&self, view: Bounds<Pixels>) -> std::ops::Range<usize> {
         let (above, below) = (f32::from(view.top()), f32::from(view.bottom()));

@@ -203,7 +203,7 @@ impl Onboarding {
                     .gap(px(14.))
                     .px(px(16.))
                     .child(icon(if self.had_qr { "qr-code" } else { "warning-circle" }, 32., faded))
-                    .child(div().text_center().line_height(px(19.)).text_color(faded).child(text))
+                    .child(aloud(read("trouble", text.clone()), true).text_center().line_height(px(19.)).text_color(faded).child(text))
                     .child(
                         button("again", if self.had_qr { "Get a new code" } else { "Try again" })
                             .primary()
@@ -212,9 +212,13 @@ impl Onboarding {
                     )
                     .into_any_element()
             }
-            None => col().items_center().gap(px(12.)).child(spinner(26., faded, cx)).child(div().text_color(faded).child("Getting a code")).into_any_element(),
+            None => col().items_center().gap(px(12.)).child(spinner(26., faded, cx)).child(aloud(read("waiting", "Getting a code"), false).text_color(faded).child("Getting a code")).into_any_element(),
         };
         div()
+            .id("qr-card")
+            .when(self.qr.is_some(), |el| {
+                el.role(Role::Image).aria_label("QR code that links this computer. Without a camera, choose Link with a phone number instead.")
+            })
             .flex()
             .flex_none()
             .items_center()
@@ -251,10 +255,12 @@ impl Onboarding {
                     .child(c.to_string())
             });
             let cells: Vec<_> = cells.collect();
+            let what = "On your phone choose Link with phone number instead, then type this code:";
             return card
                 .items_center()
-                .child(div().w_full().text_color(t.text2).line_height(px(19.)).child("On your phone choose Link with phone number instead, then type this code:"))
-                .child(row().id("pairing-code").role(Role::Label).aria_label(clean.iter().map(|c| format!("{c} ")).collect::<String>()).gap(px(4.)).children(cells))
+                .child(div().w_full().text_color(t.text2).line_height(px(19.)).child(what))
+                // Letter by letter, and as soon as it is there.
+                .child(aloud(read("pairing-code", format!("{what} {}", clean.iter().map(|c| format!("{c} ")).collect::<String>())), false).flex().gap(px(4.)).children(cells))
                 .child(
                     row()
                         .gap(px(8.))
@@ -268,11 +274,10 @@ impl Onboarding {
         }
         let busy = self.asked.is_some() && trouble.is_none();
         card.child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(14.)).child("Your phone number"))
-            .child(field(&self.number, Some("phone"), cx).h(px(40.)).text_size(px(15.)))
-            .child(match (&self.problem, &trouble) {
-                (Some(p), _) => hint(p.clone(), cx).text_color(t.danger),
-                (None, Some(p)) => hint(p.clone(), cx).text_color(t.danger),
-                _ => hint("With the country code, as on your WhatsApp account.", cx),
+            .child(named_field(&self.number, "Your phone number, with the country code", Some("phone"), cx).h(px(40.)).text_size(px(15.)))
+            .child(match self.problem.clone().or(trouble.clone().map(Into::into)) {
+                Some(p) => aloud(hint(p.clone(), cx).id("problem").role(Role::Alert).aria_label(p), true).text_color(t.danger).into_any_element(),
+                None => hint("With the country code, as on your WhatsApp account.", cx).into_any_element(),
             })
             .child(
                 row()
@@ -321,8 +326,9 @@ impl Render for Onboarding {
         // Beside the steps the code leaves them enough room for a line.
         let across = if stacked { 264. } else { f32::from(view.width) * 0.32 };
         let side = (f32::from(view.height) - BAR - 120.).min(across).clamp(180., 264.);
-        let step = |n: usize, text: AnyElement| {
-            row()
+        let step = |n: usize, text: AnyElement, said: &'static str| {
+            read(("step", n), format!("{n}. {said}"))
+                .flex()
                 .items_start()
                 .gap(px(12.))
                 .child(
@@ -344,14 +350,16 @@ impl Render for Onboarding {
         let strong = |text: &'static str| div().font_weight(FontWeight::SEMIBOLD).child(text);
         let path = row().flex_wrap().gap_x(px(5.)).child("Go to").child(strong("Settings")).child(icon("caret-right", 12., t.text3)).child(strong("Linked devices")).child(icon("caret-right", 12., t.text3)).child(strong("Link a device"));
         let last = if self.by_phone { "Choose Link with phone number instead and type the code shown here" } else { "Point your phone at this code" };
+        let first = "Open WhatsApp on your phone";
+        let warning = "Tern is an unofficial client, not made or endorsed by WhatsApp or Meta. Using one can put an account at risk.";
         let left = col()
             .when(!stacked, |el| el.flex_1().min_w_0().max_w(px(400.)))
             .when(stacked, |el| el.w_full().max_w(px(400.)))
             .gap(px(14.))
-            .child(div().mb(px(6.)).text_size(px(28.)).line_height(px(34.)).font_weight(FontWeight::BOLD).child("Link your phone"))
-            .child(step(1, "Open WhatsApp on your phone".into_any_element()))
-            .child(step(2, path.into_any_element()))
-            .child(step(3, last.into_any_element()))
+            .child(div().id("title").role(Role::Heading).aria_label("Link your phone").mb(px(6.)).text_size(px(28.)).line_height(px(34.)).font_weight(FontWeight::BOLD).child("Link your phone"))
+            .child(step(1, first.into_any_element(), first))
+            .child(step(2, path.into_any_element(), "Go to Settings, Linked devices, Link a device"))
+            .child(step(3, last.into_any_element(), last))
             .child(
                 row().mt(px(4.)).ml(px(36. - 15.)).child(
                     button("way", if self.by_phone { "Scan a code instead" } else { "Link with a phone number instead" })
@@ -360,10 +368,7 @@ impl Render for Onboarding {
                 ),
             )
             .child(
-                hint("Tern is an unofficial client, not made or endorsed by WhatsApp or Meta. Using one can put an account at risk.", cx)
-                    .text_color(t.text3)
-                    .mt(px(10.))
-                    .ml(px(36.)),
+                read("warning", warning).mt(px(10.)).ml(px(36.)).child(hint(warning, cx).text_color(t.text3)),
             );
         let right = if self.by_phone { self.phone(code, trouble, side + 60., cx) } else { self.scan(side, trouble, cx) };
         window_frame(window, cx).child(

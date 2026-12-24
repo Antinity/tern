@@ -792,7 +792,6 @@ impl CallView {
     fn pill(&self, cx: &mut Context<Self>) -> Div {
         let t = cx.look().t.clone();
         let (fill, ink) = if self.call.muted { (t.text, t.popover) } else { (t.field, t.text) };
-        let ring = t.accent;
         row()
             .size_full()
             .px(px(8.))
@@ -801,13 +800,13 @@ impl CallView {
                 div()
                     .id("unfold")
                     .occlude()
-                    .rounded(cx.look().avatar_radius(px(32.)) + px(2.))
-                    .border_1()
+                    .rounded(cx.look().avatar_radius(px(32.)) + px(3.))
+                    .border_2()
                     .border_color(gpui::transparent_black())
-                    .m(px(-1.))
+                    .m(px(-2.))
                     .cursor_pointer()
                     .tab_index(0)
-                    .focus_visible(move |s| s.border_color(ring))
+                    .focus_visible(move |s| s.border_color(t.accent_ink))
                     .role(Role::Button)
                     .aria_label("Make larger")
                     .on_hover(cx.listener(|this, over: &bool, _, cx| {
