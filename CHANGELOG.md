@@ -6,6 +6,48 @@ What changed for people who use Tern. The format follows
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-24
+
+### Added
+
+- Tern finds new versions by itself. A yellow strip offers the download, which runs in the background, and after a
+  question Tern restarts as the new version. What is offered has to be signed with the key of Tern's releases.
+- Frosted and liquid glass are real now, and not only for the message field. Menus, dialogs, notices, the emoji picker,
+  the header, the search and the controls over photos and calls show what is behind them, blurred and bent at the rim.
+  How clear liquid glass is can be chosen.
+- Photos can be edited before they are sent. Crop, straighten, rotate and flip them, draw, write and point at things, and
+  hide what nobody should see: nothing of it is left in the photo that is sent.
+- Notifications can be answered without opening Tern, or marked as read. They show who wrote, the last messages of the
+  chat and a preview of a photo, and go away when you have read the chat, here or on your phone.
+- A chat can have a window of its own, from its menu or with `Ctrl` and a double click in the list. It can stay in front
+  of all others.
+- Channels you follow, on the page that was called Status and is now called Updates. Read them like a chat, react, vote,
+  forward and star, find others by their link, and hear from one only when you want to.
+- Photos, videos and voice messages that can be viewed or played once, and photos in HD.
+- Photos and videos as a status, with a caption.
+- GIFs from GIPHY in the emoji picker, with a key of your own that GIPHY gives away for free.
+- `Ctrl+G` opens a calendar with the days on which something was written, and goes there.
+- "To answer" lists the chats you have read but not answered.
+- A message can leave when somebody comes online, and a reminder can go away when somebody answers first.
+- Snippets can fill in the name of the person, the time, the date and what you copied last.
+- "Only once for a busy chat": one notification, and then quiet for ten minutes or until you read it.
+- Downloaded files can remove themselves after 30, 90 or 180 days. What is starred, pinned or sent by you stays.
+- A shortcut that shows or hides Tern from any other program. You choose its keys.
+
+### Changed
+
+- Reminders stay on the screen until you choose Done or In an hour.
+- Photos and stickers keep their place in the portable version when its folder is moved to another drive.
+
+### Fixed
+
+- Profile pictures were missing for many people after linking, until the next start or until their chat was opened.
+  Others stayed without one because WhatsApp now wants to be asked in another way. Both are found now, and appear
+  everywhere as soon as they are there.
+- Somebody's "last seen" could be missing for the same reason.
+- The picture of a link no longer covers its title.
+- The buttons above a photo no longer run into the window buttons in a narrow window.
+
 ## [1.1.0] - 2026-12-23
 
 ### Added
@@ -105,6 +147,7 @@ The first version.
 - The tray, Windows notifications with keywords and focus hours, and several accounts side by side.
 - Incoming calls were shown and could be declined, but not answered.
 
-[Unreleased]: https://github.com/Antinity/tern/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/Antinity/tern/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/Antinity/tern/releases/tag/v1.2.0
 [1.1.0]: https://github.com/Antinity/tern/releases/tag/v1.1.0
 [1.0.0]: https://github.com/Antinity/tern/releases/tag/v1.0.0

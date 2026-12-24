@@ -18,7 +18,7 @@ path = "src/main.rs"
 members = ["setup", "vendor/gpui_renderer_d3d11"]
 
 [workspace.package]
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"

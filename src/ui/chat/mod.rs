@@ -396,6 +396,8 @@ pub struct Conversation {
     /// How high the field that floats over the messages is, and the header where that does.
     foot: Rc<Cell<f32>>,
     head: Rc<Cell<f32>>,
+    /// The first row that can be read, for this many more frames.
+    top: Option<(usize, u8)>,
     unread: Option<(String, usize)>,
     past: Past,
     /// An old part of the chat is shown: the archive has newer messages than the last one here.
@@ -507,6 +509,7 @@ impl Conversation {
             glide: Rc::default(),
             foot: Rc::new(Cell::new(FOOT)),
             head: Rc::new(Cell::new(BAR)),
+            top: None,
             unread: line,
             past,
             below: false,
@@ -540,8 +543,11 @@ impl Conversation {
         this.read_pins(cx);
         match at {
             Some(id) => this.reveal(&id, window, cx),
-            None if this.unread.is_some() => this.clear_of_head(window, cx),
-            None => {}
+            None => {
+                if let Some(i) = this.rows.iter().position(|r| matches!(r, Row::Unread(_))) {
+                    this.begin_at(i.saturating_sub(1))
+                }
+            }
         }
         this
     }
@@ -788,6 +794,7 @@ impl Conversation {
 
     /// `seen` are the rows on screen.
     fn scrolled(&mut self, seen: Range<usize>, cx: &mut Context<Self>) {
+        self.top = None;
         // What the card stood beside has moved away.
         (self.who, self.who_next) = (None, None);
         let Range { start: mut top, mut end } = seen;
@@ -823,6 +830,7 @@ impl Conversation {
     }
 
     fn go_to_end(&mut self, cx: &mut Context<Self>) {
+        self.top = None;
         self.waiting = 0;
         if self.below {
             let page = cx.hub().read(cx).store.page_before(&self.jid, None, PAGE).unwrap_or_default();
@@ -860,15 +868,11 @@ impl Conversation {
         view
     }
 
-    /// Moves what was put at the upper edge of the list out from under the header. What is above it is only known
-    /// once it was drawn.
-    fn clear_of_head(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.head_height() > 0. {
-            cx.on_next_frame(window, |this, _, cx| {
-                this.list.scroll_by(px(-this.head_height()));
-                cx.notify();
-            });
-        }
+    /// Lets a row be the first that can be read. The header may only be measured in the frame after this, or grow
+    /// by a pinned message, so it holds for a few.
+    fn begin_at(&mut self, row: usize) {
+        self.list.scroll_to(ListOffset { item_ix: row, offset_in_item: px(0.) });
+        self.top = Some((row, 3));
     }
 
     /// Moves by about what is on screen.
@@ -1046,6 +1050,7 @@ impl Conversation {
 
     /// Scrolls to a message, loading history around it when needed, and lights it up.
     pub fn reveal(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.top = None;
         if !self.reach_for(id, window, cx) {
             return;
         }
@@ -1966,7 +1971,11 @@ impl Render for Conversation {
                 .child(div().px(px(24.)).py(px(18.)).rounded(px(16.)).bg(over(t.other.opacity(0.92), t.chat)).child(empty(glyph, title, text, cx)))
                 .into_any_element()
         } else {
-            flow::flow(self.list.clone(), self.glide.clone(), &self.keys, &look, foot_height, cx.processor(|this, i, window, cx| this.row(i, window, cx))).into_any_element()
+            let top = self.top.take();
+            self.top = top.and_then(|(row, frames)| Some((row, frames.checked_sub(1)?)));
+            flow::flow(self.list.clone(), self.glide.clone(), &self.keys, &look, foot_height, cx.processor(|this, i, window, cx| this.row(i, window, cx)))
+                .top(top.map(|(row, _)| row), head_height)
+                .into_any_element()
         };
         let body = div()
             .relative()

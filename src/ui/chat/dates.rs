@@ -8,7 +8,7 @@ use std::sync::Arc;
 use chrono::{Datelike, Days, Local, Months, NaiveDate, TimeZone, Weekday};
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, ListOffset, MouseMoveEvent, ParentElement, Pixels, Render, Role, Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window,
+    KeyDownEvent, MouseMoveEvent, ParentElement, Pixels, Render, Role, Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window,
     div, point, prelude::FluentBuilder, px, size,
 };
 
@@ -309,8 +309,7 @@ impl Conversation {
         let Some(row) = self.row_of(id) else { return };
         let ts = self.day_of_row(&self.rows[row]).unwrap_or_default();
         let heading = self.rows[..row].iter().rposition(|r| matches!(r, Row::Day(day) if same_day(*day, ts)));
-        self.list.scroll_to(ListOffset { item_ix: heading.unwrap_or(row), offset_in_item: px(0.) });
-        self.clear_of_head(window, cx);
+        self.begin_at(heading.unwrap_or(row));
         self.light(id, cx);
     }
 
