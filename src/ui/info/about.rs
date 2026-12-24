@@ -99,7 +99,7 @@ impl Info {
             let live = path.is_some();
             div()
                 .id("portrait")
-                .rounded(cx.look().avatar_radius(px(112.)))
+                .rounded(cx.look().avatar_radius(px(112.)) + px(2.))
                 .border_2()
                 .border_color(gpui::transparent_black())
                 .child(avatar(jid, name, picture.as_deref(), 112.))

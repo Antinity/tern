@@ -545,7 +545,7 @@ impl Render for StatsDialog {
         let t = cx.look().t.clone();
         let width = fitting(560., window);
         let frame = dialog("Chat statistics", width, cx).focus(&self.focus).action(button("done", "Done").primary().on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))));
-        let frame = match &self.stats {
+        match &self.stats {
             None => frame.child(row().h(px(260.)).justify_center().child(spinner(24., t.text3, cx))),
             Some(Err(error)) => frame.child(
                 col()
@@ -636,8 +636,7 @@ impl Render for StatsDialog {
                     .when(s.top_senders.len() > 2, |d| d.child(part("Most messages", people.into_any_element())))
                     .when(!s.top_emoji.is_empty(), |d| d.child(part("Favourite emoji", emoji.into_any_element())))
             }
-        };
-        frame
+        }
     }
 }
 
